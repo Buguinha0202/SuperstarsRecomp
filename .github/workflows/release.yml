@@ -136,7 +136,7 @@ jobs:
             -DNX_GAME=mps `
             -DNX_GAME_LIBRARY=ON `
             -DNX_VULKAN_SDK="C:/vk_sdk"
-          cmake --build C:\mps_build --target mps -j
+          cmake --build C:\mps_build --target mps mps_art_decode -j
 
       - name: Pack RecompLauncher-ready Windows release
         shell: pwsh

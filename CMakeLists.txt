@@ -553,3 +553,11 @@ set(SUPERWONDERS_UPDATE_PUBKEY "" CACHE STRING "Release signing key, public half
 if(SUPERWONDERS_UPDATE_PUBKEY)
     target_compile_definitions(${NX_GAME} PRIVATE SUPERWONDERS_UPDATE_PUBKEY="${SUPERWONDERS_UPDATE_PUBKEY}")
 endif()
+
+if(NX_GAME STREQUAL "mps" AND NOT ANDROID)
+    add_executable(mps_art_decode tools/mps_art_decode.cpp runtime/src/nvn/nvn_tiling.cpp runtime/src/nvn/nvn_astc.cpp)
+    target_include_directories(mps_art_decode PRIVATE runtime/src/nvn third_party/stb)
+    if(MINGW)
+        target_link_options(mps_art_decode PRIVATE -static)
+    endif()
+endif()

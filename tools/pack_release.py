@@ -169,6 +169,15 @@ def pack_kit(kit, a):
     for f in glob.glob(os.path.join(REPO, "recomp", "*.py")):
         copy(f, os.path.join(kit, "recomp", os.path.basename(f)))
     copy(os.path.join(REPO, "tools", "nso2bin.py"), os.path.join(kit, "tools", "nso2bin.py"))
+    art_tool = os.path.join(REPO, "tools", "extract_mps_art.py")
+    if os.path.isfile(art_tool):
+        copy(art_tool, os.path.join(kit, "tools", "extract_mps_art.py"))
+    art_dec = "mps_art_decode.exe" if WIN else "mps_art_decode"
+    art_dec_src = os.path.join(a.build, art_dec)
+    if os.path.isfile(art_dec_src):
+        copy(art_dec_src, os.path.join(kit, "tools", art_dec))
+        if not WIN:
+            os.chmod(os.path.join(kit, "tools", art_dec), 0o755)
     font_tool = os.path.join(REPO, "tools", "fonts", "make_button_font.py")
     if os.path.isfile(font_tool):
         copy(font_tool, os.path.join(kit, "tools", "fonts", "make_button_font.py"))

@@ -37,9 +37,10 @@ EXIT_NEEDS_SETUP = 10
 STEPS = (
     ("analysis", 0.02),
     ("romfs", 0.12),
+    ("art", 0.02),
     ("shaders", 0.30),
     ("font", 0.01),
-    ("code", 0.55),
+    ("code", 0.53),
 )
 
 
@@ -389,6 +390,7 @@ class Setup:
             self._ids = {
                 "analysis": h_files([os.path.join(TOOLS, "nso2bin.py")], exe_id.encode()),
                 "romfs": rom_id,
+                "art": h_files([os.path.join(TOOLS, "extract_mps_art.py")], rom_id.encode()),
                 "shaders": shaders_id,
                 "font": h_files([os.path.join(TOOLS, "fonts", "make_button_font.py")], font.encode()),
             }
@@ -419,6 +421,7 @@ class Setup:
         names = {
             "analysis": "the game's executables",
             "romfs": "the game's files",
+            "art": "the launcher artwork",
             "shaders": "the shaders",
             "font": "the button font",
         }
@@ -487,6 +490,18 @@ class Setup:
                     last = now
                     say(at + share * copied / max(1, self.rom_bytes),
                         f"Copying the game's files ({copied >> 20} of {self.rom_bytes >> 20} MB)")
+
+    def step_art(self, at, share):
+        tool = os.path.join(TOOLS, "extract_mps_art.py")
+        if not os.path.isfile(tool):
+            return True
+        out = os.path.join(self.data, "launcher_art")
+        say(at, "Extracting official launcher artwork")
+        try:
+            self.run([self.py, tool, self.romfs, out], at, share, "Extracting official launcher artwork")
+        except SystemExit as e:
+            print(f"note: skipping launcher artwork ({e})", flush=True)
+        return True
 
     def step_shaders(self, at, share):
         work = os.path.join(self.data, "shaders_extracted")
