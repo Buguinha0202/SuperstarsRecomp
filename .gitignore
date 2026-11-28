@@ -1,0 +1,39 @@
+# Everything derived from the game, keys and firmware stays local. Never commit.
+private/
+__pycache__/
+*.pyc
+tools/wonder_builder/bin/
+tools/wonder_builder/obj/
+tools/wonder_builder/
+tools/portable/
+tools/build_wonder_windows.py
+tools/package_portable_builder.ps1
+tools/prepare_portable_toolchain.ps1
+tools/build_hactool.py
+tools/PORTABLE-BUILDER.md
+tools/publish_builder_apps.ps1
+README-BUILDER.txt
+Start WonderBuilder.cmd
+
+# Game dumps must never be committed, wherever they are dropped.
+*.xci
+*.xci.rar
+*.nsp
+*.nsz
+*.xcz
+*.rar
+*.keys
+
+# Local tooling state and run logs.
+nx.log
+*.log
+tools/vulkan/
+mps_game.dll
+mps_nros.dll
+mps_minigames_*.dll
+libmps_game.so
+libmps_nros.so
+libmps_minigames_*.so
+
+# Personal strings the release privacy check refuses (tools/pack_release.py): local only, never committed.
+tools/privacy-extra.txt
