@@ -79,6 +79,7 @@ std::string read_line(const fs::path& p, const char* key) {  // "key value" line
 // ---- launcher.ini: what the player picked (in the data root) ----
 struct Config {
     std::string exefs, romfs;
+    std::string game_input, keys_file;
     int romfs_copy = 1;  // 1 copy the RomFS into the data root (the default, as Savage Wind does), 0 use it in place
 };
 
@@ -95,6 +96,8 @@ Config load_config() {
         std::string k = line.substr(0, eq), v = line.substr(eq + 1);
         if (k == "exefs") c.exefs = v;
         else if (k == "romfs") c.romfs = v;
+        else if (k == "game_input") c.game_input = v;
+        else if (k == "keys_file") c.keys_file = v;
         else if (k == "romfs_copy") c.romfs_copy = v != "0";
     }
     return c;
@@ -111,7 +114,8 @@ void save_config(const Config& c) {
     {
         std::ofstream f(tmp, std::ios::trunc);
         if (!f) return;
-        f << "exefs=" << c.exefs << "\nromfs=" << c.romfs << "\nromfs_copy=" << c.romfs_copy << "\n";
+        f << "exefs=" << c.exefs << "\nromfs=" << c.romfs << "\ngame_input=" << c.game_input
+          << "\nkeys_file=" << c.keys_file << "\nromfs_copy=" << c.romfs_copy << "\n";
         f.flush();
         if (!f) return;
     }
@@ -523,6 +527,7 @@ struct State {
     Job job;
     std::mutex pick_lock;
     std::string picked_exefs, picked_romfs, picked_output;  // from the folder picker's thread
+    std::string picked_game_input, picked_keys_file;        // from the MPS native file/folder picker thread
     ExefsInfo exefs_info;
     RomfsInfo romfs_info;
     PairInfo pair_info;
@@ -680,6 +685,15 @@ void start_setup() {
         return;
     }
     save_config(g->config);
+    if (is_mps() && !g->config.game_input.empty()) {
+        std::vector<std::string> args = {g->kit.python, "-u", g->kit.script, "setup",
+                                         "--input=" + g->config.game_input, "--data-root", plat::data_root()};
+        if (!g->config.keys_file.empty()) args.push_back("--keys=" + g->config.keys_file);
+        g->job.start(args);
+        log("launcher: MPS setup started (input=%s, keys=%s)", g->config.game_input.c_str(),
+            g->config.keys_file.empty() ? "none" : "set");
+        return;
+    }
     g->job.start({g->kit.python, "-u", g->kit.script, "setup", "--exefs", g->config.exefs, "--romfs", g->config.romfs,
                   "--data-root", plat::data_root(), "--romfs-mode", g->config.romfs_copy ? "copy" : "link"});
     log("launcher: setup started (ExeFS %s, RomFS %s, %s)", g->config.exefs.c_str(), g->config.romfs.c_str(),
@@ -959,7 +973,129 @@ void page_browse() {
     rows::end();
 }
 
+void page_files_mps() {
+    rows::begin("##files_mps", ImGui::GetContentRegionAvail().y);
+    rows::section("Your Mario Party Superstars copy");
+
+    const std::string& inp = g->config.game_input;
+    std::error_code ec;
+    const bool inp_exists = !inp.empty() && fs::exists(u8(inp), ec);
+    const bool inp_is_dir = inp_exists && fs::is_directory(u8(inp), ec);
+    const bool inp_is_pkg = inp_exists && !inp_is_dir;
+    const bool keys_ok = !g->config.keys_file.empty() && fs::is_regular_file(u8(g->config.keys_file), ec);
+    const bool dir_ok = inp_is_dir && (fs::exists(u8(inp) / "exefs" / "main", ec) ||
+                                       fs::exists(u8(inp) / "ExeFS" / "main", ec));
+    const bool can_setup = (inp_is_pkg && keys_ok) || dir_ok;
+    const bool ready = g->status.ready == Ready::Yes;
+
+    auto base_name = [](const std::string& p) -> std::string {
+        if (p.empty()) return "Choose...";
+        const fs::path fp = u8(p);
+        const std::string fn = str(fp.filename());
+        return fn.empty() ? p : fn;
+    };
+    auto start_dir_of = [](const std::string& p) -> std::string {
+        if (p.empty()) return home_folder();
+        std::error_code e;
+        const fs::path fp = u8(p);
+        if (fs::is_directory(fp, e)) return p;
+        return fp.has_parent_path() ? str(fp.parent_path()) : home_folder();
+    };
+
+    // 1. Primary native Windows file picker for .nsp / .xci
+    const std::string pkg_val = inp_is_pkg ? base_name(inp) : "Choose .nsp or .xci...";
+    std::string pkg_desc = "Opens the Windows file picker to select your Mario Party Superstars v1.0.0 (.nsp or .xci) file.";
+    if (inp_is_pkg) pkg_desc += "\n\nSelected: " + inp;
+    if (rows::action("Select game file (.nsp / .xci)", pkg_val.c_str(), pkg_desc.c_str(), true, inp_is_pkg)) {
+        plat::pick_file("Select Mario Party Superstars (.nsp / .xci)", "Switch Game (*.nsp;*.xci)", "*.nsp;*.xci",
+                        start_dir_of(inp), [](std::string p) {
+                            if (p.empty()) return;
+                            std::lock_guard lk(g->pick_lock);
+                            g->picked_game_input = std::move(p);
+                        });
+    }
+
+    // 2. prod.keys picker (shown when a .nsp/.xci is selected, or if user wants to set it ahead of time)
+    if (inp_is_pkg || !g->config.keys_file.empty()) {
+        const std::string keys_val = keys_ok ? base_name(g->config.keys_file) : "Choose prod.keys...";
+        std::string keys_desc =
+            "Required to unpack encrypted .nsp / .xci Switch files. Opens the Windows file picker for your prod.keys.";
+        if (keys_ok) keys_desc += "\n\nSelected: " + g->config.keys_file;
+        if (rows::action("Select prod.keys", keys_val.c_str(), keys_desc.c_str(), true, keys_ok)) {
+            plat::pick_file("Select Nintendo Switch prod.keys", "Switch Keys (*.keys)", "*.keys",
+                            start_dir_of(g->config.keys_file.empty() ? inp : g->config.keys_file), [](std::string p) {
+                                if (p.empty()) return;
+                                std::lock_guard lk(g->pick_lock);
+                                g->picked_keys_file = std::move(p);
+                            });
+        }
+    }
+
+    // 3. Alternative single-folder native Windows picker (if already extracted)
+    const std::string dir_val = inp_is_dir ? base_name(inp) : "Choose folder...";
+    std::string dir_desc =
+        "Already extracted your game? Opens the Windows folder picker - select the single folder containing exefs and romfs (no prod.keys needed).";
+    if (inp_is_dir) {
+        dir_desc += dir_ok ? "\n\nValid game folder found." : "\n\nWarning: exefs/main not found inside this folder.";
+        dir_desc += "\nSelected: " + inp;
+    }
+    if (rows::action("Or select game folder", dir_val.c_str(), dir_desc.c_str(), true, dir_ok)) {
+        plat::pick_folder("Select your Mario Party Superstars folder (containing exefs and romfs)", start_dir_of(inp),
+                          [](std::string p) {
+                              if (p.empty()) return;
+                              std::lock_guard lk(g->pick_lock);
+                              g->picked_game_input = std::move(p);
+                          });
+    }
+
+    // 4. Primary Setup / Play actions
+    rows::section("Install & Play");
+    if (ready && rows::action(lt(LtPlay), lt(LtStart),
+                              "Everything is installed and ready. Start Mario Party Superstars now.", true, true))
+        g->play = true;
+
+    std::string setup_desc;
+    if (can_setup) {
+        setup_desc =
+            "Unpacks your game (if .nsp/.xci), extracts the official launcher artwork, translates shaders, and compiles the native game modules. Runs once.";
+    } else if (inp_is_pkg && !keys_ok) {
+        setup_desc = "Now select your prod.keys file above to unpack and install the game.";
+    } else if (inp_is_dir && !dir_ok) {
+        setup_desc = "The selected folder must contain exefs/main and romfs/.";
+    } else {
+        setup_desc = "Select your Mario Party Superstars .nsp/.xci file (plus prod.keys) or an extracted game folder above.";
+    }
+    if (!can_setup) rows::disable_next();
+    if (rows::action(ready ? "Reinstall / Set up again" : "Set up game", "", setup_desc.c_str(), true, can_setup && !ready))
+        start_setup();
+
+    if (!g->note.empty()) {
+        rows::action("Status", g->note.c_str(), g->note.c_str(), false);
+    }
+
+    // 5. Simple folder utilities
+    rows::section("Folders");
+    const std::string cur_out = plat::data_root();
+    if (rows::action("Open game data folder", "", ("Saves, settings, and compiled game files:\n" + cur_out).c_str(), true))
+        plat::open_folder(cur_out);
+    if (rows::action("Change data folder", fit_path(cur_out, "Change data folder").c_str(),
+                     ("Choose a different folder for saves and game data.\nNow: " + cur_out).c_str(), true)) {
+        plat::pick_folder("Choose game data folder", cur_out, [](std::string p) {
+            if (p.empty()) return;
+            std::lock_guard lk(g->pick_lock);
+            g->picked_output = std::move(p);
+        });
+    }
+    if (rows::action(lt(LtRefresh), "", "Re-check installed game files, shaders, and artwork.", true)) {
+        g_mps_art.loaded_root.clear();
+        refresh_status();
+        g->note = g->status.ready == Ready::Yes ? "Game files verified and ready." : g->status.why;
+    }
+    rows::end();
+}
+
 void page_files() {
+    if (is_mps()) return page_files_mps();
     if (g->browse) return page_browse();
     rows::begin("##files", ImGui::GetContentRegionAvail().y);
     rows::section(lt(LtYourGameFiles));
@@ -2201,25 +2337,46 @@ void mps_screen(float w, float h) {
     const float k = g_k;
     const ui::Theme& th = ui::theme();
 
-    // Picked folder callbacks from system picker thread
+    // Picked file/folder callbacks from system picker thread
     {
-        std::string picked_exefs, picked_romfs, picked_output;
+        std::string picked_exefs, picked_romfs, picked_output, picked_game_input, picked_keys_file;
         {
             std::lock_guard lk(g->pick_lock);
             picked_exefs = std::move(g->picked_exefs);
             picked_romfs = std::move(g->picked_romfs);
             picked_output = std::move(g->picked_output);
+            picked_game_input = std::move(g->picked_game_input);
+            picked_keys_file = std::move(g->picked_keys_file);
             g->picked_exefs.clear(), g->picked_romfs.clear(), g->picked_output.clear();
+            g->picked_game_input.clear(), g->picked_keys_file.clear();
         }
         if (!picked_exefs.empty() || !picked_romfs.empty() || !picked_output.empty()) g->browse = 0;
         if (!picked_output.empty()) apply_output_folder(picked_output);
-        if (!picked_exefs.empty() || !picked_romfs.empty()) {
+        if (!picked_exefs.empty() || !picked_romfs.empty() || !picked_game_input.empty() || !picked_keys_file.empty()) {
             if (!picked_exefs.empty()) g->config.exefs = picked_exefs;
             if (!picked_romfs.empty()) g->config.romfs = picked_romfs;
+            if (!picked_game_input.empty()) g->config.game_input = picked_game_input;
+            if (!picked_keys_file.empty()) g->config.keys_file = picked_keys_file;
+            g->note.clear();
             save_config(g->config);
             refresh_status();
         }
     }
+
+    static bool mps_was_running = false;
+    if (mps_was_running && !g->job.running) {
+        g_mps_art.loaded_root.clear();
+        refresh_status();
+        const int r = g->job.result;
+        if (r == 0 && g->status.ready == Ready::Yes) {
+            g->note = "Setup complete! Mario Party Superstars is ready to play.";
+            g->mps_view = 0;
+            g->mps_focus_home = true;
+        } else {
+            g->note = g->job.was_cancelled() ? "Setup cancelled." : "Setup failed (check data/nx.log).";
+        }
+    }
+    mps_was_running = g->job.running;
 
     const bool menu_open = overlay::is_open();
     static float modal_dim = 0.0f;
@@ -2295,7 +2452,11 @@ void mps_screen(float w, float h) {
         if (ui::theme_button(k)) overlay::set_theme_index(ui::theme_index());
     }
 
-    if (g->mps_view == 0) {
+    if (g->job.running) {
+        const float cw = std::min(w * 0.72f, 860.0f * k), ch = 260.0f * k;
+        const ImVec2 c0{(w - cw) * 0.5f, (h - ch) * 0.5f};
+        progress_card(dl, c0, {c0.x + cw, c0.y + ch});
+    } else if (g->mps_view == 0) {
         // ---- HERO HOME SCREEN ----
         const float col_x = std::max(56.0f * k, w * 0.055f);
         const float btn_w = std::clamp(w * 0.27f, 340.0f * k, 430.0f * k);

@@ -693,6 +693,36 @@ void pick_folder(const std::string& title, const std::string& start, std::functi
     });
 }
 
+void pick_file(const std::string& title, const std::string& filter_name, const std::string& filter_spec,
+               const std::string& start, std::function<void(std::string)> done) {
+    struct Ctx {
+        std::function<void(std::string)> cb;
+        std::string name, spec, start;
+    };
+    auto* ctx = new Ctx{std::move(done), filter_name, filter_spec, start};
+    run_on_main([ctx, title] {
+        std::string sdl_spec = ctx->spec;
+        std::string cleaned;
+        for (size_t i = 0; i < sdl_spec.size(); ++i) {
+            if (sdl_spec[i] == '*' && i + 1 < sdl_spec.size() && sdl_spec[i + 1] == '.') {
+                ++i;
+                continue;
+            }
+            cleaned.push_back(sdl_spec[i]);
+        }
+        ctx->spec = cleaned;
+        const SDL_DialogFileFilter filters[] = {{ctx->name.c_str(), ctx->spec.c_str()}};
+        SDL_ShowOpenFileDialog(
+            [](void* user, const char* const* list, int) {
+                auto* c = static_cast<Ctx*>(user);
+                c->cb(list && list[0] ? std::string(list[0]) : std::string());
+                delete c;
+            },
+            ctx, linux_host::g_window, ctx->spec.empty() ? nullptr : filters, ctx->spec.empty() ? 0 : 1,
+            ctx->start.empty() ? nullptr : ctx->start.c_str(), false);
+    });
+}
+
 void pick_image(const std::function<void(std::string)>& done) {
     auto* cb = new std::function<void(std::string)>(done);
     run_on_main([cb] {
