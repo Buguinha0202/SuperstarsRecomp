@@ -192,7 +192,7 @@ jobs:
           if ($exists) {
             gh release upload "$tag" "$zip" --clobber
           } else {
-            $args = @("release", "create", "$tag", "$zip", "--title", "Mario Party Superstars Recomp v$ver", "--notes", $notes)
+            $args = @("release", "create", "$tag", "$zip", "--title", "Mario Party Superstars Recomp v$ver", "--generate-notes", "--notes", $notes)
             if ("${{ steps.ver.outputs.prerelease }}" -eq "true") {
               $args += "--prerelease"
             }

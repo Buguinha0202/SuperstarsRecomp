@@ -973,6 +973,43 @@ void page_browse() {
     rows::end();
 }
 
+std::string auto_find_prod_keys(const std::string& near_file) {
+    std::vector<fs::path> candidates;
+    if (!near_file.empty()) {
+        const fs::path p = u8(near_file);
+        std::error_code ec;
+        const fs::path dir = fs::is_directory(p, ec) ? p : p.parent_path();
+        if (!dir.empty()) candidates.push_back(dir / "prod.keys");
+    }
+    candidates.push_back(u8(plat::data_root()) / "prod.keys");
+#if defined(_WIN32)
+    if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata) {
+        const fs::path ad = u8(appdata);
+        candidates.push_back(ad / "Ryujinx" / "system" / "prod.keys");
+        candidates.push_back(ad / "yuzu" / "keys" / "prod.keys");
+        candidates.push_back(ad / "sudachi" / "keys" / "prod.keys");
+        candidates.push_back(ad / "citron" / "keys" / "prod.keys");
+        candidates.push_back(ad / "eden" / "keys" / "prod.keys");
+    }
+    if (const char* home = std::getenv("USERPROFILE"); home && *home) {
+        candidates.push_back(u8(home) / ".switch" / "prod.keys");
+    }
+#else
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        const fs::path hm = u8(home);
+        candidates.push_back(hm / ".config" / "Ryujinx" / "system" / "prod.keys");
+        candidates.push_back(hm / ".local" / "share" / "yuzu" / "keys" / "prod.keys");
+        candidates.push_back(hm / ".local" / "share" / "eden" / "keys" / "prod.keys");
+        candidates.push_back(hm / ".switch" / "prod.keys");
+    }
+#endif
+    std::error_code ec;
+    for (const fs::path& c : candidates) {
+        if (fs::is_regular_file(c, ec)) return str(c);
+    }
+    return {};
+}
+
 void page_files_mps() {
     rows::begin("##files_mps", ImGui::GetContentRegionAvail().y);
     rows::section("Your Mario Party Superstars copy");
@@ -2355,7 +2392,14 @@ void mps_screen(float w, float h) {
         if (!picked_exefs.empty() || !picked_romfs.empty() || !picked_game_input.empty() || !picked_keys_file.empty()) {
             if (!picked_exefs.empty()) g->config.exefs = picked_exefs;
             if (!picked_romfs.empty()) g->config.romfs = picked_romfs;
-            if (!picked_game_input.empty()) g->config.game_input = picked_game_input;
+            if (!picked_game_input.empty()) {
+                g->config.game_input = picked_game_input;
+                if (g->config.keys_file.empty()) {
+                    if (const std::string found = auto_find_prod_keys(g->config.game_input); !found.empty()) {
+                        g->config.keys_file = found;
+                    }
+                }
+            }
             if (!picked_keys_file.empty()) g->config.keys_file = picked_keys_file;
             g->note.clear();
             save_config(g->config);

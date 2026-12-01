@@ -41,8 +41,8 @@ EXEFS_BUILD_IDS = {
 WARN = ["-Wno-unused-label", "-Wno-unused-value", "-Wno-parentheses-equality", "-Wno-unused-variable",
         "-Wno-unused-but-set-variable", "-Wno-constant-logical-operand", "-Wno-unused-function"]
 if WIN:
-    CXXFLAGS = ["-O3", "-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v3", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"]
-    LDFLAGS = ["-O3", "-shared"]
+    CXXFLAGS = ["-O2", "-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v3", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"]
+    LDFLAGS = ["-shared"]
 else:
     CXXFLAGS = ["-O2", "-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v3", "-fPIC", "-fvisibility=hidden",
                 "-fno-semantic-interposition"]
@@ -445,7 +445,7 @@ def build_nros(kit, nro_paths, gen, obj, game_dir, work, jobs, done_before, shar
 
     progress(done_before, f"Recompiling NRO modules (0 of {len(all_items)})")
     done_r = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(jobs, 8))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for stem, err in pool.map(recomp_one, all_items):
             if err:
                 sys.stderr.write(err)
@@ -465,14 +465,16 @@ def build_nros(kit, nro_paths, gen, obj, game_dir, work, jobs, done_before, shar
         reg_cpp = os.path.join(b_gen, "nro_registry.cpp")
         write_nro_registry(reg_cpp, [(stem, bid) for stem, _, bid in items])
 
-        units = [(reg_cpp, os.path.join(b_obj, "nro_registry.o"), [f"-I{kit.include}"])]
+        is_minigame_batch = batch_dir.startswith("minigames_")
+        opt_extra = ["-O1"] if is_minigame_batch else []
+        units = [(reg_cpp, os.path.join(b_obj, "nro_registry.o"), [f"-I{kit.include}", *opt_extra])]
         for stem, _, _ in items:
             s_dir = os.path.join(gen, "nros", stem)
             o_dir = os.path.join(b_obj, stem)
             os.makedirs(o_dir, exist_ok=True)
             for src in sorted(glob.glob(os.path.join(glob.escape(s_dir), "*.cpp"))):
                 units.append((src, os.path.join(o_dir, os.path.basename(src) + ".o"),
-                              [f"-I{kit.include}", f"-I{s_dir}"]))
+                              [f"-I{kit.include}", f"-I{s_dir}", *opt_extra]))
 
         c_start = done_before + recomp_share + compile_share * (b_idx / total_batches)
         objs = compile_units(kit, units, jobs, c_start, compile_share / total_batches,
