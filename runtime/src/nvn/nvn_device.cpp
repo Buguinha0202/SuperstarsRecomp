@@ -1,8 +1,10 @@
 // NVN device (docs/NVN.md, phases N2-N3). Values come from what the game checks and from the SDK's own NVN driver
 // (recompiled in sdk; NX_NVN_REAL=1 records where each of its procs lives, see nvn_trace.cpp).
+#include <atomic>
 #include <map>
 
 #include <nx/runtime.h>
+#include "nvn_pipeline.h"
 
 namespace nx {
 
@@ -115,6 +117,8 @@ const std::map<uint32_t, int32_t> kDeviceInfo = {
     {98, 0x0},  // provisional: the driver reads [dev+0xbc]
 };
 
+std::atomic<uint32_t> g_depth_mode{0};  // 0 = NVN_DEPTH_MODE_NEAR_IS_MINUS_W, 1 = NVN_DEPTH_MODE_NEAR_IS_ZERO
+
 void nvnDeviceGetInteger(CPU& c) {
     uint32_t pname = uint32_t(c.x[1]);
     auto it = kDeviceInfo.find(pname);
@@ -122,8 +126,25 @@ void nvnDeviceGetInteger(CPU& c) {
     if (c.x[2]) st<int32_t>(c.x[2], it == kDeviceInfo.end() ? 0 : it->second);
 }
 
+void nvnDeviceSetDepthMode(CPU& c) {
+    const uint32_t mode = uint32_t(c.x[1]);
+    g_depth_mode.store(mode, std::memory_order_release);
+    log("nvn: nvnDeviceSetDepthMode(%u: %s)", mode,
+        mode == 1 ? "NEAR_IS_ZERO [0..w]" : "NEAR_IS_MINUS_W [-w..w]");
+}
+
+void nvnDeviceGetDepthMode(CPU& c) {
+    c.x[0] = g_depth_mode.load(std::memory_order_acquire);
+}
+
 }  // namespace
 
+namespace nvn {
+uint32_t device_depth_mode() { return g_depth_mode.load(std::memory_order_acquire); }
+}  // namespace nvn
+
 NX_HLE("nvnDeviceGetInteger", nvnDeviceGetInteger);
+NX_HLE("nvnDeviceSetDepthMode", nvnDeviceSetDepthMode);
+NX_HLE("nvnDeviceGetDepthMode", nvnDeviceGetDepthMode);
 
 }  // namespace nx

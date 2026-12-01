@@ -106,6 +106,7 @@ void gpl_log();
 void release_modules(const std::set<const ShaderInfo*>& shaders);  // one line per timing window (nvn_pipeline_cache.cpp creation_log)
 void record_pipeline_key(const PipelineKey& key);
 void prepare_recorded_pipelines();
+uint32_t device_depth_mode();  // NVNdepthMode: 0 = NEAR_IS_MINUS_W (-w..w), 1 = NEAR_IS_ZERO (0..w)
 bool depth_remap();  // NX_CLIP_Z_PATCH: clip z -w..w mapped in the vertex shaders, not by VK_EXT_depth_clip_control
 bool shadow_coord_debug_on();
 bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);  // nvn_spirv_clip.cpp

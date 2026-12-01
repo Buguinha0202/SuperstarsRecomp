@@ -717,10 +717,11 @@ std::shared_ptr<PipelineBuild> make_build(const PipelineKey& key, const ProgramL
     ia.topology = vk_topology(key.topology);
 
     auto& clip = build->clip;
-    clip.negativeOneToOne = VK_TRUE;  // NVN depth mode 0 (Wonder): clip-space z in -1..1
+    const bool near_is_zero = device_depth_mode() == 1;
+    clip.negativeOneToOne = near_is_zero ? VK_FALSE : VK_TRUE;  // NVN depth mode 0: -w..w, mode 1: 0..w (Vulkan native)
     auto& vp = build->vp;
     vp.viewportCount = vp.scissorCount = 1;
-    if (vk_depth_clip_control() && !depth_remap()) vp.pNext = &clip;
+    if (!near_is_zero && vk_depth_clip_control() && !depth_remap()) vp.pNext = &clip;
 
     const RasterDepthState rd = raster_depth_state(key);
     auto& rs = build->rs;

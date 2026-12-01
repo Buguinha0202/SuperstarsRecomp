@@ -117,6 +117,7 @@ bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
 // the vertex shaders map z themselves (nvn_spirv_clip.cpp). (Doing it with the viewport depth range instead clipped
 // every 2D pass with z below 0: black frames.)
 bool depth_remap() {
+    if (device_depth_mode() == 1) return false;  // NVN_DEPTH_MODE_NEAR_IS_ZERO is already Vulkan's native 0..w
     static const bool on = [] {
         const char* e = std::getenv("NX_CLIP_Z_PATCH");
         return e && e[0] == '1';
