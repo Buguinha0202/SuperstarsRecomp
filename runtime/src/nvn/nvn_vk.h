@@ -366,6 +366,7 @@ namespace replay {
 void dedup_reset();  // nvn_dedup.cpp
 bool written_separate();         // nvn_written.cpp (nvn_draw_state.h)
 uint64_t written_bind_count();   // nvn_written.cpp: written_bind calls so far (a dispatch bound storage it writes)
+bool written_has_pending();      // nvn_written.cpp: true only while the current submit has pending written ranges
 void trace_nan_write_back(const uint8_t* from, const uint8_t* to, uint64_t size);  // nvn_draw_trace.cpp
 }
 

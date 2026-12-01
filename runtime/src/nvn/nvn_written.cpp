@@ -142,6 +142,7 @@ bool written_separate() {
 }
 
 uint64_t written_bind_count() { return g_binds; }
+bool written_has_pending() { return !g_regions.empty(); }
 void written_count_bind() { g_binds++; }
 
 Upload written_bind(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64_t padded) {

@@ -1192,7 +1192,7 @@ void draw_append_submit() {
     pipeline_begin_submit();
 }
 
-bool draw_has_write_backs() { return written_bind_count() > 0 || !separate_write_backs().empty(); }
+bool draw_has_write_backs() { return written_has_pending() || !separate_write_backs().empty(); }
 
 uint64_t recorded_draws();
 
