@@ -1,36 +1,97 @@
-# Mario Party Superstars Recomp
+<div align="center">
 
-An experimental native Windows x86-64 static recompilation of **Mario Party Superstars** (Nintendo Switch, base version `1.0.0`, Title ID `01006FE013472000`) using a Vulkan NVN graphics backend, forked from [SuperWonders](https://github.com/vfjoo888/SuperWonders).
+# SuperstarsRecomp
+
+**A native Windows x86-64 static recompilation of *Mario Party Superstars* (Nintendo Switch)**
+
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/Buguinha0202/SuperstarsRecomp/releases)
+[![Graphics](https://img.shields.io/badge/graphics-Vulkan%201.3%2B-AC162C?style=flat-square&logo=vulkan)](https://github.com/Buguinha0202/SuperstarsRecomp/releases)
+[![RecompLauncher](https://img.shields.io/badge/RecompLauncher-Supported-2EA043?style=flat-square)](https://github.com/Buguinha0202/SuperstarsRecomp/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+
+</div>
+
+---
 
 > [!IMPORTANT]
-> **No game files are included.** This repository contains only source code, recompiler tooling, and runtime code. It does **not** include game dumps, ExeFS/RomFS, firmware, encryption keys, shaders, or compiled game libraries. You must supply your own legally obtained copy of *Mario Party Superstars* (v1.0.0).
+> **No copyrighted game files are included.** This repository contains only source code, static recompilation tooling, and the native runtime. It does **not** include game dumps (`.nsp`/`.xci`), ExeFS/RomFS, firmware, encryption keys (`prod.keys`), translated shaders, artwork, or compiled game DLLs. You must supply your own legally obtained copy of **Mario Party Superstars v1.0.0** (Title ID `01006FE013472000`).
 
-## Current Status (Early Alpha)
+---
 
-This project is an early alpha build and still has known bugs, missing polish, and hardware-dependent rough edges.
+## Overview
 
-What is currently working:
-- Native Windows x86-64 execution via static AArch64-to-C++ recompilation (`main`, `subsdk0`, `subsdk1`, `sdk`) plus dynamic NRO modules (menus, boards, modes, and minigames).
-- Vulkan renderer with asynchronous pipeline preparation, disk pipeline caching, and 60 FPS gameplay.
-- High-resolution scaling (Original 900p, 1080p, 1440p, 4K, Native window) with dynamic resolution scaling disabled to preserve board and character detail.
-- In-game settings menu (**F1**) with graphics presets, FSR 1 upscaling, FXAA/SMAA anti-aliasing, up to 16x anisotropic filtering, texture LOD sharpness, shadow resolution scaling (1x/2x/4x), audio/language selection, keyboard & controller remapping, and performance overlay.
-- RecompLauncher profile (`recomplauncher.json`) and automated setup pipeline (`tools/setup_game.py` + `tools/gamebuild.py`).
+**SuperstarsRecomp** statically recompiles *Mario Party Superstars*' AArch64 Switch binaries (`main`, `subsdk0`, `subsdk1`, `sdk`, and every dynamic `.nro` board, menu, and minigame module) into native x86-64 C++ DLLs, paired with a custom Vulkan NVN graphics backend, HLE Switch OS layer, and an integrated HD launcher.
 
-## Using with RecompLauncher
+No emulator, no JIT overhead — just native PC execution with crisp high-resolution visuals, rock-solid 60 FPS pacing, and one-click setup.
 
-1. Download the Windows release ZIP from [GitHub Releases](https://github.com/Buguinha0202/marioparty-recomp/releases) (or open it through **RecompLauncher**).
-2. Select your own **Mario Party Superstars v1.0.0** `.nsp` or `.xci` file (with your `prod.keys`, shared once across all Switch games in RecompLauncher) — or an already-extracted folder containing `exefs/` and `romfs/`.
-3. RecompLauncher will automatically unpack the game (if `.nsp`/`.xci`), translate shaders, and compile the native game code libraries (`mps_game.dll`, `mps_nros.dll`, `mps_minigames_*.dll`) locally on your PC, then launch `mps.exe --play`.
+## Features
 
-## Project Layout
+- **Native x86-64 Execution** — Full static recompilation of core modules and 100+ dynamic NRO modules (menus, boards, Mt. Minigames, and all minigames).
+- **Accurate Bezel Engine Rendering (Vulkan)**
+  - Native `NVN_DEPTH_MODE_NEAR_IS_ZERO` (`[0, 1]`) clip-space depth for crisp Depth of Field, shadows, and post-processing across all minigames.
+  - Full support for Switch SDK 11/12 raw Maxwell compute shaders (`bezel_shape_anim` vertex morphing, `clustered_culling`, and GPU VFXB particles).
+  - Dynamic Resolution Scaling (DRS) locked at 100% so boards, close-ups, and minigames never drop resolution.
+  - Coalesced Vulkan submits, asynchronous pipeline compilation, and persistent on-disk pipeline caching for stutter-free **60 FPS**.
+- **PC Graphics Enhancements (In-Game Menu via `F1`)**
+  - Internal resolution scaling: **Original (900p)**, **1080p**, **1440p**, **4K**, or **Native Window**.
+  - **FSR 1** upscaling, **FXAA / SMAA** anti-aliasing, up to **16× anisotropic filtering**, texture LOD sharpness, and **1× / 2× / 4× shadow resolution**.
+  - Multi-language selector (including English, Português do Brasil, Español, Français, Deutsch, Italiano, 日本語, 한국어, and more), controller/keyboard remapping, and live performance overlay.
+- **Zero-Friction Setup**
+  - Direct `.nsp` / `.xci` unpacking via bundled `nstool` — or point to an already-extracted `exefs/` + `romfs/` folder.
+  - Automatic `prod.keys` detection (from Switch emulator directories or shared once in **RecompLauncher**).
+  - Automatic extraction of official HD launcher artwork directly from your own RomFS.
 
-- `recomp/` — AArch64 analysis and C++ code-generation tools.
-- `runtime/` — Native Switch HLE runtime, audio, input, overlay menu, and Vulkan NVN graphics backend (`runtime/src/nvn/`).
-- `games/mps/` — *Mario Party Superstars* specific runtime hooks and integration.
-- `tools/` — Extraction, shader translation, code-building (`gamebuild.py`), headless setup (`setup_game.py`), and release packaging (`pack_release.py`).
+## Requirements
 
-## Credits & Licensing
+| Component | Requirement |
+| :--- | :--- |
+| **OS** | Windows 10 / 11 (64-bit) |
+| **GPU** | Vulkan 1.3+ compatible GPU (NVIDIA, AMD, or Intel) with updated drivers |
+| **Game Copy** | *Mario Party Superstars* **v1.0.0** (Title ID `01006FE013472000`) — `.nsp`, `.xci`, or extracted `exefs/` + `romfs/` |
+| **Keys** | Your own `prod.keys` (only needed when unpacking `.nsp` / `.xci`) |
 
-- Forked from **[vfjoo888/SuperWonders](https://github.com/vfjoo888/SuperWonders)**, built on top of the Switch static recompilation runtime & NVN/Vulkan framework (including contributions from the SuperWonders community and Ryujinx shader translator).
-- Project source is licensed under the MIT License in [LICENSE](LICENSE). Third-party notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- *Mario Party Superstars* and *Nintendo Switch* are trademarks of Nintendo. This is an unofficial fan project and is not affiliated with or endorsed by Nintendo.
+## Installation
+
+### Option 1: RecompLauncher (Recommended)
+1. Download the latest `SuperstarsRecomp-v*-Windows-x64.zip` from [**GitHub Releases**](https://github.com/Buguinha0202/SuperstarsRecomp/releases) or install directly through **RecompLauncher**.
+2. Select your **Mario Party Superstars v1.0.0** `.nsp` / `.xci` file (RecompLauncher automatically reuses your shared `prod.keys`) or an extracted folder containing `exefs/` and `romfs/`.
+3. Wait for the one-time setup to unpack assets, translate shaders, and compile the native game libraries locally on your PC, then click **Play**.
+
+### Option 2: Standalone Launcher
+1. Download and extract `SuperstarsRecomp-v*-Windows-x64.zip` anywhere on your PC.
+2. Run `mps-launcher.exe`.
+3. Choose your `.nsp` / `.xci` file (or extracted folder) and click **Start Setup** — `prod.keys` is auto-detected if already present alongside the game or in standard Switch emulator folders.
+4. Once setup finishes, click **Play**. Press **`F1`** anytime in-game to open the settings overlay.
+
+## Controls & Shortcuts
+
+- **Controllers:** Plug-and-play support for Xbox, PlayStation (DualSense/DualShock), Nintendo Switch Pro Controller, and generic SDL2 gamepads (supports local multiplayer!).
+- **Keyboard:** Full keyboard mapping available in `F1 → Input`.
+- **`F1`:** Open / close the in-game Graphics, Audio, Input, and Language menu.
+- **`Alt + Enter`:** Toggle fullscreen.
+
+## Project Structure
+
+```text
+SuperstarsRecomp/
+├── recomp/         # AArch64 binary analysis & static C++ code generator
+├── runtime/        # Switch HLE OS, audio, input, ImGui overlay, launcher & Vulkan NVN backend
+├── games/mps/      # Mario Party Superstars game-specific hooks & integration
+└── tools/          # Asset/shader extraction, SPIR-V harness, build driver & release packager
+```
+
+## FAQ
+
+- **Why does the first-time setup take a few minutes?**
+  Because no game code or shaders are distributed in the ZIP. Your PC statically translates the Switch shaders to SPIR-V and compiles your own game binaries into native x86-64 DLLs **once**. Every launch after that is instant.
+- **Can it run above 60 FPS?**
+  *Mario Party Superstars* hardcodes `1/60` delta-time constants and 60 Hz frame-counted logic across 100+ minigames, so native gameplay is locked to **60 FPS** to keep physics and timers 100% accurate. For 120/144/240 FPS displays, external frame generation (such as Lossless Scaling) works cleanly on top of the locked 60 FPS output.
+- **Where are my saves stored?**
+  Saves are stored locally in `data/user/save/` inside your installation folder.
+
+## Credits & Legal
+
+- Built on top of the Switch static recompilation runtime and Vulkan NVN backend originally created by **[vfjoo888/SuperWonders](https://github.com/vfjoo888/SuperWonders)** and its contributors.
+- Uses **Ryujinx.Graphics.Shader** (MIT) for offline Maxwell-to-SPIR-V translation, **nstool** (MIT) for user-side package unpacking, and **Dear ImGui** / **SDL2** / **Vulkan**.
+- Source code is licensed under the **MIT License** — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- *Mario Party Superstars* and *Nintendo Switch* are registered trademarks of Nintendo. This is an unofficial fan-made preservation project and is not affiliated with or endorsed by Nintendo.

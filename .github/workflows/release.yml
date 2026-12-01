@@ -158,8 +158,8 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MarioPartySuperstarsRecomp-v${{ steps.ver.outputs.version }}-Windows-x64
-          path: C:\mps_release\MarioPartySuperstarsRecomp-v${{ steps.ver.outputs.version }}-Windows-x64.zip
+          name: SuperstarsRecomp-v${{ steps.ver.outputs.version }}-Windows-x64
+          path: C:\mps_release\SuperstarsRecomp-v${{ steps.ver.outputs.version }}-Windows-x64.zip
 
       - name: Create GitHub Release
         if: github.ref_type == 'tag' || inputs.publish == true
@@ -169,22 +169,28 @@ jobs:
         run: |
           $tag = "${{ steps.ver.outputs.tag }}"
           $ver = "${{ steps.ver.outputs.version }}"
-          $zip = "C:\mps_release\MarioPartySuperstarsRecomp-v$ver-Windows-x64.zip"
+          $zip = "C:\mps_release\SuperstarsRecomp-v$ver-Windows-x64.zip"
           $notes = @"
-          ## Mario Party Superstars Recomp v$ver (Windows x64)
+          ## SuperstarsRecomp v$ver (Windows x64)
 
-          Early alpha native PC static recompilation of **Mario Party Superstars** (v1.0.0) with RecompLauncher support.
+          Native Windows x86-64 static recompilation of **Mario Party Superstars** (v1.0.0) powered by a Vulkan NVN backend, with built-in HD launcher and full **RecompLauncher** support.
+
+          ### Highlights
+          - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames.
+          - **Sharp 3D & accurate Bezel Engine rendering:** Proper ``NVN_DEPTH_MODE_NEAR_IS_ZERO`` (``[0, 1]``) clip-space depth, Dynamic Resolution Scaling locked at 100%, and full support for SDK 11/12 compute shaders (``bezel_shape_anim`` morph targets, ``clustered_culling``, and VFXB particle compute).
+          - **Locked 60 FPS with coalesced Vulkan submits** and asynchronous pipeline prewarming + disk cache.
+          - **One-click setup:** Direct ``.nsp`` / ``.xci`` unpacking via bundled ``nstool``, automatic ``prod.keys`` detection (and shared ``prod.keys`` in RecompLauncher), automatic official HD launcher art extraction from your RomFS, and faster parallel compilation.
 
           ### Included in this ZIP
           - ``mps.exe``, ``mps-launcher.exe``, ``renhdrum.dll``, ``libc++.dll``, ``libunwind.dll``
-          - ``recomplauncher.json`` (ready for RecompLauncher with direct ``.nsp`` / ``.xci`` + shared ``prod.keys`` support)
+          - ``recomplauncher.json`` (RecompLauncher profile with direct ``.nsp`` / ``.xci`` + shared ``prod.keys`` support)
           - Self-contained ``game-build/`` kit (``setup_game.py``, ``gamebuild.py``, ``nstool.exe``, ``spirv_harness``, portable Python, and ``llvm-mingw``)
-          - **No Nintendo game files, keys, or copyrighted assets are included.**
+          - **No Nintendo game files, keys, shaders, or copyrighted assets are included.**
 
           ### How to install
-          1. Use **RecompLauncher** (or extract the ZIP and run ``mps-launcher.exe``).
-          2. Select your own **Mario Party Superstars v1.0.0** ``.nsp`` / ``.xci`` file (plus your ``prod.keys``, saved once in RecompLauncher) — or an extracted ``exefs/`` + ``romfs/`` folder.
-          3. Wait for the one-time setup to unpack the game, translate shaders, and build ``mps_game.dll`` + NRO modules locally on your PC.
+          1. Open through **RecompLauncher** (recommended), or extract the ZIP and run ``mps-launcher.exe``.
+          2. Select your legally obtained **Mario Party Superstars v1.0.0** ``.nsp`` / ``.xci`` file (plus ``prod.keys``, auto-detected if already present in Switch emulators or saved in RecompLauncher) — or an extracted ``exefs/`` + ``romfs/`` folder.
+          3. Wait for the one-time local setup to unpack assets, translate shaders, and compile the native game DLLs on your PC.
           "@
           $exists = $false
           gh release view "$tag" *> $null
@@ -192,7 +198,7 @@ jobs:
           if ($exists) {
             gh release upload "$tag" "$zip" --clobber
           } else {
-            $args = @("release", "create", "$tag", "$zip", "--title", "Mario Party Superstars Recomp v$ver", "--generate-notes", "--notes", $notes)
+            $args = @("release", "create", "$tag", "$zip", "--title", "SuperstarsRecomp v$ver", "--notes", $notes)
             if ("${{ steps.ver.outputs.prerelease }}" -eq "true") {
               $args += "--prerelease"
             }

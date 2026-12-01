@@ -44,7 +44,7 @@ import zipfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GAME = "mps"
 WIN = os.name == "nt"
-TOP = "MarioPartySuperstarsRecomp"
+TOP = "SuperstarsRecomp"
 MANIFEST = "mps-manifest.txt"
 PY_MODULES_REQUIRED = ("capstone", "lz4", "zstandard")
 PY_MODULES_OPTIONAL = ("fontTools",)
@@ -261,7 +261,7 @@ def recomplauncher_json(version, repo, bundled_python):
     profile = {
         "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
         "format": 1,
-        "name": "Mario Party Superstars Recomp",
+        "name": "SuperstarsRecomp",
         "inputs": [
             {
                 "id": "game",
@@ -359,7 +359,7 @@ def recomplauncher_json(version, repo, bundled_python):
         ],
         "saves": ["{install}/data/user/save"],
         "folders": {"logs": "{install}/data"},
-        "exit_codes": {"0": "ok", "1": "Mario Party Superstars Recomp stopped with an error: its log is data/nx.log"},
+        "exit_codes": {"0": "ok", "1": "SuperstarsRecomp stopped with an error: its log is data/nx.log"},
         "requires": ["start", "settings.ini", "settings.choices"],
     }
     if repo:
