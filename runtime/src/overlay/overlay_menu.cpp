@@ -1325,6 +1325,10 @@ void video(MenuContext& c, const Labels& l) {
                          "Maximum frame rate (30 or 60 fps). Mario Party Superstars physics and animations are tied to "
                          "60 Hz, so values above 60 fps are locked to prevent speeding up gameplay."))
             s.frame_cap = cap_values[cap], settings_changed(true);
+        if (rows::toggle("Frame Generation (120 FPS)", &s.frame_gen, false,
+                         "Synthesizes an interpolated frame between each 60 Hz game frame using GPU optical flow "
+                         "(120 FPS output on 120/144/240 Hz displays). Keeps game physics and timers at 60 Hz."))
+            settings_changed(true);
     } else {
         const char* caps[] = {"30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "240 fps"};
         constexpr int cap_values[] = {30, 60, 90, 120, 144, 240};
@@ -1345,7 +1349,7 @@ void video(MenuContext& c, const Labels& l) {
             s.fsr_sharpness = kDefaults.fsr_sharpness, s.antialiasing = kDefaults.antialiasing;
             s.anisotropy = kDefaults.anisotropy, s.texture_lod_bias = kDefaults.texture_lod_bias,
             s.shadow_scale = kDefaults.shadow_scale, s.low_vram_profile = kDefaults.low_vram_profile,
-            s.vsync = kDefaults.vsync, s.frame_cap = kDefaults.frame_cap;
+            s.vsync = kDefaults.vsync, s.frame_cap = kDefaults.frame_cap, s.frame_gen = kDefaults.frame_gen;
             s.hdr = kDefaults.hdr, s.hdr_peak = kDefaults.hdr_peak, s.hdr_paper_white = kDefaults.hdr_paper_white;
             s.hdr_highlights = kDefaults.hdr_highlights, s.hdr_highlight_start = kDefaults.hdr_highlight_start;
             s.hdr_sdr_eotf = kDefaults.hdr_sdr_eotf;
@@ -1506,6 +1510,285 @@ constexpr const char* kInputDirections[13][8] = {
 };
 
 
+// Ryujinx-style interactive visual controller mapper (3-column layout: Left bindings | Live Pro Controller | Right bindings).
+void draw_ryujinx_mapper(MenuContext& c, int edit_slot, int slot_preset, const char* const* physical_names) {
+    Settings& s = c.settings;
+    // Consume any physical gamepad button captured on the input thread.
+    int cap_slot = -1, cap_act = -1, cap_phys = -1;
+    if (consume_pad_capture(cap_slot, cap_act, cap_phys)) {
+        if (cap_act >= 0 && cap_act < int(kControlCount) && cap_phys >= 0 && cap_phys < int(kControlCount)) {
+            const size_t a = size_t(cap_act);
+            const size_t slot = size_t(std::clamp(cap_slot, 0, 3));
+            const int preset = controller_preset_for_slot(s, slot);
+            const int def = default_controller_binding(a, preset);
+            if (slot == 0) {
+                s.controller_bindings[a] = cap_phys;
+                s.controller_custom_mask |= 1u << a;
+                if (cap_phys == def) s.controller_custom_mask &= ~(1u << a);
+            } else {
+                s.pad_bindings[slot][a] = cap_phys;
+                s.pad_custom_mask[slot] |= 1u << a;
+                if (cap_phys == def) s.pad_custom_mask[slot] &= ~(1u << a);
+            }
+            settings_changed(true);
+        }
+    }
+
+    uint64_t live_btn = 0;
+    int32_t live_lx = 0, live_ly = 0, live_rx = 0, live_ry = 0;
+    live_pad_state(live_btn, live_lx, live_ly, live_rx, live_ry);
+
+    static bool edit_keyboard = false;
+    int pad_cap_slot = -1, pad_cap_act = -1;
+    const bool pad_waiting = pad_capture_active(&pad_cap_slot, &pad_cap_act);
+    const bool key_waiting = c.capture_action >= 0 && c.capture_action < int(kControlCount);
+    const float sc = c.scale;
+
+    // Bitmask in plat::PadState corresponding to Control action index 0..15.
+    constexpr uint64_t kActionBits[kControlCount] = {
+        plat::kA, plat::kB, plat::kX, plat::kY, plat::kL, plat::kR, plat::kZL, plat::kZR,
+        plat::kPlus, plat::kMinus, plat::kStickL, plat::kStickR,
+        plat::kLeft, plat::kUp, plat::kRight, plat::kDown,
+    };
+    constexpr const char* kShortName[kControlCount] = {
+        "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+", "-", "L3", "R3", "D-L", "D-U", "D-R", "D-D",
+    };
+
+    auto start_capture = [&](int action) {
+        if (edit_keyboard) {
+            cancel_pad_capture();
+            c.capture_action = action;
+        } else {
+            c.capture_action = -1;
+            start_pad_capture(edit_slot, action);
+        }
+    };
+
+    auto is_waiting = [&](int action) -> bool {
+        return edit_keyboard ? (c.capture_action == action) : (pad_waiting && pad_cap_act == action);
+    };
+
+    auto binding_text = [&](int action) -> std::string {
+        if (is_waiting(action)) return "...";
+        if (edit_keyboard) {
+            const char* kn = c.host.key_name ? c.host.key_name(s.keyboard_bindings[size_t(action)]) : "?";
+            return kn ? kn : "?";
+        }
+        const int phys = controller_binding_for_slot(s, size_t(edit_slot), size_t(action));
+        return (phys >= 0 && phys < int(kControlCount) && physical_names[phys]) ? physical_names[phys] : "?";
+    };
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.09f, 0.13f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.24f, 0.30f, 0.44f, 0.65f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f * sc);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * sc, 10.0f * sc));
+    const float card_h = 335.0f * sc;
+    if (ImGui::BeginChild("##ryujinx_mapper", ImVec2(-1.0f, card_h), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) {
+        // Top toolbar: Mode switcher (Gamepad vs Keyboard) + live capture banner
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * sc);
+        const ImVec4 active_col(0.18f, 0.52f, 0.88f, 1.0f);
+        const ImVec4 idle_col(0.16f, 0.18f, 0.24f, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Button, !edit_keyboard ? active_col : idle_col);
+        char gp_lbl[32];
+        std::snprintf(gp_lbl, sizeof gp_lbl, "Gamepad (Pad %d)", edit_slot + 1);
+        if (ImGui::Button(gp_lbl)) {
+            edit_keyboard = false;
+            c.capture_action = -1;
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, edit_keyboard ? active_col : idle_col);
+        if (ImGui::Button("Keyboard")) {
+            edit_keyboard = true;
+            cancel_pad_capture();
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0.0f, 14.0f * sc);
+        if (pad_waiting || key_waiting) {
+            ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.25f, 1.0f),
+                               edit_keyboard ? "Press any key... (Esc cancels)" : "Press any controller button... (Esc cancels)");
+        } else {
+            ImGui::TextDisabled("Click any button below or on the controller to rebind");
+        }
+        ImGui::PopStyleVar();
+        ImGui::Spacing();
+
+        auto draw_bind_row = [&](int action) {
+            const bool active = (live_btn & kActionBits[action]) != 0;
+            const bool wait = is_waiting(action);
+            ImGui::PushID(action + 5000);
+            ImGui::AlignTextToFramePadding();
+            if (active)
+                ImGui::TextColored(ImVec4(0.35f, 0.90f, 1.0f, 1.0f), "%-4s", kShortName[action]);
+            else
+                ImGui::Text("%-4s", kShortName[action]);
+            ImGui::SameLine(44.0f * sc);
+            if (wait) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.55f, 0.10f, 0.95f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.95f, 0.65f, 0.15f, 1.0f));
+            } else if (active) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.62f, 0.85f, 0.95f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.70f, 0.92f, 1.0f));
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.17f, 0.23f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.26f, 0.35f, 1.0f));
+            }
+            const std::string lbl = binding_text(action);
+            if (ImGui::Button(lbl.c_str(), ImVec2(-1.0f, 24.0f * sc))) start_capture(action);
+            ImGui::PopStyleColor(2);
+            ImGui::PopID();
+        };
+
+        if (ImGui::BeginTable("##ryu_cols", 3, ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Left", ImGuiTableColumnFlags_WidthStretch, 0.28f);
+            ImGui::TableSetupColumn("Controller", ImGuiTableColumnFlags_WidthStretch, 0.44f);
+            ImGui::TableSetupColumn("Right", ImGuiTableColumnFlags_WidthStretch, 0.28f);
+            ImGui::TableNextRow();
+
+            // Column 0: Left-side bindings (ZL, L, -, L3, D-Pad)
+            ImGui::TableSetColumnIndex(0);
+            constexpr int kLeftActions[] = {CtlZL, CtlL, CtlMinus, CtlLStick, CtlUp, CtlDown, CtlLeft, CtlRight};
+            for (int a : kLeftActions) draw_bind_row(a);
+
+            // Column 1: Interactive Vector Switch Pro Controller Diagram
+            ImGui::TableSetColumnIndex(1);
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            const float dw = std::max(avail.x, 160.0f * sc);
+            const float dh = std::max(avail.y, 240.0f * sc);
+            const ImVec2 p0 = ImGui::GetCursorScreenPos();
+            ImGui::InvisibleButton("##pro_canvas", ImVec2(dw, dh));
+            const bool canvas_clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+
+            const float cx = p0.x + dw * 0.5f;
+            const float cy = p0.y + dh * 0.50f;
+            const float u = std::min(dw / 260.0f, dh / 220.0f);  // uniform diagram scale
+
+            // Controller silhouette (grips + central body)
+            const ImU32 body_fill = IM_COL32(34, 38, 50, 255);
+            const ImU32 body_edge = IM_COL32(78, 90, 118, 255);
+            const ImU32 grip_fill = IM_COL32(28, 31, 42, 255);
+            // Left & right angled grips
+            dl->AddCircleFilled(ImVec2(cx - 72.0f * u, cy + 44.0f * u), 30.0f * u, grip_fill, 24);
+            dl->AddCircleFilled(ImVec2(cx + 72.0f * u, cy + 44.0f * u), 30.0f * u, grip_fill, 24);
+            dl->AddCircleFilled(ImVec2(cx - 82.0f * u, cy + 70.0f * u), 22.0f * u, grip_fill, 20);
+            dl->AddCircleFilled(ImVec2(cx + 82.0f * u, cy + 70.0f * u), 22.0f * u, grip_fill, 20);
+            // Main body rounded rect
+            dl->AddRectFilled(ImVec2(cx - 96.0f * u, cy - 52.0f * u), ImVec2(cx + 96.0f * u, cy + 46.0f * u),
+                              body_fill, 36.0f * u);
+            dl->AddRect(ImVec2(cx - 96.0f * u, cy - 52.0f * u), ImVec2(cx + 96.0f * u, cy + 46.0f * u),
+                        body_edge, 36.0f * u, 0, 1.8f * u);
+
+            auto btn_color = [&](int action, ImU32 base_col) -> ImU32 {
+                if (is_waiting(action)) return IM_COL32(245, 165, 35, 255);
+                if (live_btn & kActionBits[action]) return IM_COL32(55, 215, 255, 255);
+                return base_col;
+            };
+            auto hit_circle = [&](ImVec2 center, float rad, int action) {
+                const float dx = mouse.x - center.x, dy = mouse.y - center.y;
+                if (canvas_clicked && (dx * dx + dy * dy) <= rad * rad) start_capture(action);
+            };
+            auto hit_rect = [&](ImVec2 a, ImVec2 b, int action) {
+                if (canvas_clicked && mouse.x >= a.x && mouse.x <= b.x && mouse.y >= a.y && mouse.y <= b.y)
+                    start_capture(action);
+            };
+
+            // Shoulder buttons (ZL, L, R, ZR)
+            auto draw_shoulder = [&](float x0, float y0, float x1, float y1, int action, const char* lbl) {
+                ImVec2 a(cx + x0 * u, cy + y0 * u), b(cx + x1 * u, cy + y1 * u);
+                dl->AddRectFilled(a, b, btn_color(action, IM_COL32(52, 58, 76, 255)), 6.0f * u);
+                dl->AddRect(a, b, body_edge, 6.0f * u, 0, 1.2f * u);
+                const ImVec2 ts = ImGui::CalcTextSize(lbl);
+                dl->AddText(ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f), IM_COL32(235, 240, 250, 255), lbl);
+                hit_rect(a, b, action);
+            };
+            draw_shoulder(-82, -88, -34, -71, CtlZL, "ZL");
+            draw_shoulder(-86, -68, -32, -54, CtlL, "L");
+            draw_shoulder(34, -88, 82, -71, CtlZR, "ZR");
+            draw_shoulder(32, -68, 86, -54, CtlR, "R");
+
+            // Center Minus / Plus buttons
+            auto draw_small_circle = [&](float ox, float oy, int action, const char* lbl) {
+                ImVec2 pos(cx + ox * u, cy + oy * u);
+                const float r = 9.0f * u;
+                dl->AddCircleFilled(pos, r, btn_color(action, IM_COL32(56, 62, 82, 255)), 20);
+                dl->AddCircle(pos, r, body_edge, 20, 1.2f * u);
+                const ImVec2 ts = ImGui::CalcTextSize(lbl);
+                dl->AddText(ImVec2(pos.x - ts.x * 0.5f, pos.y - ts.y * 0.5f), IM_COL32(240, 245, 255, 255), lbl);
+                hit_circle(pos, r + 3.0f * u, action);
+            };
+            draw_small_circle(-22, -26, CtlMinus, "-");
+            draw_small_circle(22, -26, CtlPlus, "+");
+
+            // Analog Sticks with live position + deadzone ring (just like Ryujinx!)
+            auto draw_stick = [&](float ox, float oy, int32_t ax, int32_t ay, int dz_pct, int action, const char* tag) {
+                ImVec2 ctr(cx + ox * u, cy + oy * u);
+                const float r = 23.0f * u;
+                dl->AddCircleFilled(ctr, r, IM_COL32(20, 23, 32, 255), 28);
+                dl->AddCircle(ctr, r, btn_color(action, IM_COL32(95, 110, 145, 255)), 28, 1.8f * u);
+                // Deadzone ring
+                const float dz_r = r * (float(std::clamp(dz_pct, 0, 34)) / 100.0f);
+                if (dz_r > 1.5f) dl->AddCircle(ctr, dz_r, IM_COL32(240, 180, 60, 130), 20, 1.1f * u);
+                // Live stick dot (Switch sticks are -32767..32767, +Y is up)
+                const float nx = std::clamp(float(ax) / 32767.0f, -1.0f, 1.0f);
+                const float ny = std::clamp(float(ay) / 32767.0f, -1.0f, 1.0f);
+                ImVec2 dot(ctr.x + nx * (r - 5.0f * u), ctr.y - ny * (r - 5.0f * u));
+                dl->AddCircleFilled(dot, 6.0f * u, btn_color(action, IM_COL32(95, 210, 255, 240)), 16);
+                const ImVec2 ts = ImGui::CalcTextSize(tag);
+                dl->AddText(ImVec2(ctr.x - ts.x * 0.5f, ctr.y + r + 2.0f * u), IM_COL32(155, 165, 190, 210), tag);
+                hit_circle(ctr, r, action);
+            };
+            draw_stick(-56, -14, live_lx, live_ly, s.pad_left_deadzones[size_t(edit_slot)], CtlLStick, "LS");
+            draw_stick(32, 20, live_rx, live_ry, s.pad_right_deadzones[size_t(edit_slot)], CtlRStick, "RS");
+
+            // D-Pad Cross
+            const ImVec2 dp(cx - 32.0f * u, cy + 20.0f * u);
+            const float arm = 16.0f * u, th = 6.0f * u;
+            dl->AddRectFilled(ImVec2(dp.x - th, dp.y - arm), ImVec2(dp.x + th, dp.y - th * 0.4f),
+                              btn_color(CtlUp, IM_COL32(55, 60, 78, 255)), 2.0f * u);
+            dl->AddRectFilled(ImVec2(dp.x - th, dp.y + th * 0.4f), ImVec2(dp.x + th, dp.y + arm),
+                              btn_color(CtlDown, IM_COL32(55, 60, 78, 255)), 2.0f * u);
+            dl->AddRectFilled(ImVec2(dp.x - arm, dp.y - th), ImVec2(dp.x - th * 0.4f, dp.y + th),
+                              btn_color(CtlLeft, IM_COL32(55, 60, 78, 255)), 2.0f * u);
+            dl->AddRectFilled(ImVec2(dp.x + th * 0.4f, dp.y - th), ImVec2(dp.x + arm, dp.y + th),
+                              btn_color(CtlRight, IM_COL32(55, 60, 78, 255)), 2.0f * u);
+            dl->AddRectFilled(ImVec2(dp.x - th, dp.y - th), ImVec2(dp.x + th, dp.y + th), IM_COL32(45, 50, 66, 255));
+            hit_rect(ImVec2(dp.x - th, dp.y - arm), ImVec2(dp.x + th, dp.y - th * 0.4f), CtlUp);
+            hit_rect(ImVec2(dp.x - th, dp.y + th * 0.4f), ImVec2(dp.x + th, dp.y + arm), CtlDown);
+            hit_rect(ImVec2(dp.x - arm, dp.y - th), ImVec2(dp.x - th * 0.4f, dp.y + th), CtlLeft);
+            hit_rect(ImVec2(dp.x + th * 0.4f, dp.y - th), ImVec2(dp.x + arm, dp.y + th), CtlRight);
+
+            // Face Buttons Diamond (X top, Y left, A right, B bottom)
+            const ImVec2 fc(cx + 58.0f * u, cy - 14.0f * u);
+            const float fr = 10.5f * u, fd = 19.0f * u;
+            auto draw_face = [&](float dx, float dy, int action, const char* lbl) {
+                ImVec2 pos(fc.x + dx, fc.y + dy);
+                dl->AddCircleFilled(pos, fr, btn_color(action, IM_COL32(58, 64, 86, 255)), 22);
+                dl->AddCircle(pos, fr, body_edge, 22, 1.3f * u);
+                const ImVec2 ts = ImGui::CalcTextSize(lbl);
+                dl->AddText(ImVec2(pos.x - ts.x * 0.5f, pos.y - ts.y * 0.5f), IM_COL32(245, 248, 255, 255), lbl);
+                hit_circle(pos, fr + 2.0f * u, action);
+            };
+            draw_face(0.0f, -fd, CtlX, "X");
+            draw_face(-fd, 0.0f, CtlY, "Y");
+            draw_face(fd, 0.0f, CtlA, "A");
+            draw_face(0.0f, fd, CtlB, "B");
+
+            // Column 2: Right-side bindings (ZR, R, +, R3, X, Y, A, B)
+            ImGui::TableSetColumnIndex(2);
+            constexpr int kRightActions[] = {CtlZR, CtlR, CtlPlus, CtlRStick, CtlX, CtlY, CtlA, CtlB};
+            for (int a : kRightActions) draw_bind_row(a);
+
+            ImGui::EndTable();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    ImGui::Spacing();
+}
+
 void controls(MenuContext& c, const Labels& l) {
     Settings& s = c.settings;
     const int lang = std::clamp(s.language, 0, 12);
@@ -1552,8 +1835,8 @@ void controls(MenuContext& c, const Labels& l) {
         else s.pad_presets[size_t(edit_slot)] = slot_preset;
         settings_changed(true);
     }
-    const char* icon_styles[] = {t.automatic, "Nintendo", "Xbox", "PlayStation"};
-    if (rows::choice(t.icons, &s.button_icons, icon_styles, 4, kDefaults.button_icons, t.icons_help))
+    const char* icon_styles[] = {t.automatic, "Nintendo", "Xbox", "PlayStation", t.keyboard};
+    if (rows::choice(t.icons, &s.button_icons, icon_styles, 5, kDefaults.button_icons, t.icons_help))
         settings_changed(true), ui::notify(t.icons_restart);
     if (rows::integer(kCommon[lang][8], &s.rumble, 0, 100, 10, kDefaults.rumble, "%d%%", translated_desc(desc::rumble, lang))) settings_changed(true);
     {
@@ -1605,6 +1888,7 @@ void controls(MenuContext& c, const Labels& l) {
         physical[i] = face_labels[i].c_str();
         physical[12 + i] = kInputDirections[lang][i];
     }
+    draw_ryujinx_mapper(c, edit_slot, slot_preset, physical);
     for (size_t a = 0; a < kControlCount; ++a) {
         int phys = controller_binding_for_slot(s, size_t(edit_slot), a);
         const int def = default_controller_binding(a, slot_preset);

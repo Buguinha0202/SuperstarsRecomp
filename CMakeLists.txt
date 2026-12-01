@@ -70,7 +70,7 @@ else()
     set(NX_GLSL_TOOL "${NX_GLSLANG}")
     set(NX_GLSL_ARGS -V --target-env vulkan1.0 -x -o)
 endif()
-foreach(shader astc_decode.comp hdr_present.vert hdr_present.frag)
+foreach(shader astc_decode.comp hdr_present.vert hdr_present.frag framegen.comp)
     set(out "${NX_SHADER_OUT}/${shader}.inc")
     add_custom_command(OUTPUT "${out}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${NX_SHADER_OUT}"
@@ -271,6 +271,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/hle_vi.cpp
     runtime/src/hle_hid.cpp
     runtime/src/hle_net.cpp
+    runtime/src/hle_ldn.cpp
     runtime/src/hle_audio.cpp
     runtime/src/hle_pl.cpp
     runtime/src/ttf_cmap_remap.cpp
@@ -319,6 +320,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/nvn/nvn_dummy.cpp
     runtime/src/nvn/nvn_fsr.cpp
     runtime/src/nvn/nvn_fxaa.cpp
+    runtime/src/nvn/nvn_framegen.cpp
     runtime/src/nvn/nvn_compare_twin.cpp
     runtime/src/nvn/nvn_pipeline_cache.cpp
     runtime/src/nvn/nvn_upload.cpp

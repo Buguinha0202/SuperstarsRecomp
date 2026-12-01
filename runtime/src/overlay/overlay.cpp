@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -23,6 +25,10 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include "overlay/overlay_ui.h"
 #include "discord_rpc.h"
 #include "nextendo_client.h"
+
+namespace nx::nvn {
+bool present_ui_frame();
+}
 
 namespace nx::overlay {
 
@@ -45,15 +51,30 @@ Settings g_pending;   // from the platform (sync), taken by the next frame
 Settings g_settings;  // the presenting thread's copy
 std::atomic<bool> g_open{false};
 std::atomic<ScreenFn> g_screen{nullptr};  // a full-window screen under the menu (the launcher), or none
-// Input goes to the overlay: the menu is open, or a screen is shown.
-bool taking_input() { return g_open || g_screen.load(); }
+std::atomic<bool> g_swkbd_active{false};
+std::mutex g_swkbd_mu;
+std::condition_variable g_swkbd_cv;
+struct SwkbdState {
+    bool done = false;
+    bool confirmed = false;
+    bool focus_input = false;
+    std::string title = "Text Input";
+    char buf[512]{};
+    size_t max_chars = 32;
+    uint64_t last_frame_ns = 0;
+} g_swkbd;
+// Input goes to the overlay: the menu is open, a screen is shown, or the software keyboard is active.
+bool taking_input() { return g_open || g_screen.load() || g_swkbd_active.load(); }
 std::atomic<bool> g_metrics{false};
 std::atomic<int> g_input_frames{0};  // frames to run after input while closed (hover/close animations)
 std::atomic<bool> g_fading{false};   // the menu is still fading out
 
-// The pad as the player holds it (before filter_pad clears it), for navigation.
+// The pad as the player holds it (before filter_pad clears it), for navigation and live controller preview.
 std::atomic<uint64_t> g_pad_buttons{0};
-std::atomic<int32_t> g_pad_lx{0}, g_pad_ly{0};
+std::atomic<int32_t> g_pad_lx{0}, g_pad_ly{0}, g_pad_rx{0}, g_pad_ry{0};
+std::atomic<int> g_pad_capture_slot{-1};
+std::atomic<int> g_pad_capture_action{-1};
+std::atomic<int> g_pad_captured_phys{-1};
 std::atomic<int> g_tab_request{-1};
 uint64_t g_previous_buttons = 0;
 
@@ -445,7 +466,45 @@ void key_event(int raw, Key key, bool down) {
     if (!taking_input() && key != KeyNone) return;
     push({Event::KeyEv, raw, key, down});
 }
-bool capturing_key() { return g_capture >= 0; }
+bool capturing_key() { return g_capture >= 0 || g_pad_capture_action.load() >= 0; }
+void capture_pad_button(int slot, int physical_button) {
+    const int want_slot = g_pad_capture_slot.load();
+    const int want_act = g_pad_capture_action.load();
+    if (want_act < 0) return;
+    if (want_slot >= 0 && slot != want_slot) return;
+    g_pad_captured_phys.store(physical_button);
+}
+void live_pad_state(uint64_t& buttons, int32_t& lx, int32_t& ly, int32_t& rx, int32_t& ry) {
+    buttons = g_pad_buttons.load();
+    lx = g_pad_lx.load();
+    ly = g_pad_ly.load();
+    rx = g_pad_rx.load();
+    ry = g_pad_ry.load();
+}
+void start_pad_capture(int slot, int action) {
+    g_pad_captured_phys.store(-1);
+    g_pad_capture_slot.store(slot);
+    g_pad_capture_action.store(action);
+}
+void cancel_pad_capture() {
+    g_pad_capture_action.store(-1);
+    g_pad_capture_slot.store(-1);
+    g_pad_captured_phys.store(-1);
+}
+bool pad_capture_active(int* slot, int* action) {
+    const int a = g_pad_capture_action.load();
+    if (slot) *slot = g_pad_capture_slot.load();
+    if (action) *action = a;
+    return a >= 0;
+}
+bool consume_pad_capture(int& out_slot, int& out_action, int& out_phys) {
+    const int phys = g_pad_captured_phys.exchange(-1);
+    if (phys < 0) return false;
+    out_slot = g_pad_capture_slot.exchange(-1);
+    out_action = g_pad_capture_action.exchange(-1);
+    out_phys = phys;
+    return out_action >= 0;
+}
 void mouse_move(float x, float y) {
     if (taking_input()) push({Event::Move, 0, KeyNone, false, x, y});
 }
@@ -481,7 +540,7 @@ uint64_t pad_buttons() { return g_pad_buttons.load(); }
 
 void filter_pad(plat::PadState& p) {
     if (!enabled()) return;
-    g_pad_buttons = p.buttons, g_pad_lx = p.lx, g_pad_ly = p.ly;
+    g_pad_buttons = p.buttons, g_pad_lx = p.lx, g_pad_ly = p.ly, g_pad_rx = p.rx, g_pad_ry = p.ry;
     const uint64_t combo = plat::kPlus | plat::kMinus;
     bool combo_now = (p.buttons & combo) == combo, combo_before = (g_previous_buttons & combo) == combo;
     if (combo_now && !combo_before) toggle();
@@ -600,8 +659,98 @@ void speedrun_tick(double game_seconds, double wall_seconds, bool game_paused) {
 }
 
 bool frame_wanted() {
-    return g_open || g_screen.load() || g_metrics || speedrun_timer_wanted() || g_input_frames > 0 || g_fading ||
-           progress_wanted() || ui::notices_active();
+    return g_open || g_screen.load() || g_swkbd_active.load() || g_metrics || speedrun_timer_wanted() ||
+           g_input_frames > 0 || g_fading || progress_wanted() || ui::notices_active();
+}
+
+void draw_swkbd(float h) {
+    if (!g_swkbd_active.load()) return;
+    std::unique_lock lk(g_swkbd_mu);
+    if (!g_swkbd_active.load()) return;
+    g_swkbd.last_frame_ns = plat::monotonic_ns();
+    const ImGuiIO& io = ImGui::GetIO();
+    const float sc = std::clamp(h / 720.0f, 0.75f, 4.0f);
+    ImGui::GetBackgroundDrawList()->AddRectFilled({0, 0}, io.DisplaySize, IM_COL32(4, 2, 10, 165));
+    ImGui::SetNextWindowPos({io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(520.0f * sc, io.DisplaySize.x * 0.9f), 0.0f}, ImGuiCond_Always);
+    ImGuiWindowFlags wf = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                          ImGuiWindowFlags_NoSavedSettings;
+    bool finish = false;
+    bool ok = false;
+    if (ImGui::Begin(g_swkbd.title.c_str(), nullptr, wf)) {
+        ImGui::Spacing();
+        ImGui::SetNextItemWidth(-1.0f);
+        if (g_swkbd.focus_input) {
+            ImGui::SetKeyboardFocusHere();
+            g_swkbd.focus_input = false;
+        }
+        const size_t cap = std::min(sizeof(g_swkbd.buf), g_swkbd.max_chars * 4 + 1);
+        if (ImGui::InputText("##swkbd_input", g_swkbd.buf, cap, ImGuiInputTextFlags_EnterReturnsTrue)) {
+            finish = true;
+            ok = true;
+        }
+        // Enforce character limit (UTF-8 codepoints)
+        size_t cp = 0, byte_pos = 0;
+        while (g_swkbd.buf[byte_pos]) {
+            if ((static_cast<unsigned char>(g_swkbd.buf[byte_pos]) & 0xC0) != 0x80) {
+                if (cp >= g_swkbd.max_chars) {
+                    g_swkbd.buf[byte_pos] = '\0';
+                    break;
+                }
+                ++cp;
+            }
+            ++byte_pos;
+        }
+        ImGui::TextDisabled("%zu / %zu", cp, g_swkbd.max_chars);
+        ImGui::Spacing();
+        const float btn_w = 120.0f * sc;
+        if (ImGui::Button("OK", {btn_w, 0})) {
+            finish = true;
+            ok = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {btn_w, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            finish = true;
+            ok = false;
+        }
+        ImGui::Spacing();
+    }
+    ImGui::End();
+    if (finish) {
+        g_swkbd.confirmed = ok;
+        g_swkbd.done = true;
+        g_swkbd_active.store(false);
+        lk.unlock();
+        g_swkbd_cv.notify_all();
+    }
+}
+
+bool show_swkbd(const std::string& title, const std::string& initial_utf8, size_t max_chars, std::string& out_utf8) {
+    if (!enabled() || plat::headless()) return false;
+    std::unique_lock lk(g_swkbd_mu);
+    g_swkbd.done = false;
+    g_swkbd.confirmed = false;
+    g_swkbd.focus_input = true;
+    g_swkbd.title = title.empty() ? "Enter Text" : title;
+    g_swkbd.max_chars = std::clamp<size_t>(max_chars ? max_chars : 32, 1, 127);
+    std::memset(g_swkbd.buf, 0, sizeof(g_swkbd.buf));
+    const size_t copy_len = std::min(initial_utf8.size(), sizeof(g_swkbd.buf) - 1);
+    std::memcpy(g_swkbd.buf, initial_utf8.data(), copy_len);
+    g_swkbd.last_frame_ns = plat::monotonic_ns();
+    g_swkbd_active.store(true);
+    while (!g_swkbd.done) {
+        g_swkbd_cv.wait_for(lk, std::chrono::milliseconds(16));
+        if (g_swkbd.done) break;
+        const uint64_t now = plat::monotonic_ns();
+        if (now - g_swkbd.last_frame_ns > 50'000'000ull) {
+            lk.unlock();
+            nvn::present_ui_frame();
+            lk.lock();
+        }
+    }
+    const bool ok = g_swkbd.confirmed;
+    if (ok) out_utf8 = g_swkbd.buf;
+    return ok;
 }
 
 void notify(const char* text) { ui::notify(text); }
@@ -652,6 +801,10 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
                     g_capture = -1;
                     break;
                 }
+                if (e.key == KeyEscape && e.down && g_pad_capture_action.load() >= 0) {
+                    cancel_pad_capture();
+                    break;
+                }
                 if (e.key == KeyEscape && e.down && g_open && g_capture < 0 &&
                     !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
                     set_open(false, "Esc");
@@ -669,8 +822,8 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
     // B on a controller backs out: inside a dropdown or an edit ImGui handles it; at the top it closes the menu.
     static uint64_t previous_pad = 0;
     const uint64_t pad = g_pad_buttons.load();
-    if (g_open && (pad & ~previous_pad & plat::kB) && g_capture < 0 && !ImGui::IsAnyItemActive() &&
-        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup))
+    if (g_open && (pad & ~previous_pad & plat::kB) && g_capture < 0 && g_pad_capture_action.load() < 0 &&
+        !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup))
         set_open(false, "B");
     previous_pad = pad;
     feed_pad(io);
@@ -704,6 +857,7 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
         if (open && c.tab_request >= 0) g_tab = c.tab_request;
         if (open && !still_open) set_open(false, "menu"), g_capture = -1;
     }
+    if (g_swkbd_active.load()) draw_swkbd(float(h));
     ui::draw_notices(float(h));
     ImGui::Render();
     return ImGui::GetDrawData();

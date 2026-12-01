@@ -1,6 +1,7 @@
 // Native Discord Rich Presence client over local IPC (Windows named pipe / Linux Unix socket).
 #include "discord_rpc.h"
 
+#include <nx/game.h>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -215,11 +216,13 @@ bool send_activity_locked() {
 #endif
     std::string activity;
     if (g_enabled) {
+        const char* img = nx::game::kInfo.id ? nx::game::kInfo.id : "wonder";
+        const char* title = nx::game::kInfo.title ? nx::game::kInfo.title : "Super Mario Bros. Wonder";
         activity = "\"activity\":{"
                    "\"details\":\"" + json_escape(g_details) + "\","
                    + (!g_state.empty() ? "\"state\":\"" + json_escape(g_state) + "\"," : "") +
                    "\"timestamps\":{\"start\":" + std::to_string(g_start_time) + "},"
-                   "\"assets\":{\"large_image\":\"wonder\",\"large_text\":\"Super Mario Bros. Wonder\"}"
+                   "\"assets\":{\"large_image\":\"" + json_escape(img) + "\",\"large_text\":\"" + json_escape(title) + "\"}"
                    "}";
     } else {
         activity = "\"activity\":null";

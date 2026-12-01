@@ -31,6 +31,7 @@ struct Host {
 
 bool enabled();  // NX_IMGUI_MENU, default on
 bool capturing_key();  // true while the Controls tab is waiting for a key press to bind
+void capture_pad_button(int slot, int physical_button);  // physical controller button press for Ryujinx-style mapper
 int menu_language();  // selected launcher / in-game menu language, 0..12
 int game_language();  // selected game text language, 0..17
 void set_game_version(const std::string& version);
@@ -92,6 +93,10 @@ void shader_progress(uint64_t done, uint64_t total, bool visible, int kind);
 // ---- notices (any thread) ----
 void notify(const char* text);  // a short notice in the bottom-right corner (overlay_ui.h)
 void notify_screenshot(const uint8_t* rgba, int w, int h);  // top-right preview toast ("Screenshot Saved")
+
+// ---- software keyboard (nn::swkbd, callable from any guest thread) ----
+// Opens a centered ImGui text-entry modal and blocks until confirmed (returns true) or cancelled (false).
+bool show_swkbd(const std::string& title, const std::string& initial_utf8, size_t max_chars, std::string& out_utf8);
 
 // ---- rendering (the presenting thread, GPU lock held) ----
 // Draws into swapchain image `index` (in PRESENT_SRC layout, left in it). `images` are the swapchain's images; a

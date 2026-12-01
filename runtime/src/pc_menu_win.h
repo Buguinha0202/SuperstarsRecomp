@@ -75,6 +75,7 @@ struct PcMenuState {
     int antialiasing = 0;      // overlay menu: 0 off, 1 FXAA
     int vsync = 1;             // overlay menu: 0 On, 1 Fast, 2 Adaptive, 3 Off
     int frame_cap = 60;        // 30, 60, 90, 120, 144, or 240 FPS
+    bool frame_gen = false;    // 2x GPU optical-flow frame generation (60 FPS -> 120 FPS)
     int hdr = 0, hdr_peak = 1000, hdr_paper_white = 203;  // HDR output (hdr applies after a restart; docs/HDR.md)
     int hdr_highlights = 100, hdr_highlight_start = 100;  // percent
     int hdr_sdr_eotf = 1;                                 // 0 sRGB, 1 gamma 2.2, 2 gamma 2.4

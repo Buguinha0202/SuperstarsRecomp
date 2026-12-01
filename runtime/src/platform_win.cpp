@@ -418,7 +418,8 @@ static overlay::Settings to_overlay(const PcMenuState& s) {
     o.speedrun_timer_color = s.speedrun_timer_color;
     o.upscaler = s.upscaler, o.fsr_sharpness = s.fsr_sharpness, o.antialiasing = s.antialiasing;
     o.anisotropy = s.anisotropy, o.texture_lod_bias = s.texture_lod_bias, o.shadow_scale = s.shadow_scale, o.rumble = s.rumble,
-        o.pad_left_deadzones = s.pad_left_deadzones, o.pad_right_deadzones = s.pad_right_deadzones, o.vsync = s.vsync, o.frame_cap = s.frame_cap;
+        o.pad_left_deadzones = s.pad_left_deadzones, o.pad_right_deadzones = s.pad_right_deadzones, o.vsync = s.vsync, o.frame_cap = s.frame_cap,
+        o.frame_gen = s.frame_gen;
     o.hdr = s.hdr, o.hdr_peak = s.hdr_peak, o.hdr_paper_white = s.hdr_paper_white;
     o.hdr_highlights = s.hdr_highlights, o.hdr_highlight_start = s.hdr_highlight_start, o.hdr_sdr_eotf = s.hdr_sdr_eotf;
     o.hdr_exposure = s.hdr_exposure, o.hdr_contrast = s.hdr_contrast, o.hdr_shadows = s.hdr_shadows;
@@ -448,7 +449,8 @@ static PcMenuState from_overlay(const overlay::Settings& o) {
     s.speedrun_timer_color = o.speedrun_timer_color;
     s.upscaler = o.upscaler, s.fsr_sharpness = o.fsr_sharpness, s.antialiasing = o.antialiasing;
     s.anisotropy = o.anisotropy, s.texture_lod_bias = o.texture_lod_bias, s.shadow_scale = o.shadow_scale, s.rumble = o.rumble,
-        s.pad_left_deadzones = o.pad_left_deadzones, s.pad_right_deadzones = o.pad_right_deadzones, s.vsync = o.vsync, s.frame_cap = o.frame_cap;
+        s.pad_left_deadzones = o.pad_left_deadzones, s.pad_right_deadzones = o.pad_right_deadzones, s.vsync = o.vsync, s.frame_cap = o.frame_cap,
+        s.frame_gen = o.frame_gen;
     s.hdr = o.hdr, s.hdr_peak = o.hdr_peak, s.hdr_paper_white = o.hdr_paper_white;
     s.hdr_highlights = o.hdr_highlights, s.hdr_highlight_start = o.hdr_highlight_start, s.hdr_sdr_eotf = o.hdr_sdr_eotf;
     s.hdr_exposure = o.hdr_exposure, s.hdr_contrast = o.hdr_contrast, s.hdr_shadows = o.hdr_shadows;
@@ -524,7 +526,7 @@ static void apply_metrics_settings(const PcMenuState& state) {
 
 static void apply_input_bindings(const PcMenuState& state) {
     g_keyboard_separate.store(state.keyboard_separate);
-    g_button_icons.store(std::clamp(state.button_icons, 0, 3));
+    g_button_icons.store(std::clamp(state.button_icons, 0, 4));
     for (size_t slot = 0; slot < 4; ++slot) {
         g_pad_left_deadzone[slot].store(std::clamp(state.pad_left_deadzones[slot], 0, 34), std::memory_order_relaxed);
         g_pad_right_deadzone[slot].store(std::clamp(state.pad_right_deadzones[slot], 0, 34), std::memory_order_relaxed);
@@ -585,6 +587,7 @@ static void save_pc_settings() {
          << "\nrumble=" << g_pc_settings.rumble
          << "\nvsync=" << g_pc_settings.vsync
          << "\nframe_cap=" << g_pc_settings.frame_cap
+         << "\nframe_gen=" << g_pc_settings.frame_gen
          << "\nhdr=" << g_pc_settings.hdr << "\nhdr_peak=" << g_pc_settings.hdr_peak
          << "\nhdr_paper_white=" << g_pc_settings.hdr_paper_white
          << "\nhdr_highlights=" << g_pc_settings.hdr_highlights
@@ -651,7 +654,7 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
             state.pad_presets[0] = state.controller_preset;
         }
         else if (std::sscanf(line.c_str(), "button_icons=%d", &value) == 1)
-            state.button_icons = std::clamp(value, 0, 3);
+            state.button_icons = std::clamp(value, 0, 4);
         else if (std::sscanf(line.c_str(), "metrics_enabled=%d", &value) == 1) state.metrics_enabled = value != 0;
         else if (std::sscanf(line.c_str(), "metric_fps=%d", &value) == 1) state.metric_fps = value != 0;
         else if (std::sscanf(line.c_str(), "metric_one_percent_low=%d", &value) == 1)
@@ -707,6 +710,8 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
         else if (std::sscanf(line.c_str(), "hdr_saturation=%d", &value) == 1) state.hdr_saturation = std::clamp(value, 0, 300);
         else if (std::sscanf(line.c_str(), "hdr_highlight_saturation=%d", &value) == 1)
             state.hdr_highlight_saturation = std::clamp(value, 0, 300);
+        else if (std::sscanf(line.c_str(), "frame_gen=%d", &value) == 1)
+            state.frame_gen = value != 0;
         else if (std::sscanf(line.c_str(), "frame_cap=%d", &value) == 1)
             state.frame_cap = value == 30 || value == 60 || value == 90 || value == 120 || value == 144 ||
                                       value == 240
@@ -793,6 +798,7 @@ static void apply_loaded_pc_settings(const PcMenuState& state) {
     nx::nvn::set_shadow_scale(state.shadow_scale);
     nx::nvn::set_vsync(state.vsync);
     nx::nvn::set_frame_cap(state.frame_cap);
+    nx::nvn::set_frame_gen(state.frame_gen);
     nx::nvn::set_hdr(state.hdr != 0, state.hdr_peak, state.hdr_paper_white, state.hdr_highlights,
                      state.hdr_highlight_start);
     nx::nvn::set_hdr_sdr_eotf(state.hdr_sdr_eotf);
@@ -1042,7 +1048,7 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     g_pc_settings.game_language = std::clamp(g_pc_settings.game_language, 0, 17);
     g_pc_settings.memory_limit_gb = std::clamp(g_pc_settings.memory_limit_gb, 2, 32);
     g_pc_settings.controller_preset = std::clamp(g_pc_settings.controller_preset, 0, 1);
-    g_pc_settings.button_icons = std::clamp(g_pc_settings.button_icons, 0, 3);
+    g_pc_settings.button_icons = std::clamp(g_pc_settings.button_icons, 0, 4);
     g_pc_settings.overlay_position = std::clamp(g_pc_settings.overlay_position, 0, 3);
     apply_input_bindings(g_pc_settings);
     g_pause_in_background.store(g_pc_settings.pause_in_background, std::memory_order_relaxed);
@@ -1059,6 +1065,7 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     nx::nvn::set_shadow_scale(g_pc_settings.shadow_scale);
     nx::nvn::set_vsync(g_pc_settings.vsync);
     nx::nvn::set_frame_cap(g_pc_settings.frame_cap);
+    nx::nvn::set_frame_gen(g_pc_settings.frame_gen);
     nx::nvn::set_hdr(g_pc_settings.hdr != 0, g_pc_settings.hdr_peak, g_pc_settings.hdr_paper_white,
                      g_pc_settings.hdr_highlights, g_pc_settings.hdr_highlight_start);
     nx::nvn::set_hdr_sdr_eotf(g_pc_settings.hdr_sdr_eotf);
@@ -1754,11 +1761,14 @@ static PlayerInputs sample_players_uncached() {
                 }
             }
             present[slot] = true;
-            if (slot == 0) {
-                for (size_t k = 0; k < kPcControlCount; ++k) {
-                    if (pc_menu_open() && in.down[k] && !g_previous_controller_state[k]) pc_menu_capture_controller_button(int(k));
-                    g_previous_controller_state[k] = in.down[k];
+            static std::array<std::array<bool, kPcControlCount>, 4> prev_slot_state{};
+            for (size_t k = 0; k < kPcControlCount; ++k) {
+                const bool rising = in.down[k] && !prev_slot_state[slot][k];
+                if (rising) {
+                    if (slot == 0 && pc_menu_open()) pc_menu_capture_controller_button(int(k));
+                    if (overlay::is_open()) overlay::capture_pad_button(int(slot), int(k));
                 }
+                prev_slot_state[slot][k] = in.down[k];
             }
             for (size_t action = 0; action < kPcControlCount; ++action) {
                 const int bind = g_device_bindings[slot][action].load();
@@ -1981,8 +1991,10 @@ ButtonPromptConfig button_prompt_config() {
     ButtonPromptConfig cfg;
     for (size_t a = 0; a < kPcControlCount; ++a) cfg.bindings[a] = g_device_bindings[slot][a].load();
     const int pref = g_button_icons.load();
-    if (pref >= 1 && pref <= 3) {
+    if (pref >= 1 && pref <= 4) {
         cfg.style = pref;
+    } else if (assigned == 2 || (g_keyboard_separate.load() && assigned == 0)) {
+        cfg.style = 4;  // Keyboard
     } else if (inputs.styles[slot] >= 1 && inputs.styles[slot] <= 3) {
         cfg.style = inputs.styles[slot];
     } else {
@@ -1993,7 +2005,7 @@ ButtonPromptConfig button_prompt_config() {
                 break;
             }
         }
-        cfg.style = found ? found : (g_controller_preset.load() == 1 ? 1 : 2);
+        cfg.style = found ? found : 4;  // Auto-fallback to Keyboard when no gamepad is connected
     }
     return cfg;
 }

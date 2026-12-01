@@ -64,6 +64,7 @@ struct Settings {
     std::array<int, 4> pad_right_deadzones{16, 16, 16, 16};  // per-pad right stick deadzone, percent (0..34)
     int vsync = 1;             // 0 On (FIFO), 1 Fast (MAILBOX, else IMMEDIATE: the default), 2 Adaptive (FIFO_RELAXED), 3 Off
     int frame_cap = 60;        // 30, 60, 90, 120, 144, or 240 FPS
+    bool frame_gen = false;    // 2x GPU optical-flow frame generation (60 FPS -> 120 FPS on >60 Hz displays)
     int hdr = 0;               // 1: HDR output (scRGB swapchain, applies after a restart; docs/HDR.md)
     int hdr_peak = 1000;       // display peak brightness in nits (live)
     int hdr_paper_white = 203; // SDR white (UI, diffuse white) in nits (live)

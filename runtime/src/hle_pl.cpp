@@ -93,7 +93,7 @@ const Font& font(uint32_t type) {
             }
         }
         if (remapped) {
-            const char* style_name = cfg.style == 3 ? "PlayStation" : cfg.style == 2 ? "Xbox" : "Nintendo";
+            const char* style_name = cfg.style == 4 ? "Keyboard" : cfg.style == 3 ? "PlayStation" : cfg.style == 2 ? "Xbox" : "Nintendo";
             log("pl: remapped button icons (%s, A->phy %d, B->phy %d, X->phy %d, Y->phy %d)",
                 style_name, cfg.bindings[0], cfg.bindings[1], cfg.bindings[2], cfg.bindings[3]);
         } else {

@@ -425,6 +425,7 @@ bool make_swapchain() {
         hdr_release();
         fsr_release();
         fxaa_release();
+        frame_gen_release();
         p_vkDestroySwapchainKHR(g_device, g_swapchain, nullptr);
         g_swapchain = VK_NULL_HANDLE;
     }
@@ -1051,6 +1052,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
         hdr_release();
         fsr_release();
         fxaa_release();
+        frame_gen_release();
         if (g_swapchain) p_vkDestroySwapchainKHR(g_device, g_swapchain, nullptr);
         g_swapchain = VK_NULL_HANDLE;
         log("nvn/vk: new window: surface and swapchain re-made");
@@ -1058,7 +1060,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     }
     if (g_swapchain && (vsync_mode() != g_vsync_made ||
 #ifdef _WIN32
-                        (vsync_mode() == 1 && (frame_cap() >= 120) != g_high_cap_made) ||
+                        (vsync_mode() == 1 && (frame_cap() >= 120 || frame_gen_active()) != g_high_cap_made) ||
 #endif
                         false)) {  // the player changed VSync: a swapchain with the new mode
         if (async_gpu()) frame_wait_all();
@@ -1068,6 +1070,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
         hdr_release();
         fsr_release();
         fxaa_release();
+        frame_gen_release();
         p_vkDestroySwapchainKHR(g_device, g_swapchain, nullptr);
         g_swapchain = VK_NULL_HANDLE;
         log("nvn/vk: VSync changed: swapchain re-made");
@@ -1098,11 +1101,68 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
             p_vkCmdClearColorImage(g_cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &rr);
         }
     }
-    bool drawn = src && (!fsr_active() || present_pass_wanted()) && present_pass_record(g_cb, *src, crop, index);  // nvn_present.cpp: leaves dst PRESENT_SRC
+    bool drawn = src && (!fsr_active() || present_pass_wanted()) && !frame_gen_active() &&
+                 present_pass_record(g_cb, *src, crop, index);  // nvn_present.cpp: leaves dst PRESENT_SRC
     // FSR 1 when the image is smaller than the window (nvn_fsr.cpp): leaves dst TRANSFER_DST, as the blit does.
     // FXAA first when on (nvn_fxaa.cpp): its output stands in for the game's image from here.
     GpuImage* in = src && !drawn ? fxaa_record(g_cb, *src) : nullptr;
     if (!in) in = src;
+
+    // 2x GPU Optical-Flow Frame Generation (60 FPS -> 120 FPS):
+    // Present an interpolated mid-frame (N-0.5) halfway before the real frame (N), then acquire the next swapchain image.
+    if (frame_gen_active() && in && !drawn && !hdr_dst) {
+        if (GpuImage* mid = frame_gen_interpolate(g_cb, *in)) {
+            const bool mid_upscaled = fsr_record(g_cb, *mid, dst, g_sc_extent, crop);
+            if (!mid_upscaled) {
+                transition(g_cb, *mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                transition(g_cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                VkImageBlit mblit{};
+                mblit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                mblit.srcOffsets[1] = {int32_t(mid->width), int32_t(mid->height), 1};
+                const uint32_t lw = mid->logical_width ? mid->logical_width : mid->width;
+                const uint32_t lh = mid->logical_height ? mid->logical_height : mid->height;
+                if (crop && crop[2] > 0 && crop[3] > 0 && crop[0] + crop[2] <= int32_t(lw) &&
+                    crop[1] + crop[3] <= int32_t(lh)) {
+                    const float sx = float(mid->width) / float(lw);
+                    const float sy = float(mid->height) / float(lh);
+                    mblit.srcOffsets[0] = {int32_t(std::lround(crop[0] * sx)), int32_t(std::lround(crop[1] * sy)), 0};
+                    mblit.srcOffsets[1] = {int32_t(std::lround((crop[0] + crop[2]) * sx)),
+                                           int32_t(std::lround((crop[1] + crop[3]) * sy)), 1};
+                }
+                mblit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                mblit.dstOffsets[1] = {int32_t(g_sc_extent.width), int32_t(g_sc_extent.height), 1};
+                p_vkCmdBlitImage(g_cb, mid->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mblit, VK_FILTER_LINEAR);
+            }
+            transition(g_cb, dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            overlay::record(g_cb, index, g_sc_images, g_sc_format, g_sc_extent);
+            VkSemaphore mid_rendered = async_gpu() ? frame_rendered_semaphore(index) : g_rendered;
+            if (async_gpu())
+                frame_submit(acquired, mid_rendered, {}, false);
+            else
+                end_and_wait(acquired, mid_rendered);
+            VkPresentInfoKHR mpi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+            mpi.waitSemaphoreCount = 1;
+            mpi.pWaitSemaphores = &mid_rendered;
+            mpi.swapchainCount = 1;
+            mpi.pSwapchains = &g_swapchain;
+            mpi.pImageIndices = &index;
+            p_vkQueuePresentKHR(g_queue, &mpi);
+            plat::frame_presented();
+            // Pace ~8 ms (half of a 60 Hz frame) before presenting the real frame for smooth 120 Hz cadence.
+            plat::sleep_ns(7'500'000ull);
+            acquired = async_gpu() ? frame_acquire_semaphore() : g_acquired;
+            r = p_vkAcquireNextImageKHR(g_device, g_swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
+            if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+                make_swapchain();
+                return;
+            }
+            if (!check(r, "vkAcquireNextImageKHR (framegen real)") || !begin()) return;
+            swap_dst.image = g_sc_images[index];
+        }
+        frame_gen_capture(g_cb, *in);
+    }
+
     const bool upscaled = in && !drawn && fsr_record(g_cb, *in, dst, g_sc_extent, crop);
     // vkCmdBlitImage from an _SRGB window texture (e.g. NVN_FORMAT_RGBA8_SRGB) into a _UNORM swapchain decodes
     // sRGB->linear and writes linear values to a display that expects sRGB, crushing shadows/midtones (double gamma).

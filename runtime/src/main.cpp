@@ -149,7 +149,11 @@ NX_HLE("__process_return", process_return);
 void boot() {
     if (const char* t = std::getenv("NX_TRACE")) g_trace = *t == '1';
     if (plat::setting("trace") == "1") g_trace = true;
-    discord::init("1573462667874537472");  // override via NX_DISCORD_APP_ID
+    // Use each game's dedicated Discord Application ID (overridable via NX_DISCORD_APP_ID).
+    const char* default_discord_id = (game::kInfo.id && std::strcmp(game::kInfo.id, "mps") == 0)
+                                         ? "1577470335375253625"
+                                         : "1573462667874537472";
+    discord::init(default_discord_id);  // override via NX_DISCORD_APP_ID
     nextendo::init(plat::data_root());
     memory_init();
 #if NX_GAME_LIBRARY

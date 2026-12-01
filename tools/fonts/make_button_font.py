@@ -132,6 +132,23 @@ ICONS = {
     0xE22D: ("ps_dpad_up", "dpad", "up"),
     0xE22E: ("ps_dpad_right", "dpad", "right"),
     0xE22F: ("ps_dpad_down", "dpad", "down"),
+    # Keyboard (0xE230..0xE23F, in PcControl action order 0..15)
+    0xE230: ("kb_a", "keycap", "SPC"),
+    0xE231: ("kb_b", "keycap", "SHF"),
+    0xE232: ("kb_x", "keycap", "J"),
+    0xE233: ("kb_y", "keycap", "K"),
+    0xE234: ("kb_l", "keycap", "Q"),
+    0xE235: ("kb_r", "keycap", "E"),
+    0xE236: ("kb_zl", "keycap", "Z"),
+    0xE237: ("kb_zr", "keycap", "C"),
+    0xE238: ("kb_plus", "keycap", "ENT"),
+    0xE239: ("kb_minus", "keycap", "ESC"),
+    0xE23A: ("kb_ls", "keycap", "M"),
+    0xE23B: ("kb_rs", "keycap", "N"),
+    0xE23C: ("kb_dpad_left", "dpad", "left"),
+    0xE23D: ("kb_dpad_up", "dpad", "up"),
+    0xE23E: ("kb_dpad_right", "dpad", "right"),
+    0xE23F: ("kb_dpad_down", "dpad", "down"),
 }
 
 
@@ -372,6 +389,17 @@ class Builder:
             pts = [(-L / 2, 0.55 * L), (L / 2, 0), (-L / 2, -0.55 * L)]  # clockwise, pointing right
             self.poly(pen, self._rot(pts, arg, cx, cy))
             adv = L + 2 * side
+        elif kind == "keycap":
+            n = len(arg)
+            w = (1.42 if n >= 3 else 1.18 if n == 2 else 1.00) * S
+            h = 0.92 * S
+            r = 0.16 * S
+            x0, y0, x1, y1 = side, cy - h / 2, side + w, cy + h / 2
+            cx = side + w / 2
+            self.rrect(pen, x0, y0, x1, y1, r)
+            th = (0.34 if n >= 3 else 0.42 if n == 2 else 0.54) * S
+            self.text(pen, arg, cx, cy, th)
+            adv = w + 2 * side
         else:
             raise ValueError(kind)
         return tt.glyph(), int(round(adv))

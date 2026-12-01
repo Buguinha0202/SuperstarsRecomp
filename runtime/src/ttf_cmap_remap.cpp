@@ -250,7 +250,7 @@ bool remap_button_font_cmap(std::vector<uint8_t>& ttf, int style, const std::arr
     std::map<uint32_t, uint16_t> cmap;
     if (!parse_unicode_cmap(ttf.data() + cmap_off, cmap_len, cmap)) return false;
 
-    const int clamped_style = std::clamp(style, 1, 3);
+    const int clamped_style = std::clamp(style, 1, 4);
     const uint32_t base = 0xE200u + uint32_t(clamped_style - 1) * 16u;
     std::array<uint16_t, 16> phys_gids{};
     for (size_t i = 0; i < 16; ++i) {
@@ -280,8 +280,12 @@ bool remap_button_font_cmap(std::vector<uint8_t>& ttf, int style, const std::arr
         {15, 0xE0AC},               // D-pad Down
     };
     for (const auto& m : kSwitchGlyphs) {
-        const int phys = std::clamp(action_to_physical[m.action], 0, 15);
-        cmap[m.codepoint] = phys_gids[size_t(phys)];
+        if (clamped_style == 4) {
+            cmap[m.codepoint] = phys_gids[m.action];
+        } else {
+            const int phys = std::clamp(action_to_physical[m.action], 0, 15);
+            cmap[m.codepoint] = phys_gids[size_t(phys)];
+        }
     }
 
     std::vector<uint8_t> f4, f12;

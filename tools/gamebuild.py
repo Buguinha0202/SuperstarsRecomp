@@ -37,6 +37,13 @@ MPS_PROGRAM_ID = 0x01006FE013472000
 # Full 40-hex NSO0 main Build ID -> (version, expected_romfs_product, compatible)
 EXEFS_BUILD_IDS = {
     "084917768038664585112F702C59DADA06DE75A0": ("1.0.0", 100, True),
+    "0413A570BF2B3AA7741C20559FF7B8FA314ADBF9": ("1.1.0", 110, True),
+    "2841E26D7FB8AA1783AFD4B6C116D4F9FDF7739F": ("1.1.1", 111, True),
+}
+# NRO0 Build ID of romfs/nro/NX_Release/hsbd01.nro -> RomFS version (used to catch ExeFS/RomFS version mismatches)
+ROMFS_HSBD01_BUILD_IDS = {
+    "B401EC730990FE1907D7D2F64B731E723E4940B1": ("1.1.0", 110),
+    "489289761BB3174E88B6B617B98C206B0192EB1C": ("1.1.1", 111),
 }
 WARN = ["-Wno-unused-label", "-Wno-unused-value", "-Wno-parentheses-equality", "-Wno-unused-variable",
         "-Wno-unused-but-set-variable", "-Wno-constant-logical-operand", "-Wno-unused-function"]
@@ -70,7 +77,12 @@ class Kit:
         if not WIN and os.path.isdir(self.sysroot) and self.cxx and self.cxx.startswith(os.path.join(HERE, "toolchain")):
             extra = [f"--sysroot={self.sysroot}", f"--gcc-toolchain={self.sysroot}/usr"]
         self.cxxflags = CXXFLAGS + extra
-        self.ldflags = LDFLAGS + extra + (["-fuse-ld=lld"] if extra else [])
+        use_lld = bool(extra)
+        if WIN and self.cxx:
+            cxx_dir = os.path.dirname(self.cxx)
+            if os.path.isfile(os.path.join(cxx_dir, "lld-link.exe")) or os.path.isfile(os.path.join(cxx_dir, "ld.lld.exe")):
+                use_lld = True
+        self.ldflags = LDFLAGS + extra + (["-fuse-ld=lld"] if use_lld else [])
 
     def find_compiler(self):
         exe = "clang++.exe" if WIN else "clang++"
@@ -199,12 +211,12 @@ def inspect_exefs(exefs):
         if not compatible:
             info["error"] = (
                 f"error: ExeFS is Mario Party Superstars {ver} (Build ID {bid[:16]}), "
-                f"which is not supported (supported version: 1.0.0)"
+                f"which is not supported (supported versions: 1.0.0, 1.1.0, 1.1.1)"
             )
     else:
         info["error"] = (
             f"error: ExeFS has unknown main Build ID {bid[:16]} "
-            f"(supported version: Mario Party Superstars 1.0.0)"
+            f"(supported versions: Mario Party Superstars 1.0.0, 1.1.0, 1.1.1)"
         )
     return info
 
@@ -455,9 +467,11 @@ def build_nros(kit, nro_paths, gen, obj, game_dir, work, jobs, done_before, shar
                 progress(done_before + recomp_share * done_r / max(1, len(all_items)),
                          f"Recompiling NRO modules ({done_r} of {len(all_items)})")
 
-    # Compile and link each DLL batch
-    total_batches = max(1, len(batches))
-    for b_idx, (dll_name, batch_dir, items) in enumerate(batches):
+    # Compile all NRO batches together in one parallel pool (eliminates batch-tail idle cores),
+    # then link all DLL batches in parallel.
+    all_units = []
+    batch_plan = []
+    for dll_name, batch_dir, items in batches:
         b_gen = os.path.join(gen, "nro_batches", batch_dir)
         b_obj = os.path.join(obj, "nro_batches", batch_dir)
         os.makedirs(b_gen, exist_ok=True)
@@ -467,21 +481,32 @@ def build_nros(kit, nro_paths, gen, obj, game_dir, work, jobs, done_before, shar
 
         is_minigame_batch = batch_dir.startswith("minigames_")
         opt_extra = ["-O1"] if is_minigame_batch else []
-        units = [(reg_cpp, os.path.join(b_obj, "nro_registry.o"), [f"-I{kit.include}", *opt_extra])]
+        batch_objs = [os.path.join(b_obj, "nro_registry.o")]
+        all_units.append((reg_cpp, batch_objs[0], [f"-I{kit.include}", *opt_extra]))
         for stem, _, _ in items:
             s_dir = os.path.join(gen, "nros", stem)
             o_dir = os.path.join(b_obj, stem)
             os.makedirs(o_dir, exist_ok=True)
             for src in sorted(glob.glob(os.path.join(glob.escape(s_dir), "*.cpp"))):
-                units.append((src, os.path.join(o_dir, os.path.basename(src) + ".o"),
-                              [f"-I{kit.include}", f"-I{s_dir}", *opt_extra]))
+                obj_path = os.path.join(o_dir, os.path.basename(src) + ".o")
+                batch_objs.append(obj_path)
+                all_units.append((src, obj_path, [f"-I{kit.include}", f"-I{s_dir}", *opt_extra]))
+        batch_plan.append((dll_name, batch_objs))
 
-        c_start = done_before + recomp_share + compile_share * (b_idx / total_batches)
-        objs = compile_units(kit, units, jobs, c_start, compile_share / total_batches,
-                             f"Compiling {dll_name}")
-        l_at = done_before + recomp_share + compile_share + link_share * (b_idx / total_batches)
-        progress(l_at, f"Linking {dll_name}")
-        link_dll(kit, objs, os.path.join(game_dir, dll_name), work)
+    compile_units(kit, all_units, jobs, done_before + recomp_share, compile_share,
+                  "Compiling NRO modules")
+
+    total_batches = max(1, len(batch_plan))
+    progress(done_before + recomp_share + compile_share, f"Linking {total_batches} NRO libraries")
+    done_l = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max(1, jobs), total_batches)) as pool:
+        futs = [pool.submit(link_dll, kit, objs, os.path.join(game_dir, dll_name), work)
+                for dll_name, objs in batch_plan]
+        for f in concurrent.futures.as_completed(futs):
+            f.result()
+            done_l += 1
+            progress(done_before + recomp_share + compile_share + link_share * done_l / total_batches,
+                     f"Linking NRO libraries ({done_l} of {total_batches})")
 
 
 def build(a):

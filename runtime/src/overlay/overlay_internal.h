@@ -35,6 +35,11 @@ const char* const* menu_language_names();  // 10 entries
 
 // overlay.cpp: apply and persist after a change made in the menu
 void settings_changed(bool persist);
+void live_pad_state(uint64_t& buttons, int32_t& lx, int32_t& ly, int32_t& rx, int32_t& ry);
+void start_pad_capture(int slot, int action);
+void cancel_pad_capture();
+bool pad_capture_active(int* slot = nullptr, int* action = nullptr);
+bool consume_pad_capture(int& out_slot, int& out_action, int& out_phys);
 
 // overlay_progress.cpp: the startup shader-compile screen (shader_progress in overlay.h feeds it)
 bool progress_wanted();

@@ -370,14 +370,28 @@ class Setup:
                 f"(expected System.nx.bea, Archive/*.nx.bea, and nro/NX_Release/*.nro)"
             )
             return info
+        hsbd01 = os.path.join(romfs, "nro", "NX_Release", "hsbd01.nro")
+        if os.path.isfile(hsbd01):
+            with open(hsbd01, "rb") as f:
+                hdr = f.read(0x60)
+            if len(hdr) >= 0x54 and hdr[0x10:0x14] == b"NRO0":
+                bid = hdr[0x40:0x54].hex().upper()
+                match = gamebuild.ROMFS_HSBD01_BUILD_IDS.get(bid)
+                if match:
+                    info["version_label"], info["product"] = match
         info["valid"] = True
         return info
 
     def check_inputs(self):
-        gamebuild.check_exefs(self.exefs)
+        exe = gamebuild.check_exefs(self.exefs)
         rom = self.inspect_romfs(self.romfs)
         if rom["error"]:
             raise SystemExit(rom["error"])
+        if exe["version"] and rom["version_label"] and exe["version"] != rom["version_label"]:
+            raise SystemExit(
+                f"error: ExeFS is version {exe['version']} but RomFS is version {rom['version_label']}. "
+                f"Make sure both ExeFS and RomFS come from the same version (1.0.0, 1.1.0, or 1.1.1)."
+            )
 
     def ids(self):
         if not hasattr(self, "_ids"):

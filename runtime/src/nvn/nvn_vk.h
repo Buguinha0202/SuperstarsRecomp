@@ -71,6 +71,12 @@ void set_fxaa(bool on);
 void set_aa_mode(int mode);
 GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src);  // the anti-aliased image, or null (off, or not RGBA8)
 void fxaa_release();
+// nvn_framegen.cpp: 2x GPU optical-flow frame generation (60 FPS -> 120 FPS; NX_FRAME_GEN=0|1).
+void set_frame_gen(bool on);
+bool frame_gen_active();
+GpuImage* frame_gen_interpolate(VkCommandBuffer cb, GpuImage& curr);
+void frame_gen_capture(VkCommandBuffer cb, GpuImage& curr);
+void frame_gen_release();
 // nvn_sampler.cpp: anisotropic filtering (0 the game's, 2..16) and texture MIP LOD sharpness (0..3); live.
 void set_anisotropy(int level);
 void set_texture_lod_bias(int level);
