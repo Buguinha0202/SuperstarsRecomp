@@ -87,10 +87,14 @@ namespace SpirvHarness
         {
             Result r = new();
             spv = null;
+            const uint GraphicsMagic = 0x12345678;
             int start = BitConverter.ToInt32(ctrl, 0x708);
             int constSize = BitConverter.ToInt32(ctrl, 0x6fc);
             int constOff = BitConverter.ToInt32(ctrl, 0x700);
-            bool compute = BitConverter.ToUInt32(code, 0) == ComputeMagic;
+            uint codeMagic = BitConverter.ToUInt32(code, 0);
+            // SDK 16+ compute shaders have ComputeMagic (0x12345679) at offset 0 with start=0x100;
+            // SDK 11/12 (Bezel/MPS) compute shaders have raw Maxwell instructions at offset 0 with start=0.
+            bool compute = codeMagic == ComputeMagic || (start == 0 && codeMagic != GraphicsMagic);
             // SPH word 0 bits 10..13: 1 vertex, 5 pixel (only these exist in Wonder). Used here for binding ranges only;
             // the translator reads the SPH itself.
             int sphType = compute ? 0 : (BitConverter.ToInt32(code, start) >> 10) & 0xf;

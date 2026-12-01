@@ -134,7 +134,9 @@ def check_stage(st, data):
         return ["out of file"]
     magic = u32(data, st.code_off)
     want = CODE_MAGIC_COMPUTE if st.kind == "compute" else CODE_MAGIC_GRAPHICS
-    if magic != want:
+    # Switch SDK 11/12 (Bezel/MPS) compute shaders store raw Maxwell SASS at offset 0 (st.start == 0) with no NVN magic.
+    raw_compute = st.kind == "compute" and st.start == 0
+    if not raw_compute and magic != want:
         bad.append(f"code magic {magic:#x}")
     if u32(data, st.ctrl_off) != CONTROL_MAGIC:
         bad.append("control magic")
@@ -143,7 +145,7 @@ def check_stage(st, data):
         end = st.start + st.length
         if u32(data, st.ctrl_off + 0x704) != st.code_size:
             bad.append("ctrl+0x704 != code size")
-        if any(data[c + 4:c + st.start]):
+        if st.start > 4 and any(data[c + 4:c + st.start]):
             bad.append("header not zero")
         if st.const_off != (end + 0xFF) & ~0xFF or st.code_size != (st.const_off + st.const_size + 0xFF) & ~0xFF:
             bad.append("program / constants / size do not line up")
