@@ -86,13 +86,14 @@ void mps_swkbd_show(CPU& c) {
 }
 void mps_swkbd_bufsize(CPU& c) { c.x[0] = 0x10000; }
 
-// Keep Bezel Engine's Dynamic Resolution Scaler locked at 100% on PC so boards (hsbd01..05) and close-up
-// character shots never drop to 360p/450p during pipeline compiles or heavier board frames.
+// Keep Bezel Engine's Dynamic Resolution Scaler locked at 100% on PC so boards (hsbd01..05), minigames (hsmg*),
+// and close-up character shots never drop to 360p/450p during pipeline compiles or heavier frames.
 void mps_drs_set_enabled(CPU& c) {
     // nn::bezel::GraphicsSystem::SetDynamicResolutionEnabled(this=x0, type=w1, enabled=w2)
-    // Entry is at *(uint64_t*)(x0 + 0xf718) + (uint32_t(w1) << 5); lowest_limit at +0x38, enabled at +0x3c.
+    // Verified in main_00664DE8 / main_007168DC: drs = *(uint64_t*)(x0 + 0x7718),
+    // entry = drs + (uint32_t(w1) << 5), lowest_limit at +0x38, enabled at +0x3c.
     if (c.x[0]) {
-        uint64_t drs = ld<uint64_t>(c.x[0] + 0xf718);
+        uint64_t drs = ld<uint64_t>(c.x[0] + 0x7718);
         if (drs) {
             uint64_t entry = drs + (uint64_t(uint32_t(c.x[1])) << 5);
             st<float>(entry + 0x38, 1.0f);
@@ -109,10 +110,11 @@ void mps_drs_set_enabled(CPU& c) {
 void mps_drs_set_lowest_limit(CPU& c) {
     // nn::bezel::GraphicsSystem::SetDynamicResolutionLowestLimit(this=x0, type=w1, limit=s0)
     if (c.x[0]) {
-        uint64_t drs = ld<uint64_t>(c.x[0] + 0xf718);
+        uint64_t drs = ld<uint64_t>(c.x[0] + 0x7718);
         if (drs) {
             uint64_t entry = drs + (uint64_t(uint32_t(c.x[1])) << 5);
             st<float>(entry + 0x38, 1.0f);
+            st<uint8_t>(entry + 0x3c, 0);
         }
     }
 }

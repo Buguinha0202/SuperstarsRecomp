@@ -27,7 +27,9 @@ def iter_bea_files(bea_path, dctx):
         nlen = struct.unpack_from("<H", d, noff)[0]
         name = d[noff + 2:noff + 2 + nlen].decode("utf-8", "replace")
         ext = os.path.splitext(name)[1].lower()
-        if ext not in (".bfsha", ".bnsh", ".bnbshpk", ".xml", ".lyt", ".sharcb"):
+        # Skip pure audio/texture/font/script assets that never embed Maxwell shaders, but keep all shader,
+        # layout, VFXB/particle (.ptcl/.vfxb/.xml/.lyt), and unknown binary archives.
+        if ext in (".bntx", ".bfstm", ".bfwav", ".bfsar", ".bfgrp", ".ttf", ".otf", ".msbt", ".byml", ".csv", ".txt", ".json"):
             continue
         raw = d[doff:doff + csize]
         if raw[:4] == b"\x28\xb5\x2f\xfd":
@@ -38,37 +40,30 @@ def iter_bea_files(bea_path, dctx):
                 continue
         else:
             dec = raw
+        if b"BNSH\x00\x00\x00\x00" not in dec and b"FSHA    " not in dec and b"VFXB    " not in dec:
+            continue
         yield name, dec
 
 
 def open_any_containers(data, label):
-    """Open standard containers, or find embedded FSHA/BNSH/VFXB inside BEZSHAPK or similar wrappers."""
+    """Open standard containers, or find all embedded FSHA/BNSH/VFXB blocks (including minigame VFX/particles)."""
+    results = []
     root = containers.open_blob(data, 0, len(data), label)
     if root is not None:
-        return [(root, data)]
-    results = []
-    # BEZSHAPK or other wrapper: locate embedded FSHA / BNSH / VFXB headers
-    for magic in (b"FSHA    ", b"BNSH\0\0\0\0", b"VFXB    "):
-        pos = 0
-        while True:
-            off = data.find(magic, pos)
-            if off < 0:
-                break
-            if magic != b"VFXB    " and (off + 0x20 > len(data) or struct.unpack_from("<H", data, off + 0x0C)[0] != 0xFEFF):
-                pos = off + 4
-                continue
-            try:
-                sub = containers.open_blob(data, off, len(data) - off, f"{label}@{off:#x}")
-                if sub is not None:
-                    results.append((sub, data))
-                    fsize = struct.unpack_from("<I", data, off + 0x1C)[0]
-                    pos = off + max(fsize, 0x20)
-                    continue
-            except Exception:
-                pass
-            pos = off + 4
-        if results and magic == b"FSHA    ":
+        results.append((root, data))
+    # Always scan all embedded BNSH\0\0\0\0 blocks as well (covers BEZSHAPK, VFXB particles/clouds, layouts, etc.).
+    pos = 0
+    while True:
+        off = data.find(b"BNSH\x00\x00\x00\x00", pos)
+        if off < 0:
             break
+        try:
+            sub = containers.parse_bnsh(data, off, f"{label}@{off:#x}")
+            if sub is not None:
+                results.append((sub, data))
+        except Exception:
+            pass
+        pos = off + 8
     return results
 
 
