@@ -265,11 +265,11 @@ def recomplauncher_json(version, repo, bundled_python):
         "inputs": [
             {
                 "id": "game",
-                "label": "Your Mario Party Superstars v1.0.0 copy (.nsp, .xci, or extracted folder with exefs and romfs)",
+                "label": "Your Mario Party Superstars copy (v1.0.0, v1.1.0, or v1.1.1 — .nsp, .xci, or extracted folder with exefs and romfs)",
                 "role": "game",
                 "formats": [
                     {"type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"]},
-                    {"type": "folder", "check": {"file": "exefs/main"}},
+                    {"type": "folder"},
                 ],
             },
             {
@@ -283,7 +283,7 @@ def recomplauncher_json(version, repo, bundled_python):
             "program": prepare_program,
             "args": prepare_args,
             "label": "Unpacks the game (if .nsp/.xci) and builds the code, minigames, and shaders (once)",
-            "timeout": 7200,
+            "done": ["{install}/data/game/mps_game.dll" if WIN else "{install}/data/game/libmps_game.so"],
         },
         "start": {"program": start_program, "args": ["--play"], "env": {"NX_DATA_ROOT": "{install}/data"}},
         "config": [{"id": "main", "format": "ini", "file": [{"path": "{install}/data/pc-settings.ini"}],
@@ -309,6 +309,24 @@ def recomplauncher_json(version, repo, bundled_python):
              "choices": [{"label": "30 FPS", "set": {"frame_cap": "30"}},
                          {"label": "60 FPS", "set": {"frame_cap": "60"}}],
              "defaults": {"frame_cap": "60"}},
+            {"id": "frame_gen", "label": "Frame Generation (120 FPS)",
+             "help": "GPU optical-flow 2x interpolation for 120/144/240 Hz displays while keeping game physics at 60 Hz.",
+             "choices": [{"label": "Off", "set": {"frame_gen": "0"}}, {"label": "On (120 FPS)", "set": {"frame_gen": "1"}}],
+             "defaults": {"frame_gen": "0"}},
+            {"id": "aspect_ratio", "label": "Aspect ratio",
+             "help": "16:9 original or Ultrawide 21:9 / 32:9 camera support.",
+             "choices": [{"label": "16:9 (Original)", "set": {"aspect_ratio": "0"}},
+                         {"label": "21:9 (Ultrawide)", "set": {"aspect_ratio": "1"}},
+                         {"label": "32:9 (Super Ultrawide)", "set": {"aspect_ratio": "2"}}],
+             "defaults": {"aspect_ratio": "0"}},
+            {"id": "button_icons", "label": "Button icons",
+             "help": "Prompt icons shown in-game (Automatic matches your connected controller or keyboard).",
+             "choices": [{"label": "Automatic", "set": {"button_icons": "0"}},
+                         {"label": "Nintendo", "set": {"button_icons": "1"}},
+                         {"label": "Xbox", "set": {"button_icons": "2"}},
+                         {"label": "PlayStation", "set": {"button_icons": "3"}},
+                         {"label": "Keyboard", "set": {"button_icons": "4"}}],
+             "defaults": {"button_icons": "0"}},
             {"id": "upscaler", "label": "Upscaling", "choices": [
                 {"label": "Bilinear", "set": {"upscaler": "0"}}, {"label": "FSR 1", "set": {"upscaler": "1"}}],
              "defaults": {"upscaler": "1"}},
@@ -358,9 +376,8 @@ def recomplauncher_json(version, repo, bundled_python):
              "defaults": {"low_vram_profile": "0"}},
         ],
         "saves": ["{install}/data/user/save"],
-        "folders": {"logs": "{install}/data"},
+        "folders": {"logs": [{"path": "{install}/data"}]},
         "exit_codes": {"0": "ok", "1": "SuperstarsRecomp stopped with an error: its log is data/nx.log"},
-        "requires": ["start", "settings.ini", "settings.choices"],
     }
     if repo:
         profile["repo"] = repo

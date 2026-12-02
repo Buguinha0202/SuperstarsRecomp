@@ -1,0 +1,614 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "SuperstarsRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Mario Party Superstars copy (v1.0.0, v1.1.0, or v1.1.1 \u2014 .nsp, .xci, or extracted folder with exefs and romfs)",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "nsp",
+            "xci"
+          ],
+          "requires": [
+            "keys"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ]
+    },
+    {
+      "id": "keys",
+      "label": "Nintendo Switch prod.keys",
+      "role": "key",
+      "shared": "switch.prod-keys"
+    }
+  ],
+  "prepare": {
+    "program": [
+      "game-build/python/python.exe"
+    ],
+    "args": [
+      "-u",
+      "game-build/setup_game.py",
+      "setup",
+      "--input={input:game}",
+      "--keys={input:keys}",
+      "--data-root",
+      "{install}/data"
+    ],
+    "label": "Unpacks the game (if .nsp/.xci) and builds the code, minigames, and shaders (once)",
+    "done": [
+      "{install}/data/game/mps_game.dll"
+    ]
+  },
+  "start": {
+    "program": [
+      "mps.exe"
+    ],
+    "args": [
+      "--play"
+    ],
+    "env": {
+      "NX_DATA_ROOT": "{install}/data"
+    }
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/data/pc-settings.ini"
+        }
+      ],
+      "new": {
+        "vsync": "1",
+        "frame_cap": "60",
+        "upscaler": "1",
+        "antialiasing": "2",
+        "anisotropy": "16",
+        "texture_lod_bias": "1",
+        "shadow_scale": "2",
+        "internal_resolution": "3",
+        "game_language": "0"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Full screen",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fullscreen": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "fullscreen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "0"
+      }
+    },
+    {
+      "id": "res",
+      "label": "Internal resolution",
+      "help": "What the game draws at. Original is the console's.",
+      "choices": [
+        {
+          "label": "Original (900p)",
+          "set": {
+            "internal_resolution": "0"
+          }
+        },
+        {
+          "label": "1080p",
+          "set": {
+            "internal_resolution": "3"
+          }
+        },
+        {
+          "label": "1440p",
+          "set": {
+            "internal_resolution": "4"
+          }
+        },
+        {
+          "label": "4K",
+          "set": {
+            "internal_resolution": "5"
+          }
+        },
+        {
+          "label": "Native window",
+          "set": {
+            "internal_resolution": "6"
+          }
+        }
+      ],
+      "defaults": {
+        "internal_resolution": "3"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "help": "Fast shows the newest frame at each refresh without tearing.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "vsync": "0"
+          }
+        },
+        {
+          "label": "Fast",
+          "set": {
+            "vsync": "1"
+          }
+        },
+        {
+          "label": "Adaptive",
+          "set": {
+            "vsync": "2"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "vsync": "1"
+      }
+    },
+    {
+      "id": "frame_cap",
+      "label": "Frame rate cap",
+      "help": "Mario Party Superstars timing is built around 60 FPS.",
+      "choices": [
+        {
+          "label": "30 FPS",
+          "set": {
+            "frame_cap": "30"
+          }
+        },
+        {
+          "label": "60 FPS",
+          "set": {
+            "frame_cap": "60"
+          }
+        }
+      ],
+      "defaults": {
+        "frame_cap": "60"
+      }
+    },
+    {
+      "id": "frame_gen",
+      "label": "Frame Generation (120 FPS)",
+      "help": "GPU optical-flow 2x interpolation for 120/144/240 Hz displays while keeping game physics at 60 Hz.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "frame_gen": "0"
+          }
+        },
+        {
+          "label": "On (120 FPS)",
+          "set": {
+            "frame_gen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "frame_gen": "0"
+      }
+    },
+    {
+      "id": "aspect_ratio",
+      "label": "Aspect ratio",
+      "help": "16:9 original or Ultrawide 21:9 / 32:9 camera support.",
+      "choices": [
+        {
+          "label": "16:9 (Original)",
+          "set": {
+            "aspect_ratio": "0"
+          }
+        },
+        {
+          "label": "21:9 (Ultrawide)",
+          "set": {
+            "aspect_ratio": "1"
+          }
+        },
+        {
+          "label": "32:9 (Super Ultrawide)",
+          "set": {
+            "aspect_ratio": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "aspect_ratio": "0"
+      }
+    },
+    {
+      "id": "button_icons",
+      "label": "Button icons",
+      "help": "Prompt icons shown in-game (Automatic matches your connected controller or keyboard).",
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "button_icons": "0"
+          }
+        },
+        {
+          "label": "Nintendo",
+          "set": {
+            "button_icons": "1"
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "button_icons": "2"
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "button_icons": "3"
+          }
+        },
+        {
+          "label": "Keyboard",
+          "set": {
+            "button_icons": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "button_icons": "0"
+      }
+    },
+    {
+      "id": "upscaler",
+      "label": "Upscaling",
+      "choices": [
+        {
+          "label": "Bilinear",
+          "set": {
+            "upscaler": "0"
+          }
+        },
+        {
+          "label": "FSR 1",
+          "set": {
+            "upscaler": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "upscaler": "1"
+      }
+    },
+    {
+      "id": "antialiasing",
+      "label": "Anti-aliasing",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "antialiasing": "0"
+          }
+        },
+        {
+          "label": "FXAA",
+          "set": {
+            "antialiasing": "1"
+          }
+        },
+        {
+          "label": "SMAA",
+          "set": {
+            "antialiasing": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "antialiasing": "2"
+      }
+    },
+    {
+      "id": "anisotropy",
+      "label": "Anisotropic filtering",
+      "choices": [
+        {
+          "label": "Game default",
+          "set": {
+            "anisotropy": "0"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "anisotropy": "2"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "anisotropy": "4"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "anisotropy": "8"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "anisotropy": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "anisotropy": "16"
+      }
+    },
+    {
+      "id": "texture_lod_bias",
+      "label": "Texture sharpness (LOD bias)",
+      "choices": [
+        {
+          "label": "Game default",
+          "set": {
+            "texture_lod_bias": "0"
+          }
+        },
+        {
+          "label": "Sharp (-0.5)",
+          "set": {
+            "texture_lod_bias": "1"
+          }
+        },
+        {
+          "label": "Very sharp (-1.0)",
+          "set": {
+            "texture_lod_bias": "2"
+          }
+        },
+        {
+          "label": "Ultra sharp (-1.5)",
+          "set": {
+            "texture_lod_bias": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "texture_lod_bias": "1"
+      }
+    },
+    {
+      "id": "shadow_scale",
+      "label": "Shadow resolution",
+      "choices": [
+        {
+          "label": "1x (Original)",
+          "set": {
+            "shadow_scale": "1"
+          }
+        },
+        {
+          "label": "2x (High)",
+          "set": {
+            "shadow_scale": "2"
+          }
+        },
+        {
+          "label": "4x (Ultra)",
+          "set": {
+            "shadow_scale": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "shadow_scale": "2"
+      }
+    },
+    {
+      "id": "game_language",
+      "label": "Game language",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "game_language": "0",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Italiano",
+          "set": {
+            "game_language": "1",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Deutsch",
+          "set": {
+            "game_language": "2",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Fran\u00e7ais",
+          "set": {
+            "game_language": "3",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Portugu\u00eas (Brasil)",
+          "set": {
+            "game_language": "4",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Espa\u00f1ol",
+          "set": {
+            "game_language": "5",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "\ud55c\uad6d\uc5b4",
+          "set": {
+            "game_language": "6",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "\u65e5\u672c\u8a9e",
+          "set": {
+            "game_language": "7",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Nederlands",
+          "set": {
+            "game_language": "8",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "\u0420\u0443\u0441\u0441\u043a\u0438\u0439",
+          "set": {
+            "game_language": "9",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Simplified Chinese",
+          "set": {
+            "game_language": "10",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Traditional Chinese",
+          "set": {
+            "game_language": "11",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Portugu\u00eas",
+          "set": {
+            "game_language": "12",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Espa\u00f1ol (Latinoam\u00e9rica)",
+          "set": {
+            "game_language": "13",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Fran\u00e7ais (Canada)",
+          "set": {
+            "game_language": "14",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "English (UK)",
+          "set": {
+            "game_language": "15",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Thai",
+          "set": {
+            "game_language": "16",
+            "game_language_version": "2"
+          }
+        },
+        {
+          "label": "Polski",
+          "set": {
+            "game_language": "17",
+            "game_language_version": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "game_language": "0"
+      }
+    },
+    {
+      "id": "lowvram",
+      "label": "Low VRAM",
+      "group": "Advanced",
+      "advanced": true,
+      "help": "For graphics cards with 4 GB or less.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "low_vram_profile": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "low_vram_profile": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "low_vram_profile": "0"
+      }
+    }
+  ],
+  "saves": [
+    "{install}/data/user/save"
+  ],
+  "folders": {
+    "logs": [
+      {
+        "path": "{install}/data"
+      }
+    ]
+  },
+  "exit_codes": {
+    "0": "ok",
+    "1": "SuperstarsRecomp stopped with an error: its log is data/nx.log"
+  },
+  "repo": "Buguinha0202/SuperstarsRecomp"
+}
