@@ -288,7 +288,7 @@ def recomplauncher_json(version, repo, bundled_python):
         "start": {"program": start_program, "args": ["--play"], "env": {"NX_DATA_ROOT": "{install}/data"}},
         "config": [{"id": "main", "format": "ini", "file": [{"path": "{install}/data/pc-settings.ini"}],
                     "new": {"vsync": "1", "frame_cap": "60", "upscaler": "1", "antialiasing": "2",
-                            "anisotropy": "16", "texture_lod_bias": "1", "shadow_scale": "2",
+                            "anisotropy": "16", "texture_lod_bias": "0",
                             "internal_resolution": "3", "game_language": "0"}}],
         "settings": [
             {"id": "fullscreen", "label": "Full screen", "choices": [
@@ -309,10 +309,6 @@ def recomplauncher_json(version, repo, bundled_python):
              "choices": [{"label": "30 FPS", "set": {"frame_cap": "30"}},
                          {"label": "60 FPS", "set": {"frame_cap": "60"}}],
              "defaults": {"frame_cap": "60"}},
-            {"id": "frame_gen", "label": "Frame Generation (120 FPS)",
-             "help": "GPU optical-flow 2x interpolation for 120/144/240 Hz displays while keeping game physics at 60 Hz.",
-             "choices": [{"label": "Off", "set": {"frame_gen": "0"}}, {"label": "On (120 FPS)", "set": {"frame_gen": "1"}}],
-             "defaults": {"frame_gen": "0"}},
             {"id": "button_icons", "label": "Button icons",
              "help": "Prompt icons shown in-game (Automatic matches your connected controller or keyboard).",
              "choices": [{"label": "Automatic", "set": {"button_icons": "0"}},
@@ -338,12 +334,7 @@ def recomplauncher_json(version, repo, bundled_python):
                 {"label": "Sharp (-0.5)", "set": {"texture_lod_bias": "1"}},
                 {"label": "Very sharp (-1.0)", "set": {"texture_lod_bias": "2"}},
                 {"label": "Ultra sharp (-1.5)", "set": {"texture_lod_bias": "3"}}],
-             "defaults": {"texture_lod_bias": "1"}},
-            {"id": "shadow_scale", "label": "Shadow resolution", "choices": [
-                {"label": "1x (Original)", "set": {"shadow_scale": "1"}},
-                {"label": "2x (High)", "set": {"shadow_scale": "2"}},
-                {"label": "4x (Ultra)", "set": {"shadow_scale": "4"}}],
-             "defaults": {"shadow_scale": "2"}},
+             "defaults": {"texture_lod_bias": "0"}},
             {"id": "game_language", "label": "Game language", "choices": [
                 {"label": "English", "set": {"game_language": "0", "game_language_version": "2"}},
                 {"label": "Italiano", "set": {"game_language": "1", "game_language_version": "2"}},

@@ -128,7 +128,7 @@ void apply_settings(const overlay::Settings& s, bool persist) {
         g_pad_right_deadzone[slot] = std::clamp(s.pad_right_deadzones[slot], 0, 34);
     }
     g_keyboard_separate = s.keyboard_separate;
-    g_button_icons = std::clamp(s.button_icons, 0, 3);
+    g_button_icons = std::clamp(s.button_icons, 0, 4);
     g_controller_preset = std::clamp(s.controller_preset, 0, 1);
     for (size_t h = 0; h < overlay::kHotkeyCount; ++h)
         if (s.hotkey_bindings[h] > 0) g_hotkey_bindings[h] = s.hotkey_bindings[h];

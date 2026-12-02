@@ -8,7 +8,7 @@
 namespace nx::profiles {
 struct User {
     uint64_t lo = 1, hi = 0x4E58485553455231ull;
-    std::string name = "Zagreus";
+    std::string name = "Player";
     std::string icon;
 };
 struct Database {
@@ -17,6 +17,7 @@ struct Database {
     bool valid = true;
 };
 const User& current();
+bool rename_current(const std::filesystem::path& root, const std::string& new_name);
 Database load(const std::filesystem::path& root);
 bool save(const std::filesystem::path& root, const Database& db);
 bool valid_icon(const std::vector<uint8_t>& image);

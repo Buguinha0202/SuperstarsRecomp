@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
+#include <string_view>
 
 #include "imgui.h"
 #include "imgui_internal.h"  // NavCursorVisible
@@ -21,6 +23,7 @@
 #include "nextendo_client.h"
 #include "platform.h"
 #include "svc_am.h"
+#include "user_profiles.h"
 
 namespace nx::nvn {
 bool hdr_output();  // nvn_vk.cpp: the swapchain is scRGB (HDR output is active)
@@ -1204,9 +1207,10 @@ void video(MenuContext& c, const Labels& l) {
             // Medium (Balanced): 1080p, FSR 150%, FXAA, AF 8x, MIP -0.5, Shadows 1x, Low VRAM Off
             {3, 1, 50, 1, 8, 1, 1, false},
             // High (Crisp): Native, FSR 165%, SMAA, AF 16x, MIP -1.0, Shadows 2x, Low VRAM Off
-            {6, 1, 35, 2, 16, 2, 2, false},
-            // Ultra (4K): 2160p, FSR 175%, SMAA, AF 16x, MIP -1.5, Shadows 4x, Low VRAM Off
-            {5, 1, 25, 2, 16, 3, 4, false},
+            // High (Crisp): Native, FSR 165%, SMAA, AF 16x, MIP 0.0 (Game default), Shadows 1x, Low VRAM Off
+            {6, 1, 35, 2, 16, 0, 1, false},
+            // Ultra (4K): 2160p, FSR 175%, SMAA, AF 16x, MIP 0.0 (Game default), Shadows 1x, Low VRAM Off
+            {5, 1, 25, 2, 16, 0, 1, false},
         };
         const char* preset_names[] = {"Low (Performance)", "Medium (Balanced)", "High (Crisp)", "Ultra (4K)", "Custom"};
         int preset = 4;
@@ -1235,7 +1239,7 @@ void video(MenuContext& c, const Labels& l) {
                 s.shadow_scale = p.shadow_scale;
                 s.low_vram_profile = p.low_vram;
                 settings_changed(true);
-                ui::notify("Graphics preset applied (resolution & shadows apply on next launch).");
+                ui::notify("Graphics preset applied.");
             }
         }
     }
@@ -1255,8 +1259,9 @@ void video(MenuContext& c, const Labels& l) {
     for (int i = 0; i < 10; ++i)
         if (kInternalOrder[i] == s.internal_resolution) internal_ui = i;
     if (rows::choice(l.internal_resolution, &internal_ui, internal_opts, 10, 0,
-                     translated_desc(desc::internal, lang)))
-        s.internal_resolution = kInternalOrder[internal_ui], settings_changed(true), ui::notify(l.restart_note);
+                     "Internal rendering resolution. Applies live immediately — higher values look sharper with "
+                     "4-tap supersampling on lower-res displays, at higher GPU cost."))
+        s.internal_resolution = kInternalOrder[internal_ui], settings_changed(true);
     const char* upscalers[] = {"Bilinear", "FSR 1"};
     if (rows::choice(kCommon[lang][3], &s.upscaler, upscalers, 2, kDefaults.upscaler, translated_desc(desc::upscaler, lang))) settings_changed(true);
     rows::indent(1);
@@ -1308,15 +1313,20 @@ void video(MenuContext& c, const Labels& l) {
         int sh = 0;
         for (int i = 0; i < 3; ++i)
             if (shadow_levels[i] == s.shadow_scale) sh = i;
-        if (rows::choice(shadow_label, &sh, shadow_names, 3, 0, shadow_desc))
-            s.shadow_scale = shadow_levels[sh], settings_changed(true), ui::notify(l.restart_note);
+        if (!is_mps) {
+            if (rows::choice(shadow_label, &sh, shadow_names, 3, 0, shadow_desc))
+                s.shadow_scale = shadow_levels[sh], settings_changed(true), ui::notify(l.restart_note);
+        } else {
+            s.shadow_scale = 1;
+        }
     }
     if (rows::toggle("Low VRAM texture compression", &s.low_vram_profile, kDefaults.low_vram_profile,
                      "Off (recommended): full-quality RGBA8 ASTC decoding. On: re-compresses ASTC textures to BC3 to "
                      "save VRAM on 4 GB GPUs at the cost of softer texture detail. Applies on next launch."))
         settings_changed(true), ui::notify(l.restart_low_vram);
 #if !defined(__ANDROID__) && !defined(__APPLE__)
-    hdr_rows(s, lang);
+    if (!is_mps) hdr_rows(s, lang);
+    else s.hdr = 0;
 #endif
     rows::section(kCommon[lang][2]);
     const char* vsync_names[] = {"On", "Fast", "Adaptive", "Off"};
@@ -1330,10 +1340,7 @@ void video(MenuContext& c, const Labels& l) {
                          "Maximum frame rate (30 or 60 fps). Mario Party Superstars physics and animations are tied to "
                          "60 Hz, so values above 60 fps are locked to prevent speeding up gameplay."))
             s.frame_cap = cap_values[cap], settings_changed(true);
-        if (rows::toggle("Frame Generation (120 FPS)", &s.frame_gen, false,
-                         "Synthesizes an interpolated frame between each 60 Hz game frame using GPU optical flow "
-                         "(120 FPS output on 120/144/240 Hz displays). Keeps game physics and timers at 60 Hz."))
-            settings_changed(true);
+        s.frame_gen = false;
     } else {
         const char* caps[] = {"30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "240 fps"};
         constexpr int cap_values[] = {30, 60, 90, 120, 144, 240};
@@ -1365,7 +1372,6 @@ void video(MenuContext& c, const Labels& l) {
             ui::notify(kExtraUiText[lang].reset_tab_note);
         }
     }
-    rows::page_note(l.restart_note);
     rows::end();
 }
 
@@ -1459,6 +1465,30 @@ void audio(MenuContext& c, const Labels& l) {
     if (rows::choice(l.game_language, &s.game_language, kGameLanguageNames, game_lang_count,
                      kDefaults.game_language, translated_desc(desc::game_language, lang)))
         settings_changed(true), ui::notify(l.game_language_restart);
+    rows::section("Player Profile");
+    {
+        static char name_buf[32]{};
+        static bool name_init = false;
+        if (!name_init) {
+            name_init = true;
+            const std::string& cur = profiles::current().name;
+            std::snprintf(name_buf, sizeof name_buf, "%s", cur.c_str());
+        }
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Player name");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(200.0f * c.scale);
+        const bool enter = ImGui::InputText("##player_name", name_buf, 11, ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if ((ImGui::Button("Save##player_name") || enter) && name_buf[0] != '\0') {
+            if (profiles::rename_current(std::filesystem::path(std::u8string_view(
+                                             reinterpret_cast<const char8_t*>(plat::data_root().data()),
+                                             plat::data_root().size())),
+                                         name_buf)) {
+                ui::notify("Player name saved (applies on next launch).");
+            }
+        }
+    }
     rows::section(kExtraUiText[lang].reset_sec);
     {
         char rlabel[64];

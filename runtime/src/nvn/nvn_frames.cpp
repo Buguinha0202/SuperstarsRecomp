@@ -53,7 +53,11 @@ namespace {
 
 constexpr uint32_t kMaxSlots = 8;
 constexpr uint32_t kMaxParts = 8;  // command buffers per submit: chunks, the split, the last part
-constexpr uint64_t kFenceTimeout = 2'000'000'000ull;  // a frame's work takes milliseconds; longer is a hung shader
+#if defined(__APPLE__)
+constexpr uint64_t kFenceTimeout = 2'000'000'000ull;  // macOS: protect WindowServer from hung shaders
+#else
+constexpr uint64_t kFenceTimeout = 10'000'000'000ull;  // Windows/Linux: tolerate window drag/resize and shader stalls
+#endif
 
 struct Slot {
     VkCommandPool pool = VK_NULL_HANDLE;  // its own (the parts reset together), unless NX_CB_RESET=1
@@ -840,6 +844,12 @@ std::shared_ptr<GpuImage> reuse_image(const Texture& t) {
     g_reusable.erase(it);
     g_reused++;
     return img;
+}
+
+void retire_image(std::shared_ptr<GpuImage> img) {
+    if (!img || !img->image) return;
+    std::lock_guard lk(g_grave_lock);
+    g_grave.push_back({g_submitted + 1, std::move(img)});
 }
 
 }  // namespace nx::nvn

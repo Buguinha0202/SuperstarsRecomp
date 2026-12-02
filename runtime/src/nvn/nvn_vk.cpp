@@ -680,8 +680,13 @@ void end_and_wait(VkSemaphore wait, VkSemaphore signal) {
     uint64_t t1 = plat::monotonic_ns();
     // 2 s at most: a frame's work takes milliseconds; longer is a shader that does not end.
     if (queued) {
-        VkResult w = p_vkWaitForFences(g_device, 1, &g_fence, VK_TRUE, 2'000'000'000ull);
-        if (w == VK_TIMEOUT) gpu_hung("a submit did not finish in 2 s");
+#if defined(__APPLE__)
+        constexpr uint64_t kWaitNs = 2'000'000'000ull;
+#else
+        constexpr uint64_t kWaitNs = 10'000'000'000ull;
+#endif
+        VkResult w = p_vkWaitForFences(g_device, 1, &g_fence, VK_TRUE, kWaitNs);
+        if (w == VK_TIMEOUT) gpu_hung("a submit did not finish in time");
         check(w, "vkWaitForFences");
     }
     frame_times().encode_ns += t1 - t0, frame_times().fence_ns += plat::monotonic_ns() - t1;
@@ -1185,15 +1190,19 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     const bool upscaled = in && !drawn && fsr_record(g_cb, *in, dst, g_sc_extent, crop);
     // vkCmdBlitImage from an _SRGB window texture (e.g. NVN_FORMAT_RGBA8_SRGB) into a _UNORM swapchain decodes
     // sRGB->linear and writes linear values to a display that expects sRGB, crushing shadows/midtones (double gamma).
-    // Route such frames through the present pass sampling the source through a _UNORM view to preserve sRGB bytes 1:1.
+    // Also route downsampling (e.g. 4K/1440p internal resolution -> 1080p display) through the present pass so its
+    // 4-tap (16-texel footprint) supersampling filter avoids single-tap bilinear aliasing on sharp edges.
     const bool srgb_to_unorm = in && !drawn && !upscaled && !hdr_dst &&
         (in->format == VK_FORMAT_R8G8B8A8_SRGB || in->format == VK_FORMAT_B8G8R8A8_SRGB) &&
         (g_sc_format == VK_FORMAT_R8G8B8A8_UNORM || g_sc_format == VK_FORMAT_B8G8R8A8_UNORM);
-    if (srgb_to_unorm) {
+    const bool downsampling = in && !drawn && !upscaled && !hdr_dst &&
+        (in->width > g_sc_extent.width || in->height > g_sc_extent.height);
+    if (srgb_to_unorm || downsampling) {
         if (!present_pass_ready() && !present_pass_failed()) {
             if (present_pass_targets(g_sc_format, g_sc_images, g_sc_extent, g_sc_transform, true))
-                log("nvn/vk: sRGB window texture (%d) -> UNORM swapchain (%d): using UNORM-view present pass",
-                    int(in->format), int(g_sc_format));
+                log("nvn/vk: present pass active (%s: %ux%u format %d -> %ux%u format %d)",
+                    downsampling ? "4-tap supersampling" : "UNORM-view sRGB", in->width, in->height,
+                    int(in->format), g_sc_extent.width, g_sc_extent.height, int(g_sc_format));
         }
         drawn = present_pass_record(g_cb, *in, crop, index);
     }

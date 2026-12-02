@@ -12,6 +12,7 @@
 #include <cstring>
 #include <set>
 
+#include <nx/game.h>
 #include "nvn_draw_state.h"
 #include "nvn_ultrawide.h"
 #include "platform.h"
@@ -533,7 +534,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     PipelineKey key;
     std::memset(&key, 0, sizeof key);  // the key is compared byte for byte
     key.vs = vs, key.fs = fs;
-    static const bool cam_patch = !(std::getenv("NX_UW_CAMERA") && std::getenv("NX_UW_CAMERA")[0] == '0');
+    static const bool mps_game = nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0;
+    static const bool cam_patch = [] {
+        if (const char* e = std::getenv("NX_UW_CAMERA")) return e[0] != '0';
+        // MPS (Bezel Engine) pre-computes projection matrices in many scenes/minigames; scaling gl_Position.x by
+        // 1/uw_factor() in vertex shaders gives exact Hor+ projection across 100% of 3D cameras with zero heap-scan cost.
+        return !mps_game;
+    }();
     if (uw_on() && cam_patch && !g_uw_wide && t.color_count && t.colors[0]) {
         const Texture* layer = get<Texture>(t.colors[0]);
         if (layer && layer->format == 0x25 && (layer->flags & 8)) uw_ui_vertex_shader(vs);
@@ -769,7 +776,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             const float* f = u.address && u.size >= 96 ? reinterpret_cast<const float*>(guest_bytes(u.address)) : nullptr;
             if (f && std::fabs(f[19]) > 100.0f) samples_wide = false;
         }
-        if (!samples_wide) {
+        if (!samples_wide || (mps_game && g_state.depth.depth_test)) {
             key.uw_x = 1.0f / uw_factor();
             static const bool powerup_test = std::getenv("NX_UW_POWERUP_TEST") &&
                                              std::string(std::getenv("NX_UW_POWERUP_TEST")) == "1";

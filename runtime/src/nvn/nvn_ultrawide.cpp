@@ -17,6 +17,7 @@
 
 #include "nvn.h"
 #include "nvn_pipeline.h"
+#include <nx/game.h>
 #include <nx/module.h>
 #include <nx/runtime.h>
 
@@ -64,7 +65,9 @@ uint32_t uw_widen(uint32_t w) {
 }
 
 bool uw_is_target(const Texture& t) {
-    if (!uw_on() || t.target != 1 || (t.flags & 4) || t.width < 16 || t.height < 9) return false;
+    if (!uw_on() || t.target != 1 || t.width < 16 || t.height < 9) return false;
+    const bool is_rt_or_display = (t.flags & 0x9) != 0 || t.window;  // DISPLAY (1) or RT/COMPRESSIBLE (8)
+    if ((t.flags & 4) && !is_rt_or_display) return false;
     return std::fabs(double(t.width) / double(t.height) - k169) / k169 <= 0.03;
 }
 
@@ -156,7 +159,27 @@ std::mutex g_cam_lock;
 std::vector<uint64_t> g_cams;  // addresses of the aspect floats
 std::atomic<bool> g_cam_rescan_needed{true};
 
+bool is_mps_game() { return nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0; }
+
+// Mario Party Superstars (Bezel Engine) perspective camera layout around aspect float p[0]:
+//   p[-3]: near (>0, e.g. 1.5), p[-2]: far (>near, e.g. 1000.0), p[-1]: 0
+//   p[ 0]: aspect (16/9 = 0x3fe38e39), p[+1]: fovy in radians (e.g. 0.6606), p[+2..+4]: 0, 0, 0
+inline bool is_mps_camera_at(const volatile uint32_t* p, uint32_t asp_bits, uint32_t wide_bits) {
+    const uint32_t cur = p[0];
+    if (cur != asp_bits && cur != wide_bits) return false;
+    if (p[-1] != 0 || p[2] != 0 || p[3] != 0 || p[4] != 0) return false;
+    auto as_f = [](uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; };
+    const float near_z = as_f(p[-3]);
+    const float far_z = as_f(p[-2]);
+    const float fovy = as_f(p[1]);
+    return std::isfinite(near_z) && std::isfinite(far_z) && std::isfinite(fovy) &&
+           near_z > 0.0001f && near_z < 5000.0f &&
+           far_z > near_z && far_z <= 1000000.0f &&
+           fovy >= 0.05f && fovy <= 2.8f;
+}
+
 void cam_scan(bool throttled) {
+    const bool mps = is_mps_game();
     const uint32_t far_bits = 0x447a0000u, fov_bits = 0x3f490fdbu, asp_bits = 0x3fe38e39u;
     float wide = float(16.0 / 9.0) * uw_factor();
     uint32_t wide_bits = 0;
@@ -164,12 +187,21 @@ void cam_scan(bool throttled) {
     uint64_t lo = kHeapBase, hi = kHeapBase + heap_size();
     std::vector<uint64_t> found;
     constexpr uint64_t kChunkBytes = 64ull << 20;
-    for (uint64_t base = lo; base + 12 <= hi; base += kChunkBytes) {
+    for (uint64_t base = lo; base + 32 <= hi; base += kChunkBytes) {
         const uint64_t chunk_hi = std::min(hi, base + kChunkBytes);
-        for (uint64_t a = base; a + 12 <= chunk_hi; a += 4) {
-            const uint32_t* w = reinterpret_cast<const uint32_t*>(a);
-            if (w[0] != far_bits) continue;
-            if (w[1] == fov_bits && (w[2] == asp_bits || w[2] == wide_bits)) found.push_back(a + 8);
+        if (mps) {
+            const uint64_t start = std::max(base, lo + 12);
+            const uint64_t end = chunk_hi - 20;
+            for (uint64_t a = start; a <= end; a += 4) {
+                const uint32_t* p = reinterpret_cast<const uint32_t*>(a);
+                if (is_mps_camera_at(p, asp_bits, wide_bits)) found.push_back(a);
+            }
+        } else {
+            for (uint64_t a = base; a + 12 <= chunk_hi; a += 4) {
+                const uint32_t* w = reinterpret_cast<const uint32_t*>(a);
+                if (w[0] != far_bits) continue;
+                if (w[1] == fov_bits && (w[2] == asp_bits || w[2] == wide_bits)) found.push_back(a + 8);
+            }
         }
         if (throttled && chunk_hi + 12 <= hi) plat::sleep_ns(2'000'000ll);
     }
@@ -183,7 +215,11 @@ void cam_scan(bool throttled) {
 
 void uw_cameras(uint64_t present) {
     if (!uw_on()) return;
-    static const bool off = std::getenv("NX_UW_CAMERA") && std::getenv("NX_UW_CAMERA")[0] == '0';
+    static const bool off = [] {
+        if (const char* e = std::getenv("NX_UW_CAMERA")) return e[0] == '0';
+        // MPS uses exact Hor+ vertex shader projection scaling (nvn_draw.cpp) instead of heap camera scanning.
+        return is_mps_game();
+    }();
     if (off) return;
     static std::once_flag once;
     std::call_once(once, [] {
@@ -209,6 +245,7 @@ void uw_cameras(uint64_t present) {
             }
         }).detach();
     });
+    const bool mps = is_mps_game();
     const uint32_t asp_bits = 0x3fe38e39u;
     float wide = float(16.0 / 9.0) * uw_factor();
     uint32_t wide_bits;
@@ -217,11 +254,18 @@ void uw_cameras(uint64_t present) {
     size_t valid = 0;
     for (uint64_t a : g_cams) {
         const uint64_t heap_end = kHeapBase + heap_size();
-        if (a < kHeapBase + 8 || a + 4 > heap_end) continue;
+        if (a < kHeapBase + 12 || a + 20 > heap_end) continue;
         auto* p = reinterpret_cast<volatile uint32_t*>(a);
-        if (p[-2] == 0x447a0000u && p[-1] == 0x3f490fdbu) {
-            ++valid;
-            if (*p == asp_bits) *p = wide_bits;
+        if (mps) {
+            if (is_mps_camera_at(p, asp_bits, wide_bits)) {
+                ++valid;
+                if (*p == asp_bits) *p = wide_bits;
+            }
+        } else {
+            if (p[-2] == 0x447a0000u && p[-1] == 0x3f490fdbu) {
+                ++valid;
+                if (*p == asp_bits) *p = wide_bits;
+            }
         }
     }
     if (valid < g_cams.size() || valid < 16) g_cam_rescan_needed.store(true, std::memory_order_release);

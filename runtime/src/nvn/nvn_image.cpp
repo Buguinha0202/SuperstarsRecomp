@@ -62,7 +62,7 @@ float render_scale_for(const Texture& texture) {
     const bool shadow_depth = eligible && (texture.flags & 0x8) && is_shadow_depth_format(texture.format) &&
                               texture.width == texture.height && texture.width >= min_shadow;
     const float shadow_mult = float(shadow_scale_multiplier());
-    if (!target_width) return shadow_depth ? shadow_mult : 1.0f;  // Original / dynamic
+    if (!target_width) return (shadow_depth && !mps) ? shadow_mult : 1.0f;  // Original / dynamic
 
     if (mps) {
         // Mario Party Superstars (Bezel Engine) renders its 3D scene at 1600x900 (with 800x450 half-res + 10-level
@@ -72,8 +72,10 @@ float render_scale_for(const Texture& texture) {
         const uint64_t ratio_width = uint64_t(texture.width) * 9, ratio_height = uint64_t(texture.height) * 16;
         const bool wide = ratio_width + 32 >= ratio_height && ratio_width <= ratio_height + 32;
         const float scene_scale = float(target_width) / 1600.0f;
-        if (shadow_depth) return std::max(1.0f, scene_scale) * shadow_mult;
-        if (eligible && wide) {
+        // Keep MPS shadow depth maps at native 1.0x: Bezel's shadow shader uses fixed-texel PCF offsets,
+        // so scaling the shadow map shrinks the filter kernel and causes harsh pixelated shadow edges.
+        if (shadow_depth) return 1.0f;
+        if (eligible && (wide || texture.uw)) {
             if (texture.width >= 1920) return float(target_width) / float(texture.width);  // 1920x1080 UI/window
             return scene_scale;  // 1600x900 scene, 800x450 half-res & mip chains, 120x68 aux
         }
@@ -180,20 +182,22 @@ void track_shadow_image(const std::shared_ptr<GpuImage>& img) {
 GpuImage* image_of(uint64_t guest) {
     Texture* t = get<Texture>(guest);
     if (!t) return nullptr;
-    // NX_REFRESH_SCALED_RT=1: diagnostic experiment for the 64x36 RGBA8 screen-space shadow input.
-    // Its scene scale can change with dynamic guest resolution while the NVN texture object remains alive.
-    static const bool refresh_scaled_rt = std::getenv("NX_REFRESH_SCALED_RT") != nullptr;
-    const bool scaled_scene_rt = refresh_scaled_rt && (t->flags & 0x8) && t->levels <= 1 && t->target == 1 &&
-                                 t->format == 0x3f && t->width == 64 && t->height == 36;
-    const float target_scale = scaled_scene_rt ? render_scale_for(*t) : 0.0f;
+    // Live internal resolution switching: if a render target's target scale changed (e.g. user changed
+    // Internal Resolution in F1 -> Video), retire the old image safely into the graveyard and recreate it
+    // at the new scale on the next use without needing a restart.
+    const bool is_rt = (t->flags & 0x8) || t->render_target.load(std::memory_order_relaxed);
+    const bool may_rescale = is_rt || (t->image && std::fabs(t->image->render_scale - 1.0f) > 0.001f);
+    const float target_scale = may_rescale ? render_scale_for(*t) : 1.0f;
     if (t->image) {
-        if (!scaled_scene_rt || t->image->render_scale == target_scale) return t->image.get();
-        static unsigned refreshed = 0;
-        if (refreshed++ < 32)
-            log("nvn/vk: refresh scaled scene RT %llx pool %llx offset %llx %ux%u scale %.3f -> %.3f",
-                (unsigned long long)guest, (unsigned long long)t->pool, (unsigned long long)t->offset,
-                t->width, t->height, t->image->render_scale, target_scale);
-        t->image.reset();
+        if (!may_rescale || std::fabs(t->image->render_scale - target_scale) <= 0.001f) return t->image.get();
+        static uint32_t last_logged_target = UINT32_MAX;
+        const uint32_t cur_target = internal_resolution_target_width();
+        if (cur_target != last_logged_target) {
+            last_logged_target = cur_target;
+            log("nvn/vk: live internal resolution switch -> target width %u (scale %.3f -> %.3f)",
+                cur_target, t->image->render_scale, target_scale);
+        }
+        retire_image(std::move(t->image));
     }
     if (t->alloc_failed) {
         const uint64_t now_frame = g_frame.load(std::memory_order_relaxed);
@@ -207,7 +211,7 @@ GpuImage* image_of(uint64_t guest) {
     // With them, the shadow map and the UI's text strips were sampled as stale uploads (#46). Env: bisecting.
     static const bool key_swizzle = std::getenv("NX_KEY_SWIZZLE") != nullptr;
     if (!key_swizzle) swizzle = 0;
-    const float image_scale = scaled_scene_rt ? target_scale : render_scale_for(*t);
+    const float image_scale = may_rescale ? target_scale : render_scale_for(*t);
     // Scale is intentionally not part of this key: NVN texture aliases must keep sharing the same Vulkan image.
     StorageKey key{t->memory, t->format, t->width, t->height, t->depth, t->levels, t->target, t->samples, swizzle};
     static const bool share = std::getenv("NX_NO_IMAGE_SHARE") == nullptr;  // bisecting
@@ -217,7 +221,7 @@ GpuImage* image_of(uint64_t guest) {
     if (share && t->memory && (old_rule ? t->pool_swizzle == 0 : !widened))
         if (auto it = g_live_images.find(key); it != g_live_images.end())
             if (auto shared = it->second.lock(); shared && shared->image && !shared->alpha_from_r &&
-                shared->uw == t->uw && (!scaled_scene_rt || shared->render_scale == image_scale)) {
+                shared->uw == t->uw && std::fabs(shared->render_scale - image_scale) <= 0.001f) {
                 static uint64_t shares = 0;
                 if (++shares % 1000 == 1) log("nvn/vk: %llu textures shared an image with another", (unsigned long long)shares);
                 shared->pool = t->pool, shared->pool_offset = t->offset, shared->pool_size = t->storage_size;
@@ -225,13 +229,13 @@ GpuImage* image_of(uint64_t guest) {
                 t->image = shared;
                 return shared.get();
             }
-    if ((t->image = reuse_image(*t)); t->image && t->image->render_scale == image_scale && t->image->uw == t->uw) {
+    if ((t->image = reuse_image(*t)); t->image && std::fabs(t->image->render_scale - image_scale) <= 0.001f && t->image->uw == t->uw) {
         t->alloc_failed = false;
         t->image->pool = t->pool, t->image->pool_offset = t->offset, t->image->pool_size = t->storage_size;
         track_shadow_image(t->image);
         return t->image.get();
     }
-    t->image.reset();
+    if (t->image) retire_image(std::move(t->image));
     auto img = std::make_shared<GpuImage>();
     img->uw = t->uw;
     img->format = bc_host_decode(t->format) ? bc_decoded_format(t->format) : vk_format(t->format);  // nvn_bc.cpp

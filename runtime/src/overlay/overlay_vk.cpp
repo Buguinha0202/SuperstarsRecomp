@@ -198,7 +198,9 @@ bool record(VkCommandBuffer cb, uint32_t index, const std::vector<VkImage>& imag
 void release() {
     if (!g_ready) return;
     p_vkDeviceWaitIdle(nvn::vk_device());
-    drop_icon_textures();
+    // Do NOT destroy g_icon_textures here: launcher art / icon ImTextureIDs are cached by the caller
+    // and live on the VkDevice (independent of swapchain images). Destroying them on swapchain resize
+    // caused dangling VkDescriptorSet/VkImage reads -> VK_ERROR_DEVICE_LOST on the next launcher frame.
     drop_framebuffers();
 }
 

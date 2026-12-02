@@ -370,6 +370,7 @@ bool set_data_root(const std::string& path) {
 static PcMenuState g_pc_settings;
 static std::array<std::atomic<int>, 4> g_player_devices{};
 static std::atomic<bool> g_keyboard_separate{false};
+static std::atomic<bool> g_window_sizing{false};
 static std::atomic<int> g_button_icons{0};
 static std::array<std::atomic<int>, 4> g_pad_left_deadzone{{{16}, {16}, {16}, {16}}};
 static std::array<std::atomic<int>, 4> g_pad_right_deadzone{{{16}, {16}, {16}, {16}}};
@@ -755,8 +756,11 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
     if (game_language_version < 2 && (state.game_language == 8 || state.game_language == 10))
         state.game_language = 0;
     if (nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0) {
-        // Mario Party Superstars uses Bezel Engine 16:9 projection/UI; keep 16:9 (aspect-preserved pillarbox on ultrawide displays).
+        // Mario Party Superstars uses Bezel Engine 16:9 SDR rendering with fixed-texel PCF shadows.
         state.aspect_ratio = 0;
+        state.hdr = 0;
+        state.shadow_scale = 1;
+        state.frame_gen = false;
     }
     if (state.aspect_ratio >= 0) {
         const int ratio = state.aspect_ratio;
@@ -862,8 +866,14 @@ static std::atomic<uint64_t> g_shader_compiled{0}, g_shader_total{0};
 static std::atomic<bool> g_shader_progress_visible{false};
 static void toggle_fullscreen(HWND h);
 
+static constexpr UINT kMsgResizeClient = WM_APP + 21;
+
 static void resize_window_client(HWND h, int width, int height) {
     if (!h || g_fullscreen) return;
+    if (GetWindowThreadProcessId(h, nullptr) != GetCurrentThreadId()) {
+        PostMessageW(h, kMsgResizeClient, WPARAM(width), LPARAM(height));
+        return;
+    }
     RECT r{0, 0, width, height};
     const DWORD style = DWORD(GetWindowLongPtrW(h, GWL_STYLE));
     const DWORD ex_style = DWORD(GetWindowLongPtrW(h, GWL_EXSTYLE));
@@ -1167,6 +1177,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             g_window_focused.store(LOWORD(w) != WA_INACTIVE, std::memory_order_relaxed);
             set_game_volume();
             break;
+        case kMsgResizeClient:
+            resize_window_client(h, int(w), int(l));
+            return 0;
+        case WM_ENTERSIZEMOVE:
+            g_window_sizing.store(true, std::memory_order_relaxed);
+            break;
+        case WM_EXITSIZEMOVE:
+            g_window_sizing.store(false, std::memory_order_relaxed);
+            metrics_reposition();
+            break;
         case WM_MOVE:
         case WM_SIZE:
             metrics_reposition();
@@ -1331,7 +1351,9 @@ void* create_window() {
     return g_window;
 }
 
-bool window_minimized() { return g_window && IsIconic(g_window); }
+bool window_minimized() {
+    return g_window && (IsIconic(g_window) || g_window_sizing.load(std::memory_order_relaxed));
+}
 
 void shader_compile_progress(uint64_t compiled, uint64_t total, bool visible) {
     g_shader_compiled.store(compiled, std::memory_order_relaxed);
@@ -1502,13 +1524,14 @@ static int detect_gamepad_style(SDL_Gamepad* pad) {
         default:
             break;
     }
+    if (SDL_GetGamepadVendor(pad) == 0x054C) return 3;  // Sony Interactive Entertainment (DualShock / DualSense)
     if (const char* name = SDL_GetGamepadName(pad)) {
         std::string lower;
         lower.reserve(std::strlen(name));
         for (const unsigned char ch : std::string_view(name)) lower.push_back(char(std::tolower(ch)));
         if (lower.find("dualsense") != std::string::npos || lower.find("dualshock") != std::string::npos ||
             lower.find("playstation") != std::string::npos || lower.find("ps5") != std::string::npos ||
-            lower.find("ps4") != std::string::npos)
+            lower.find("ps4") != std::string::npos || lower.find("wireless controller") != std::string::npos)
             return 3;
         if (lower.find("nintendo") != std::string::npos || lower.find("switch") != std::string::npos ||
             lower.find("joy-con") != std::string::npos || lower.find("pro controller") != std::string::npos)

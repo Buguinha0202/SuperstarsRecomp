@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 
 #include "nvn_vk.h"
 
@@ -28,8 +29,26 @@ VkDescriptorSet g_sets[kRing] = {};
 uint32_t g_next = 0;
 GpuImage g_prev;
 GpuImage g_mid;
+std::unordered_map<VkImage, VkImageView> g_unorm_views;
 bool g_has_prev = false;
 bool g_failed = false;
+
+// Sample sRGB window textures through a _UNORM alias view (like nvn_fsr.cpp) so prev and curr
+// stay in the exact same sRGB byte space without hardware gamma decode flickering.
+VkImageView unorm_source_view(const GpuImage& src) {
+    if (src.format != VK_FORMAT_R8G8B8A8_SRGB && src.format != VK_FORMAT_B8G8R8A8_SRGB) return src.view;
+    if (!src.mutable_format) return src.view;
+    auto& v = g_unorm_views[src.image];
+    if (!v) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = src.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = (src.format == VK_FORMAT_R8G8B8A8_SRGB) ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (p_vkCreateImageView(vk_device(), &vi, nullptr, &v) != VK_SUCCESS) v = VK_NULL_HANDLE;
+    }
+    return v ? v : src.view;
+}
 
 int forced_mode() {
     static const int f = [] {
@@ -196,7 +215,7 @@ GpuImage* frame_gen_interpolate(VkCommandBuffer cb, GpuImage& curr) {
 
     VkDescriptorSet set = g_sets[g_next++ % kRing];
     VkDescriptorImageInfo prev_ii{g_sampler, g_prev.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorImageInfo curr_ii{g_sampler, curr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo curr_ii{g_sampler, unorm_source_view(curr), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo out_ii{VK_NULL_HANDLE, g_mid.view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet writes[3]{};
     writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
@@ -232,7 +251,8 @@ void frame_gen_capture(VkCommandBuffer cb, GpuImage& curr) {
 
     transition(cb, curr, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     transition(cb, g_prev, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    if (curr.format == g_prev.format) {
+    // Use raw vkCmdCopyImage for both R8G8B8A8_UNORM and R8G8B8A8_SRGB so sRGB bytes are copied 1:1 without gamma decode.
+    if (curr.format == g_prev.format || curr.format == VK_FORMAT_R8G8B8A8_SRGB) {
         VkImageCopy copy{};
         copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -253,6 +273,11 @@ void frame_gen_capture(VkCommandBuffer cb, GpuImage& curr) {
 
 void frame_gen_release() {
     g_has_prev = false;
+    VkDevice d = vk_device();
+    for (auto& kv : g_unorm_views) {
+        if (kv.second) p_vkDestroyImageView(d, kv.second, nullptr);
+    }
+    g_unorm_views.clear();
     drop_img(g_prev);
     drop_img(g_mid);
 }

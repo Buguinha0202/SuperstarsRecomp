@@ -17,7 +17,7 @@
 ---
 
 > [!IMPORTANT]
-> **No copyrighted game files are included.** This repository contains only source code, static recompilation tooling, and the native runtime. It does **not** include game dumps (`.nsp`/`.xci`), ExeFS/RomFS, firmware, encryption keys (`prod.keys`), translated shaders, artwork, or compiled game DLLs. You must supply your own legally obtained copy of **Mario Party Superstars v1.0.0, v1.1.0, or v1.1.1** (Title ID `01006FE013472000`).
+> **No copyrighted game files are included.** This repository contains only source code, static recompilation tooling, and the native runtime. It does **not** include game dumps (`.nsp`/`.xci`), ExeFS/RomFS, firmware, encryption keys (`prod.keys`), translated shaders, artwork, or compiled game DLLs. You must supply your own legally obtained copy of **Mario Party Superstars v1.0.0** (verified; experimental support for v1.1.0 / v1.1.1 — Title ID `01006FE013472000`).
 
 ---
 
@@ -36,13 +36,11 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
   - Dynamic Resolution Scaling (DRS) locked at 100% so boards, close-ups, and minigames never drop resolution.
   - Coalesced Vulkan submits, asynchronous pipeline compilation, and persistent on-disk pipeline caching for stutter-free **60 FPS**.
 - **PC Graphics & Quality-of-Life Enhancements (In-Game Menu via `F1`)**
-  - Internal resolution scaling: **Original (900p)**, **1080p**, **1440p**, **4K**, or **Native Window** (with aspect-preserving pillarboxing on ultrawide displays), plus optional **HDR** output.
-  - **Frame Generation (120 FPS)** built-in via Vulkan optical-flow compute shader (for 120/144/240 Hz displays while keeping 60 Hz game physics accurate).
-  - **FSR 1** upscaling, **FXAA / SMAA** anti-aliasing, up to **16× anisotropic filtering**, texture LOD sharpness, and **1× / 2× / 4× shadow resolution**.
+  - Internal resolution scaling: **Original (900p)**, **1080p**, **1440p**, **4K**, or **Native Window** (with aspect-preserving 16:9 pillarboxing on ultrawide displays).
+  - **FSR 1** upscaling, **FXAA / SMAA** anti-aliasing, up to **16× anisotropic filtering**, and texture LOD sharpness.
   - **Dynamic Button Icons** (auto-detected or manually selectable): **Nintendo**, **Xbox**, **PlayStation**, and **Keyboard**.
-  - **Flexible Local & LAN Multiplayer:** plug-and-play SDL3 gamepads (including native **DualSense HD Rumble**), keyboard remapping, **Keyboard as Player 1** + controllers starting at Player 2, and **UDP LAN Multiplayer (`nn::ldn`)** for Local Wireless over LAN / Radmin VPN / ZeroTier / Hamachi (`NX_LDN_PORT` / `NX_LDN_PEER`).
-  - **In-Game Software Keyboard (`nn::swkbd`)** rendered directly in the ImGui overlay, **Discord Rich Presence** (live board/minigame status), and **4× Fast-Forward (`Tab`)** to speed up CPU turns.
-  - Multi-language selector (including English, Português do Brasil, Español, Français, Deutsch, Italiano, 日本語, 한국어, and more) and live performance overlay.
+  - **Flexible Local Multiplayer:** Ryujinx-style interactive visual controller mapper in `F1 → Controls`, plug-and-play SDL3 gamepads (including native **DualSense HD Rumble**), keyboard remapping, and **Keyboard as Player 1** + controllers starting at Player 2.
+  - **Discord Rich Presence** (live board/minigame status), **4× Fast-Forward (`Tab`)** to speed up CPU turns, multi-language selector (including English, Português do Brasil, Español, Français, Deutsch, Italiano, 日本語, 한국어, and more), and live performance overlay.
 - **Zero-Friction Setup**
   - Direct `.nsp` / `.xci` unpacking via bundled `nstool` — or point to an already-extracted `exefs/` + `romfs/` folder.
   - Automatic `prod.keys` detection (from Switch emulator directories or shared once in **RecompLauncher**).
@@ -92,7 +90,7 @@ SuperstarsRecomp/
 - **Why does the first-time setup take a few minutes?**
   Because no game code or shaders are distributed in the ZIP. Your PC statically translates the Switch shaders to SPIR-V and compiles your own game binaries into native x86-64 DLLs **once**. Every launch after that is instant.
 - **Can it run above 60 FPS?**
-  *Mario Party Superstars* hardcodes `1/60` delta-time constants and 60 Hz frame-counted logic across 100+ minigames, so native game simulation stays locked to **60 FPS** to keep physics and timers 100% accurate. For 120/144/240 Hz displays, enable the built-in **Frame Generation (120 FPS)** option in `F1 → Video` (GPU optical-flow 2× interpolation).
+  *Mario Party Superstars* hardcodes `1/60` delta-time constants and 60 Hz frame-counted logic across 100+ minigames, so native gameplay is locked to **60 FPS** to keep physics and timers 100% accurate. For 120/144/240 Hz displays, external frame generation (such as Lossless Scaling) works cleanly on top of the locked 60 FPS output.
 - **Where are my saves stored?**
   Saves are stored locally in `data/user/save/` inside your installation folder.
 

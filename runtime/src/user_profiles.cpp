@@ -20,11 +20,20 @@ constexpr uint64_t legacy_hi = 0x4E58485553455231ull;
 std::filesystem::path path(const std::filesystem::path& root) { return root / "user" / "profiles.txt"; }
 }
 const User& current() {
-    static const User selected = [] {
+    static User selected = [] {
         const Database db = load(nx_u8path(plat::data_root()));
         return db.users[db.selected];
     }();
     return selected;
+}
+bool rename_current(const std::filesystem::path& root, const std::string& new_name) {
+    if (new_name.empty() || new_name.size() > 31) return false;
+    Database db = load(root);
+    if (!db.valid || db.users.empty() || db.selected >= db.users.size()) return false;
+    db.users[db.selected].name = new_name;
+    if (!save(root, db)) return false;
+    const_cast<User&>(current()).name = new_name;
+    return true;
 }
 Database load(const std::filesystem::path& root) {
     Database db;

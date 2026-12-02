@@ -499,6 +499,7 @@ void QueuePresentTexture(CPU& c) {
     }
     work_from = plat::monotonic_ns();
     uint64_t n = ++g_presents;
+    uw_scan(n);
     uw_cameras(n);
     if (n == 1 || (n & (n - 1)) == 0) log("nvn: present #%llu (texture %d)", (unsigned long long)n, int(c.x[2]));
     game::frame_presented(plat::monotonic_ns(), [&] {
