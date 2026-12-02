@@ -493,7 +493,7 @@ const char* const kLauncherText[10][LtTextCount] = {
      "İptal", "Yeniden kur", "Ekran görüntüsü klasörünü aç"},
 };
 
-bool page_visible(int page) { return !is_mps() || page != PageUpdates; }
+bool page_visible(int page) { (void)page; return true; }
 
 const char* lt(LauncherText text) {
     if (is_mps()) {
@@ -3118,7 +3118,7 @@ void run() {
     g->config = load_config();
     g->config_mode = config_mode;
     refresh_status();
-    if (!is_mps()) updates_init(config_mode);
+    updates_init(config_mode);
     // A regular launch always opens the launcher; RecompLauncher uses --play to bypass it.
     log("launcher: shown (%s; %s; kit %s)", config_mode ? "configuration" : "setup",
         g->status.why.empty() ? "ready" : g->status.why.c_str(), g->kit.script.empty() ? "none" : g->kit.script.c_str());

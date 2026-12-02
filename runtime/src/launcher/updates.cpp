@@ -88,7 +88,7 @@ const char* suffix() {
 #endif
 }
 
-constexpr const char* kManifest = "superwonders-manifest.txt";
+constexpr const char* kManifest = "mps-manifest.txt";
 
 fs::path u8(const std::string& s) { return fs::path(reinterpret_cast<const char8_t*>(s.c_str())); }
 std::string str(const fs::path& p) {
@@ -123,12 +123,17 @@ std::string repo() {
     std::string r = env("SUPERWONDERS_UPDATE_REPO");
     if (!r.empty()) return r;
     std::ifstream f(prog() / "update.ini");
+    if (!f) return "Buguinha0202/SuperstarsRecomp";
+    bool saw_repo = false;
     std::string line;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.rfind("repo=", 0) == 0) r = line.substr(5);
+        if (line.rfind("repo=", 0) == 0) {
+            r = line.substr(5);
+            saw_repo = true;
+        }
     }
-    return r;
+    return saw_repo ? r : "Buguinha0202/SuperstarsRecomp";
 }
 
 // The repository owner's release key: built in (SUPERWONDERS_UPDATE_PUBKEY), else update.ini's pubkey=. "" when there
@@ -514,7 +519,7 @@ bool apply_now() {
     g.step = "Unpacking";
     if (run_wait({tar_program(), "-xf", str(archive), "-C", str(work() / "staging")}) != 0)
         return fail("couldn't unpack " + std::string(rel.zip_name));
-    const fs::path staged = work() / "staging" / "SuperWonders";
+    const fs::path staged = work() / "staging" / "SuperstarsRecomp";
     std::string text;
     UcManifest next{}, prev{};
     char err[256] = "";

@@ -499,7 +499,7 @@ def main():
     ap.add_argument("--build", required=True, help="a build folder with NX_GAME_LIBRARY=ON")
     ap.add_argument("--out", required=True)
     ap.add_argument("--version", default=open(os.path.join(REPO, "VERSION")).read().strip())
-    ap.add_argument("--repo", default="Buguinha0202/marioparty-recomp", help="the GitHub repository updates check (owner/name); empty disables")
+    ap.add_argument("--repo", default="Buguinha0202/SuperstarsRecomp", help="the GitHub repository updates check (owner/name); empty disables")
     ap.add_argument("--sign", help="the repository owner's release key (PEM): writes <archive>.sig")
     ap.add_argument("--pubkey", default="", help="the release key's public half, for update.ini")
     ap.add_argument("--toolchain", help="llvm-mingw (Windows, optional for local dev packs)")

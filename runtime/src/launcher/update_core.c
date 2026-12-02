@@ -301,9 +301,12 @@ bool uc_path_safe(const char *path) {
 }
 
 const char *uc_strip_top(const char *zip_path) {
-    static const char top[] = "SuperWonders/";
-    size_t l = sizeof top - 1;
-    return !strncmp(zip_path, top, l) && zip_path[l] ? zip_path + l : NULL;
+    static const char *const tops[] = {"SuperstarsRecomp/", "SuperWonders/"};
+    for (size_t i = 0; i < sizeof tops / sizeof *tops; i++) {
+        size_t l = strlen(tops[i]);
+        if (!strncmp(zip_path, tops[i], l) && zip_path[l]) return zip_path + l;
+    }
+    return NULL;
 }
 
 bool uc_hex_decode(const char *hex, uint8_t *out, size_t n) {
@@ -374,7 +377,10 @@ bool uc_manifest_parse(const char *text, UcManifest *out, char *why, size_t why_
         s = *e ? e + 1 : e;
         if (!l) continue;
         if (!header) {
-            if (strcmp(line, "superwonders-update-manifest 1")) { snprintf(why, why_size, "not a file list of a known format"); goto bad; }
+            if (strcmp(line, "mps-recomp-update-manifest 1") && strcmp(line, "superwonders-update-manifest 1")) {
+                snprintf(why, why_size, "not a file list of a known format");
+                goto bad;
+            }
             header = true;
         } else if (!strncmp(line, "version ", 8)) {
             snprintf(out->version, sizeof out->version, "%s", line + 8);
