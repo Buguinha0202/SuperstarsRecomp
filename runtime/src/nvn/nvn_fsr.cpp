@@ -232,15 +232,30 @@ void set_fsr(bool on, float sharpness) {
 bool fsr_active() { return forced() >= 0 ? forced() == 1 : g_on.load(); }
 
 bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D extent, const int32_t* crop) {
-    if (!fsr_active() || !extent.width || !extent.height) return false;
+    if (!fsr_active() || !extent.width || !extent.height || !src.width || !src.height) return false;
+    // Preserve source aspect ratio inside `extent` (pillarbox/letterbox on 21:9, 32:9, 16:10 displays; never stretch).
+    VkExtent2D fit = extent;
+    int32_t dx0 = 0, dy0 = 0;
+    const double src_aspect = double(src.width) / double(src.height);
+    const double dst_aspect = double(extent.width) / double(extent.height);
+    const bool pillar_or_letter = std::fabs(src_aspect - dst_aspect) / dst_aspect > 0.02;
+    if (pillar_or_letter) {
+        if (dst_aspect > src_aspect) {
+            fit.width = std::max(2u, std::min(extent.width, uint32_t(std::lround(double(extent.height) * src_aspect)) & ~1u));
+            dx0 = int32_t(extent.width - fit.width) / 2;
+        } else {
+            fit.height = std::max(2u, std::min(extent.height, uint32_t(std::lround(double(extent.width) / src_aspect)) & ~1u));
+            dy0 = int32_t(extent.height - fit.height) / 2;
+        }
+    }
     // Upscaling only, of the whole image (a crop that is not all of it keeps the blit).
-    if (src.width > extent.width || src.height > extent.height || (src.width == extent.width && src.height == extent.height))
+    if (src.width > fit.width || src.height > fit.height || (src.width == fit.width && src.height == fit.height))
         return false;
     const uint32_t lw = src.logical_width ? src.logical_width : src.width;
     const uint32_t lh = src.logical_height ? src.logical_height : src.height;
     if (crop && crop[2] > 0 && crop[3] > 0 && (crop[0] || crop[1] || uint32_t(crop[2]) != lw || uint32_t(crop[3]) != lh))
         return false;
-    if (!init() || !ensure_size(extent)) return false;
+    if (!init() || !ensure_size(fit)) return false;
     VkImageView view = source_view(src);
     if (!view) return false;
     VkDescriptorSet easu_set = g_easu_sets[g_easu_next++ % kRing];
@@ -249,11 +264,11 @@ bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D ext
     transition(cb, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     transition(cb, g_mid, VK_IMAGE_LAYOUT_GENERAL);
     transition(cb, g_out, VK_IMAGE_LAYOUT_GENERAL);
-    const uint32_t gx = (extent.width + 15) / 16, gy = (extent.height + 15) / 16;
+    const uint32_t gx = (fit.width + 15) / 16, gy = (fit.height + 15) / 16;
 
     AU1 easu[16] = {};
     FsrEasuCon(easu, easu + 4, easu + 8, easu + 12, AF1(src.width), AF1(src.height), AF1(src.width), AF1(src.height),
-               AF1(extent.width), AF1(extent.height));
+               AF1(fit.width), AF1(fit.height));
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_easu.pipeline);
     p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_easu.layout, 0, 1, &easu_set, 0, nullptr);
     p_vkCmdPushConstants(cb, g_easu.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof easu, easu);
@@ -278,9 +293,16 @@ bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D ext
 
     transition(cb, g_out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     transition(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    if (pillar_or_letter) {
+        VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+        VkImageSubresourceRange rr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        p_vkCmdClearColorImage(cb, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
+    }
     VkImageBlit blit{};
     blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.srcOffsets[1] = blit.dstOffsets[1] = {int32_t(extent.width), int32_t(extent.height), 1};
+    blit.srcOffsets[1] = {int32_t(fit.width), int32_t(fit.height), 1};
+    blit.dstOffsets[0] = {dx0, dy0, 0};
+    blit.dstOffsets[1] = {dx0 + int32_t(fit.width), dy0 + int32_t(fit.height), 1};
     p_vkCmdBlitImage(cb, g_out.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      1, &blit, VK_FILTER_NEAREST);
     static bool logged = false;

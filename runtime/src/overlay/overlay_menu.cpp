@@ -1153,15 +1153,20 @@ void video(MenuContext& c, const Labels& l) {
         {"画面比例", "将在下次启动游戏时生效。", "16:9 (原始)"},
         {"畫面比例", "將在下次啟動遊戲時生效。", "16:9 (原始)"},
     };
-    const char* aspect_names[] = {kAspectText[lang][2], "21:9", "32:9"};
-    int aspect = std::max(0, s.aspect_ratio);
-    const char* aspect_label = kAspectText[lang][0];
-    const char* aspect_desc = kAspectText[lang][1];
-    if (rows::choice(aspect_label, &aspect, aspect_names, 3, 0, aspect_desc)) {
-        adjust_window_size_for_aspect(aspect, s.width, s.height);
-        s.aspect_ratio = aspect;
-        settings_changed(true);
-        ui::notify(aspect_desc);
+    const bool is_mps = nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0;
+    if (!is_mps) {
+        const char* aspect_names[] = {kAspectText[lang][2], "21:9", "32:9"};
+        int aspect = std::max(0, s.aspect_ratio);
+        const char* aspect_label = kAspectText[lang][0];
+        const char* aspect_desc = kAspectText[lang][1];
+        if (rows::choice(aspect_label, &aspect, aspect_names, 3, 0, aspect_desc)) {
+            adjust_window_size_for_aspect(aspect, s.width, s.height);
+            s.aspect_ratio = aspect;
+            settings_changed(true);
+            ui::notify(aspect_desc);
+        }
+    } else {
+        s.aspect_ratio = 0;
     }
     // the window's size: four presets matching the selected aspect ratio, or the current custom size as a fifth
     const int aspect_idx = std::clamp(s.aspect_ratio, 0, 2);

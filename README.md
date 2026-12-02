@@ -36,7 +36,7 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
   - Dynamic Resolution Scaling (DRS) locked at 100% so boards, close-ups, and minigames never drop resolution.
   - Coalesced Vulkan submits, asynchronous pipeline compilation, and persistent on-disk pipeline caching for stutter-free **60 FPS**.
 - **PC Graphics & Quality-of-Life Enhancements (In-Game Menu via `F1`)**
-  - Internal resolution scaling: **Original (900p)**, **1080p**, **1440p**, **4K**, or **Native Window**, **Ultrawide (21:9 / 32:9)** camera support, and optional **HDR** output.
+  - Internal resolution scaling: **Original (900p)**, **1080p**, **1440p**, **4K**, or **Native Window** (with aspect-preserving pillarboxing on ultrawide displays), plus optional **HDR** output.
   - **Frame Generation (120 FPS)** built-in via Vulkan optical-flow compute shader (for 120/144/240 Hz displays while keeping 60 Hz game physics accurate).
   - **FSR 1** upscaling, **FXAA / SMAA** anti-aliasing, up to **16× anisotropic filtering**, texture LOD sharpness, and **1× / 2× / 4× shadow resolution**.
   - **Dynamic Button Icons** (auto-detected or manually selectable): **Nintendo**, **Xbox**, **PlayStation**, and **Keyboard**.

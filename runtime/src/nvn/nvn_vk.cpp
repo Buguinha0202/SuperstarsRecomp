@@ -1129,8 +1129,27 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
                     mblit.srcOffsets[1] = {int32_t(std::lround((crop[0] + crop[2]) * sx)),
                                            int32_t(std::lround((crop[1] + crop[3]) * sy)), 1};
                 }
+                const float src_aspect = float(mblit.srcOffsets[1].x - mblit.srcOffsets[0].x) /
+                                         std::max(1.0f, float(mblit.srcOffsets[1].y - mblit.srcOffsets[0].y));
+                const float dst_aspect = float(g_sc_extent.width) / std::max(1.0f, float(g_sc_extent.height));
+                int32_t dx0 = 0, dy0 = 0, dx1 = int32_t(g_sc_extent.width), dy1 = int32_t(g_sc_extent.height);
+                if (std::fabs(src_aspect - dst_aspect) / dst_aspect > 0.02f) {
+                    VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+                    VkImageSubresourceRange rr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    p_vkCmdClearColorImage(g_cb, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
+                    if (dst_aspect > src_aspect) {
+                        const int32_t fit_w = std::min(dx1, int32_t(std::lround(double(dy1) * src_aspect)));
+                        dx0 = (dx1 - fit_w) / 2;
+                        dx1 = dx0 + fit_w;
+                    } else {
+                        const int32_t fit_h = std::min(dy1, int32_t(std::lround(double(dx1) / src_aspect)));
+                        dy0 = (dy1 - fit_h) / 2;
+                        dy1 = dy0 + fit_h;
+                    }
+                }
                 mblit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                mblit.dstOffsets[1] = {int32_t(g_sc_extent.width), int32_t(g_sc_extent.height), 1};
+                mblit.dstOffsets[0] = {dx0, dy0, 0};
+                mblit.dstOffsets[1] = {dx1, dy1, 1};
                 p_vkCmdBlitImage(g_cb, mid->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mblit, VK_FILTER_LINEAR);
             }
@@ -1197,8 +1216,27 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
             const int32_t y1 = int32_t(std::lround((crop[1] + crop[3]) * scale_y));
             blit.srcOffsets[0] = {x0, y0, 0}, blit.srcOffsets[1] = {x1, y1, 1};
         }
+        const float src_aspect = float(blit.srcOffsets[1].x - blit.srcOffsets[0].x) /
+                                 std::max(1.0f, float(blit.srcOffsets[1].y - blit.srcOffsets[0].y));
+        const float dst_aspect = float(g_sc_extent.width) / std::max(1.0f, float(g_sc_extent.height));
+        int32_t dx0 = 0, dy0 = 0, dx1 = int32_t(g_sc_extent.width), dy1 = int32_t(g_sc_extent.height);
+        if (std::fabs(src_aspect - dst_aspect) / dst_aspect > 0.02f) {
+            VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+            VkImageSubresourceRange rr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            p_vkCmdClearColorImage(g_cb, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
+            if (dst_aspect > src_aspect) {
+                const int32_t fit_w = std::min(dx1, int32_t(std::lround(double(dy1) * src_aspect)));
+                dx0 = (dx1 - fit_w) / 2;
+                dx1 = dx0 + fit_w;
+            } else {
+                const int32_t fit_h = std::min(dy1, int32_t(std::lround(double(dx1) / src_aspect)));
+                dy0 = (dy1 - fit_h) / 2;
+                dy1 = dy0 + fit_h;
+            }
+        }
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        blit.dstOffsets[1] = {int32_t(g_sc_extent.width), int32_t(g_sc_extent.height), 1};
+        blit.dstOffsets[0] = {dx0, dy0, 0};
+        blit.dstOffsets[1] = {dx1, dy1, 1};
         p_vkCmdBlitImage(g_cb, in->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
     }

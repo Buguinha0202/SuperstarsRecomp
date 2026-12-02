@@ -222,34 +222,6 @@
       }
     },
     {
-      "id": "aspect_ratio",
-      "label": "Aspect ratio",
-      "help": "16:9 original or Ultrawide 21:9 / 32:9 camera support.",
-      "choices": [
-        {
-          "label": "16:9 (Original)",
-          "set": {
-            "aspect_ratio": "0"
-          }
-        },
-        {
-          "label": "21:9 (Ultrawide)",
-          "set": {
-            "aspect_ratio": "1"
-          }
-        },
-        {
-          "label": "32:9 (Super Ultrawide)",
-          "set": {
-            "aspect_ratio": "2"
-          }
-        }
-      ],
-      "defaults": {
-        "aspect_ratio": "0"
-      }
-    },
-    {
       "id": "button_icons",
       "label": "Button icons",
       "help": "Prompt icons shown in-game (Automatic matches your connected controller or keyboard).",

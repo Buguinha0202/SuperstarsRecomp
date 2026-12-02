@@ -615,7 +615,16 @@ static void save_pc_settings() {
         file << "hotkey_" << i << '=' << g_pc_settings.hotkey_bindings[i] << '\n';
 }
 
+static void ensure_dpi_aware() {
+    static const bool done = [] {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        return true;
+    }();
+    (void)done;
+}
+
 static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenuState& state) {
+    ensure_dpi_aware();
     std::ifstream file(ini_path);
     if (!file) return false;
     std::string line;
@@ -745,6 +754,10 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
     }
     if (game_language_version < 2 && (state.game_language == 8 || state.game_language == 10))
         state.game_language = 0;
+    if (nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0) {
+        // Mario Party Superstars uses Bezel Engine 16:9 projection/UI; keep 16:9 (aspect-preserved pillarbox on ultrawide displays).
+        state.aspect_ratio = 0;
+    }
     if (state.aspect_ratio >= 0) {
         const int ratio = state.aspect_ratio;
         const double target_aspect = ratio == 1 ? (64.0 / 27.0) : ratio == 2 ? (32.0 / 9.0) : (16.0 / 9.0);
@@ -771,14 +784,6 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
         _putenv_s("NX_UW_FLOWER_ALT_TEST", "0");
     }
     return true;
-}
-
-static void ensure_dpi_aware() {
-    static const bool done = [] {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        return true;
-    }();
-    (void)done;
 }
 
 static void apply_loaded_pc_settings(const PcMenuState& state) {
@@ -1263,9 +1268,20 @@ static void window_thread(std::atomic<bool>* ready) {
     // The render resolution's aspect (NX_RESOLUTION, default 16:9), about 80% of the screen height, centred.
     unsigned rw = 16, rh = 9;
     if (const char* r = std::getenv("NX_RESOLUTION")) std::sscanf(r, "%ux%u", &rw, &rh);
-    int sh = GetSystemMetrics(SM_CYSCREEN);
-    int ch = std::max(540, sh * 8 / 10), cw = int(int64_t(ch) * rw / std::max(1u, rh));
-    if (g_pc_settings.width > 0 && g_pc_settings.height > 0) cw = g_pc_settings.width, ch = g_pc_settings.height;
+    const int sw = std::max(640, GetSystemMetrics(SM_CXSCREEN));
+    const int sh = std::max(360, GetSystemMetrics(SM_CYSCREEN));
+    const int max_cw = std::max(640, sw * 8 / 10);
+    const int max_ch = std::max(360, sh * 8 / 10);
+    int ch = std::max(540, max_ch);
+    int cw = int(int64_t(ch) * rw / std::max(1u, rh));
+    if (cw > max_cw) {
+        cw = max_cw;
+        ch = std::max(360, int(int64_t(cw) * rh / std::max(1u, rw)));
+    }
+    if (g_pc_settings.width > 0 && g_pc_settings.height > 0) {
+        cw = std::min(g_pc_settings.width, sw);
+        ch = std::min(g_pc_settings.height, sh);
+    }
     RECT r{0, 0, cw, ch};
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     int w = r.right - r.left, h = r.bottom - r.top;
@@ -1376,9 +1392,18 @@ void window_size(uint32_t& w, uint32_t& h) {
         unsigned rw = 16, rh = 9;
         if (const char* resolution = std::getenv("NX_RESOLUTION"))
             std::sscanf(resolution, "%ux%u", &rw, &rh);
-        const int screen_h = GetSystemMetrics(SM_CYSCREEN);
-        h = uint32_t(std::max(540, screen_h * 8 / 10));
-        w = uint32_t(int64_t(h) * rw / std::max(1u, rh));
+        const int screen_w = std::max(640, GetSystemMetrics(SM_CXSCREEN));
+        const int screen_h = std::max(360, GetSystemMetrics(SM_CYSCREEN));
+        const int max_w = std::max(640, screen_w * 8 / 10);
+        const int max_h = std::max(360, screen_h * 8 / 10);
+        int ch = std::max(540, max_h);
+        int cw = int(int64_t(ch) * rw / std::max(1u, rh));
+        if (cw > max_w) {
+            cw = max_w;
+            ch = std::max(360, int(int64_t(cw) * rh / std::max(1u, rw)));
+        }
+        w = uint32_t(cw);
+        h = uint32_t(ch);
     }
 }
 

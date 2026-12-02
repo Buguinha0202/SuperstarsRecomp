@@ -234,29 +234,6 @@ void mps_drs_set_lowest_limit(CPU& c) {
     mps_force_drs_off(c.x[0], uint32_t(c.x[1]));
 }
 
-// Ultrawide 21:9 / 32:9 support for Bezel Engine's 3D camera:
-// Hook nn::bezel::Camera::GetAspectRatio() (reads float at this+0x27c). Only widens fullscreen 16:9 cameras
-// (~1.70..1.85) so splitscreen, minimaps, and square shadow-map cameras remain undisturbed.
-void mps_camera_get_aspect(CPU& c) {
-    float aspect = c.x[0] ? ld<float>(c.x[0] + 0x27c) : (16.0f / 9.0f);
-    const int ratio = overlay::aspect_ratio();
-    if (ratio > 0 && aspect > 1.70f && aspect < 1.85f) {
-        const float wide = (ratio == 2) ? (32.0f / 9.0f) : (64.0f / 27.0f);
-        st<float>(c.x[0] + 0x27c, wide);
-        aspect = wide;
-        static int logged_ratio = 0;
-        if (logged_ratio != ratio) {
-            logged_ratio = ratio;
-            log("mps: Ultrawide camera active (%s, aspect=%.4f)", ratio == 2 ? "32:9" : "21:9", double(wide));
-        }
-    }
-    V128 res = vzero();
-    uint32_t bits = 0;
-    std::memcpy(&bits, &aspect, sizeof(bits));
-    res.u32[0] = bits;
-    c.v[0] = res;
-}
-
 }  // namespace
 
 NX_HLE("__cxa_throw", mps_cxa_throw);
@@ -335,8 +312,6 @@ NX_HLE("_ZN2nn5swkbd34GetRequiredTextCheckWorkBufferSizeEv", mps_swkbd_bufsize);
 // Disable Bezel Dynamic Resolution Scaling on PC (boards/minigames import these from main)
 NX_HLE("_ZN2nn5bezel14GraphicsSystem27SetDynamicResolutionEnabledENS0_23RenderingResolutionTypeEb", mps_drs_set_enabled);
 NX_HLE("_ZN2nn5bezel14GraphicsSystem31SetDynamicResolutionLowestLimitENS0_23RenderingResolutionTypeEf", mps_drs_set_lowest_limit);
-// Ultrawide 21:9 / 32:9 camera aspect ratio hook
-NX_HLE("_ZNK2nn5bezel6Camera14GetAspectRatioEv", mps_camera_get_aspect);
 
 namespace game {
 
