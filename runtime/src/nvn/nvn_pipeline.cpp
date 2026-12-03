@@ -1307,6 +1307,7 @@ bool sampled_ready(uint64_t texture) {
     if (t->dirty && !t->image->rendered) return g_not_ready[1]++, false;
     if (t->has_writes.load(std::memory_order_acquire)) return g_not_ready[2]++, false;  // no lock (nvn.h)
     const GpuImage& img = *t->image;
+    if (img.is_button_atlas && img.uploaded) return true;
     bool ok = img.rendered ? img.layout == VK_IMAGE_LAYOUT_GENERAL
                            : img.uploaded && img.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     if (!ok) g_not_ready[img.rendered ? 3 : !img.uploaded ? 4 : 5]++;
@@ -1393,6 +1394,13 @@ VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape&
     // its D32 twin (nvn_compare_twin.cpp).
     if (shape.depth && compare_twin_wanted(*img))
         if (VkImageView twin = compare_twin_view(cb, *img, view_type(shape))) return twin;
+    if (img->is_button_atlas)
+        if (VkImageView alt = button_icons_view(*img)) {
+            if (img->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                transition(cb, *img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            return alt;
+        }
     *layout = img->rendered ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     transition(cb, *img, *layout);
     // The swizzle belongs to the texture (its builder, or its pool view), not to the image: an image may be shared

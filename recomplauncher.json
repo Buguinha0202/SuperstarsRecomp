@@ -71,8 +71,9 @@
       "new": {
         "vsync": "1",
         "frame_cap": "60",
+        "frame_gen": "0",
         "upscaler": "1",
-        "antialiasing": "2",
+        "antialiasing": "1",
         "anisotropy": "16",
         "texture_lod_bias": "0",
         "internal_resolution": "3",
@@ -177,25 +178,25 @@
       }
     },
     {
-      "id": "frame_cap",
-      "label": "Frame rate cap",
-      "help": "Mario Party Superstars timing is built around 60 FPS.",
+      "id": "frame_gen",
+      "label": "Frame generation (2x)",
+      "help": "Asynchronous 2-pass optical-flow frame generation (doubles 60 FPS gameplay to 120 FPS display).",
       "choices": [
         {
-          "label": "30 FPS",
+          "label": "Off",
           "set": {
-            "frame_cap": "30"
+            "frame_gen": "0"
           }
         },
         {
-          "label": "60 FPS",
+          "label": "On (120 FPS)",
           "set": {
-            "frame_cap": "60"
+            "frame_gen": "1"
           }
         }
       ],
       "defaults": {
-        "frame_cap": "60"
+        "frame_gen": "0"
       }
     },
     {
@@ -283,7 +284,7 @@
         }
       ],
       "defaults": {
-        "antialiasing": "2"
+        "antialiasing": "1"
       }
     },
     {

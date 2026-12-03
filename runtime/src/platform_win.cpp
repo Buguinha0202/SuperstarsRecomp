@@ -372,6 +372,7 @@ static std::array<std::atomic<int>, 4> g_player_devices{};
 static std::atomic<bool> g_keyboard_separate{false};
 static std::atomic<bool> g_window_sizing{false};
 static std::atomic<int> g_button_icons{0};
+static std::atomic<int> g_last_input_mode{0};  // 0=unset, 1=gamepad, 2=keyboard
 static std::array<std::atomic<int>, 4> g_pad_left_deadzone{{{16}, {16}, {16}, {16}}};
 static std::array<std::atomic<int>, 4> g_pad_right_deadzone{{{16}, {16}, {16}, {16}}};
 static std::atomic<int> g_controller_preset{0};
@@ -761,7 +762,6 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
         state.aspect_ratio = 0;
         state.hdr = 0;
         state.shadow_scale = 1;
-        state.frame_gen = false;
     }
     if (state.aspect_ratio >= 0) {
         const int ratio = state.aspect_ratio;
@@ -1149,6 +1149,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         switch (msg) {
             case WM_KEYDOWN:
             case WM_KEYUP:
+                if (msg == WM_KEYDOWN) g_last_input_mode.store(2, std::memory_order_relaxed);
                 if (!overlay::capturing_key() &&
                     (w == WPARAM(g_hotkey_bindings[0].load(std::memory_order_relaxed)) ||
                      w == WPARAM(g_hotkey_bindings[1].load(std::memory_order_relaxed)) ||
@@ -1245,6 +1246,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             nx::nvn::flush_pipeline_cache();
             ExitProcess(0);
         case WM_KEYDOWN:
+            g_last_input_mode.store(2, std::memory_order_relaxed);
             if (!overlay::capturing_key()) {
                 if (w == WPARAM(g_hotkey_bindings[0].load(std::memory_order_relaxed)) && !(l & (1ll << 30))) {
                     if (overlay::enabled())
@@ -1847,6 +1849,17 @@ static PlayerInputs sample_players_uncached() {
         if (key_focused('W')) keyboard.ly = kStickMax;
         if (key_focused('S')) keyboard.ly = -kStickMax;
     }
+    if (keyboard.buttons || keyboard.lx || keyboard.ly)
+        g_last_input_mode.store(2, std::memory_order_relaxed);
+    for (size_t slot = 0; slot < 4; ++slot) {
+        if (!present[slot]) continue;
+        const auto& ph = physical[slot];
+        if (ph.buttons || std::abs(ph.lx) > 8000 || std::abs(ph.ly) > 8000 ||
+            std::abs(ph.rx) > 8000 || std::abs(ph.ry) > 8000) {
+            g_last_input_mode.store(1, std::memory_order_relaxed);
+            break;
+        }
+    }
     std::array<int, 4> assignment{};
     bool manual = false;
     for (size_t i = 0; i < 4; ++i) { assignment[i] = g_player_devices[i].load(); manual |= assignment[i] != 0; }
@@ -2033,11 +2046,12 @@ void read_pad_player(unsigned player, PadState& p) {
     } else if (overlay::is_open() || overlay::wants_keyboard() || pc_menu_open()) p = {};
 }
 ButtonPromptConfig button_prompt_config() {
-    {
+    static std::atomic<bool> boot_scanned{false};
+    if (!boot_scanned.exchange(true, std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lock(g_gamepad_lock);
         bool any = false;
         for (auto* p : g_gamepads) if (p) any = true;
-        if (!any) g_last_scan_ms = 0;  // ensure immediate scan on boot before shared_5.ttf remaps
+        if (!any) g_last_scan_ms = 0;  // ensure immediate scan once on boot before shared_5.ttf remaps
     }
     const PlayerInputs inputs = sample_players();
     const int assigned = g_player_devices[0].load();
@@ -2046,9 +2060,10 @@ ButtonPromptConfig button_prompt_config() {
     ButtonPromptConfig cfg;
     for (size_t a = 0; a < kPcControlCount; ++a) cfg.bindings[a] = g_device_bindings[slot][a].load();
     const int pref = g_button_icons.load();
+    const int last_mode = g_last_input_mode.load(std::memory_order_relaxed);
     if (pref >= 1 && pref <= 4) {
         cfg.style = pref;
-    } else if (assigned == 2 || (g_keyboard_separate.load() && assigned == 0)) {
+    } else if (assigned == 2 || (g_keyboard_separate.load() && assigned == 0) || last_mode == 2) {
         cfg.style = 4;  // Keyboard
     } else if (inputs.styles[slot] >= 1 && inputs.styles[slot] <= 3) {
         cfg.style = inputs.styles[slot];

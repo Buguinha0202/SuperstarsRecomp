@@ -489,7 +489,7 @@ bool make_swapchain() {
     // The player's VSync (set_vsync): On FIFO; Fast MAILBOX, else IMMEDIATE (the default, as before); Adaptive
     // FIFO_RELAXED, else FIFO; Off IMMEDIATE, else MAILBOX. Whatever is missing falls back to FIFO.
     const int vsync = vsync_mode();
-    const bool high_cap = frame_cap() >= 120;
+    const bool high_cap = frame_cap() >= 120 || frame_gen_active();
     if (vsync == 1) {
 #ifdef _WIN32
         if (high_cap && has(VK_PRESENT_MODE_IMMEDIATE_KHR))
@@ -813,15 +813,29 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
         }
         uint64_t t0 = plat::monotonic_ns();
         const FrameTimes f0 = frame_times();
+        const uint64_t binds_before = replay::written_bind_count();
         for (size_t k = 0; k < lists.size(); k++) {
             replay_list(g_cb, st, *lists[k], 0);
             g_cb = frame_cb(g_cb);
+        }
+        // If this coalesced mini-submit ran compute shaders that write SSBOs, split the Vulkan command buffer now so
+        // the GPU executes those compute dispatches in parallel while the CPU replays the rest of the frame's 3D draws.
+        // At frame_submit(), only the earlier compute part's fence is waited for (already done -> ~0 ms), while the
+        // heavy 3D draws run asynchronously in parallel with the next frame and write-backs remain 100% exact.
+        static const bool no_split = std::getenv("NX_PIPELINED_NO_SPLIT") != nullptr;
+        if (!no_split && !replay::written_separate() && replay::written_bind_count() > binds_before) {
+            g_cb = frame_split(g_cb);
         }
         const FrameTimes f1 = frame_times();
         g_timing.replay_ns += plat::monotonic_ns() - t0 - (f1.encode_ns - f0.encode_ns) - (f1.fence_ns - f0.fence_ns);
         g_batch_submits++;
         const uint64_t dump_req = draw_take_dump_request();
-        if (draw_has_write_backs() || debug_snapshots_pending() || dump_req) {
+        // Keep compute dispatches coalesced with subsequent draws in the same frame: GPU-to-GPU reads already
+        // observe compute writes via written_read() + vkCmdPipelineBarrier, and any CPU sync point (nvnSyncWait,
+        // nvnQueueFinish, pool invalidate/finalize, gpu_present) flushes and applies write-backs.
+        // Set NX_FLUSH_COMPUTE=1 to restore the old per-dispatch synchronous flush for bisecting.
+        static const bool flush_compute = std::getenv("NX_FLUSH_COMPUTE") != nullptr;
+        if ((flush_compute && draw_has_write_backs()) || debug_snapshots_pending() || dump_req) {
             gpu_flush_locked(false, false);
             if (dump_req) debug_dump_requested(dump_req);
         }
@@ -1025,11 +1039,110 @@ uint64_t gpu_vram_bytes() {
     return total;
 }
 
+bool g_fg_has_crop = false;
+int32_t g_fg_crop[4] = {};
+
+void present_framegen_mid() {
+    std::lock_guard lk(g_gpu);
+    if (!frame_gen_ready() || !g_device || !g_swapchain || g_sc_hdr || plat::window_minimized() || plat::headless())
+        return;
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkSemaphore acq = VK_NULL_HANDLE, ren = VK_NULL_HANDLE;
+    if (!frame_gen_begin_mid_cb(cb, fence, acq, ren)) return;
+
+    uint32_t index = 0;
+    VkResult r = p_vkAcquireNextImageKHR(g_device, g_swapchain, 100'000'000ull, acq, VK_NULL_HANDLE, &index);
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+        p_vkEndCommandBuffer(cb);
+        return;
+    }
+
+    GpuImage* mid = frame_gen_interpolate(cb);
+    if (!mid) {
+        p_vkEndCommandBuffer(cb);
+        return;
+    }
+
+    GpuImage dst;
+    dst.image = g_sc_images[index];
+    dst.format = g_sc_format;
+    const int32_t* crop = g_fg_has_crop ? g_fg_crop : nullptr;
+    const bool mid_upscaled = fsr_record(cb, *mid, dst, g_sc_extent, crop);
+    if (!mid_upscaled) {
+        transition(cb, *mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        transition(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit mblit{};
+        mblit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        mblit.srcOffsets[1] = {int32_t(mid->width), int32_t(mid->height), 1};
+        const uint32_t lw = mid->logical_width ? mid->logical_width : mid->width;
+        const uint32_t lh = mid->logical_height ? mid->logical_height : mid->height;
+        if (crop && crop[2] > 0 && crop[3] > 0 && crop[0] + crop[2] <= int32_t(lw) &&
+            crop[1] + crop[3] <= int32_t(lh)) {
+            const float sx = float(mid->width) / float(lw);
+            const float sy = float(mid->height) / float(lh);
+            mblit.srcOffsets[0] = {int32_t(std::lround(crop[0] * sx)), int32_t(std::lround(crop[1] * sy)), 0};
+            mblit.srcOffsets[1] = {int32_t(std::lround((crop[0] + crop[2]) * sx)),
+                                   int32_t(std::lround((crop[1] + crop[3]) * sy)), 1};
+        }
+        const float src_aspect = float(mblit.srcOffsets[1].x - mblit.srcOffsets[0].x) /
+                                 std::max(1.0f, float(mblit.srcOffsets[1].y - mblit.srcOffsets[0].y));
+        const float dst_aspect = float(g_sc_extent.width) / std::max(1.0f, float(g_sc_extent.height));
+        int32_t dx0 = 0, dy0 = 0, dx1 = int32_t(g_sc_extent.width), dy1 = int32_t(g_sc_extent.height);
+        if (std::fabs(src_aspect - dst_aspect) / dst_aspect > 0.02f) {
+            VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+            VkImageSubresourceRange rr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            p_vkCmdClearColorImage(cb, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
+            if (dst_aspect > src_aspect) {
+                const int32_t fit_w = std::min(dx1, int32_t(std::lround(double(dy1) * src_aspect)));
+                dx0 = (dx1 - fit_w) / 2;
+                dx1 = dx0 + fit_w;
+            } else {
+                const int32_t fit_h = std::min(dy1, int32_t(std::lround(double(dx1) / src_aspect)));
+                dy0 = (dy1 - fit_h) / 2;
+                dy1 = dy0 + fit_h;
+            }
+        }
+        mblit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        mblit.dstOffsets[0] = {dx0, dy0, 0};
+        mblit.dstOffsets[1] = {dx1, dy1, 1};
+        p_vkCmdBlitImage(cb, mid->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mblit, VK_FILTER_LINEAR);
+    }
+    transition(cb, dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    overlay::record(cb, index, g_sc_images, g_sc_format, g_sc_extent);
+    if (p_vkEndCommandBuffer(cb) != VK_SUCCESS) return;
+
+    p_vkResetFences(g_device, 1, &fence);
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.waitSemaphoreCount = 1;
+    si.pWaitSemaphores = &acq;
+    si.pWaitDstStageMask = &stage;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cb;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &ren;
+    if (p_vkQueueSubmit(g_queue, 1, &si, fence) != VK_SUCCESS) return;
+
+    VkPresentInfoKHR mpi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    mpi.waitSemaphoreCount = 1;
+    mpi.pWaitSemaphores = &ren;
+    mpi.swapchainCount = 1;
+    mpi.pSwapchains = &g_swapchain;
+    mpi.pImageIndices = &index;
+    p_vkQueuePresentKHR(g_queue, &mpi);
+    plat::frame_presented();
+}
+
 void gpu_present(uint64_t texture, const int32_t* crop) {
     thread_local bool prio_set = false;
     if (!prio_set) plat::set_thread_high_priority(), prio_set = true;
     plat::perf_hint_thread();  // the thread that presents takes part in the frame (perf_hint.cpp)
     std::lock_guard lk(g_gpu);
+    frame_gen_cancel_pending();
+    button_icons_begin_frame();
     gpu_flush_locked(false, true);
     PresentTimer timer;
     drain_objects();  // under the GPU lock, as in gpu_submit
@@ -1110,82 +1223,17 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     // works consistently across Bilinear, FSR 1, NIS, CAS, and 4-tap supersampling downsampling.
     GpuImage* in = src ? fxaa_record(g_cb, *src) : nullptr;
     if (!in) in = src;
+    // 2x Async GPU Optical-Flow Frame Generation (Lossless-Scaling style 1-frame ring):
+    // Capture real frame N into the 3-slot ring and present real frame N-1 immediately with zero sleep on the game
+    // thread. The dedicated fg-presenter thread wakes exactly 8.33 ms later (when the GPU queue is idle) to compute
+    // and present the interpolated Mid(N-1, N) frame directly onto the swapchain.
+    if (frame_gen_active() && in && !hdr_dst) {
+        in = frame_gen_capture(g_cb, *in);
+        g_fg_has_crop = crop != nullptr;
+        if (crop) std::memcpy(g_fg_crop, crop, sizeof g_fg_crop);
+    }
     bool drawn = in && (!fsr_active() || present_pass_wanted()) && !frame_gen_active() &&
                  present_pass_record(g_cb, *in, crop, index);  // nvn_present.cpp: leaves dst PRESENT_SRC
-
-    // 2x GPU Optical-Flow Frame Generation (60 FPS -> 120 FPS):
-    // Present an interpolated mid-frame (N-0.5) halfway before the real frame (N), then acquire the next swapchain image.
-    if (frame_gen_active() && in && !drawn && !hdr_dst) {
-        if (GpuImage* mid = frame_gen_interpolate(g_cb, *in)) {
-            const bool mid_upscaled = fsr_record(g_cb, *mid, dst, g_sc_extent, crop);
-            if (!mid_upscaled) {
-                transition(g_cb, *mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-                transition(g_cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                VkImageBlit mblit{};
-                mblit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                mblit.srcOffsets[1] = {int32_t(mid->width), int32_t(mid->height), 1};
-                const uint32_t lw = mid->logical_width ? mid->logical_width : mid->width;
-                const uint32_t lh = mid->logical_height ? mid->logical_height : mid->height;
-                if (crop && crop[2] > 0 && crop[3] > 0 && crop[0] + crop[2] <= int32_t(lw) &&
-                    crop[1] + crop[3] <= int32_t(lh)) {
-                    const float sx = float(mid->width) / float(lw);
-                    const float sy = float(mid->height) / float(lh);
-                    mblit.srcOffsets[0] = {int32_t(std::lround(crop[0] * sx)), int32_t(std::lround(crop[1] * sy)), 0};
-                    mblit.srcOffsets[1] = {int32_t(std::lround((crop[0] + crop[2]) * sx)),
-                                           int32_t(std::lround((crop[1] + crop[3]) * sy)), 1};
-                }
-                const float src_aspect = float(mblit.srcOffsets[1].x - mblit.srcOffsets[0].x) /
-                                         std::max(1.0f, float(mblit.srcOffsets[1].y - mblit.srcOffsets[0].y));
-                const float dst_aspect = float(g_sc_extent.width) / std::max(1.0f, float(g_sc_extent.height));
-                int32_t dx0 = 0, dy0 = 0, dx1 = int32_t(g_sc_extent.width), dy1 = int32_t(g_sc_extent.height);
-                if (std::fabs(src_aspect - dst_aspect) / dst_aspect > 0.02f) {
-                    VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
-                    VkImageSubresourceRange rr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-                    p_vkCmdClearColorImage(g_cb, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
-                    if (dst_aspect > src_aspect) {
-                        const int32_t fit_w = std::min(dx1, int32_t(std::lround(double(dy1) * src_aspect)));
-                        dx0 = (dx1 - fit_w) / 2;
-                        dx1 = dx0 + fit_w;
-                    } else {
-                        const int32_t fit_h = std::min(dy1, int32_t(std::lround(double(dx1) / src_aspect)));
-                        dy0 = (dy1 - fit_h) / 2;
-                        dy1 = dy0 + fit_h;
-                    }
-                }
-                mblit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                mblit.dstOffsets[0] = {dx0, dy0, 0};
-                mblit.dstOffsets[1] = {dx1, dy1, 1};
-                p_vkCmdBlitImage(g_cb, mid->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
-                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mblit, VK_FILTER_LINEAR);
-            }
-            transition(g_cb, dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-            overlay::record(g_cb, index, g_sc_images, g_sc_format, g_sc_extent);
-            VkSemaphore mid_rendered = async_gpu() ? frame_rendered_semaphore(index) : g_rendered;
-            if (async_gpu())
-                frame_submit(acquired, mid_rendered, {}, false);
-            else
-                end_and_wait(acquired, mid_rendered);
-            VkPresentInfoKHR mpi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-            mpi.waitSemaphoreCount = 1;
-            mpi.pWaitSemaphores = &mid_rendered;
-            mpi.swapchainCount = 1;
-            mpi.pSwapchains = &g_swapchain;
-            mpi.pImageIndices = &index;
-            p_vkQueuePresentKHR(g_queue, &mpi);
-            plat::frame_presented();
-            // Pace ~8 ms (half of a 60 Hz frame) before presenting the real frame for smooth 120 Hz cadence.
-            plat::sleep_ns(7'500'000ull);
-            acquired = async_gpu() ? frame_acquire_semaphore() : g_acquired;
-            r = p_vkAcquireNextImageKHR(g_device, g_swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
-            if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-                make_swapchain();
-                return;
-            }
-            if (!check(r, "vkAcquireNextImageKHR (framegen real)") || !begin()) return;
-            swap_dst.image = g_sc_images[index];
-        }
-        frame_gen_capture(g_cb, *in);
-    }
 
     const bool upscaled = in && !drawn && fsr_record(g_cb, *in, dst, g_sc_extent, crop);
     // vkCmdBlitImage from an _SRGB window texture (e.g. NVN_FORMAT_RGBA8_SRGB) into a _UNORM swapchain decodes
@@ -1300,6 +1348,9 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     pi.pImageIndices = &index;
     r = p_vkQueuePresentKHR(g_queue, &pi);
     plat::frame_presented();  // cores, CPU time, present intervals (frame_stats.cpp)
+    if (frame_gen_ready() && !hdr_dst && !swapchain_needs_remake(r)) {
+        frame_gen_schedule_mid(plat::monotonic_ns() + 8'333'333ull, present_framegen_mid);
+    }
     // SUBOPTIMAL re-makes the swapchain only when the surface size changed: Android returns it for every present when
     // the swapchain's transform is not the display's (a Galaxy S23 did for Hades), a rebuild per frame.
     if (swapchain_needs_remake(r)) make_swapchain();

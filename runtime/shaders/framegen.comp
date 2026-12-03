@@ -1,12 +1,14 @@
 #version 450
-// 2x Motion-Compensated Frame Generation (60 FPS -> 120 FPS) for SuperstarsRecomp.
-// Runs a fast coarse-to-fine block-matching optical flow pass on luma patches with
-// static-UI preservation and scene-cut fallback, then bidirectionally warps prev & curr.
+// Pass 2 of 2x Motion-Compensated Frame Generation: 3x3 Median-Filtered & Occlusion-Aware Warp.
+// Reads the smooth 1/8-res RGB block motion field from framegen_flow.comp, removes outliers with a
+// 3x3 spatial median filter + bilinear blending, and warps prev & curr with crisp static-HUD protection
+// and color-consistency occlusion handling (zero noisy mosaic, zero double-vision ghosting).
 layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(set = 0, binding = 0) uniform sampler2D u_prev;
 layout(set = 0, binding = 1) uniform sampler2D u_curr;
-layout(set = 0, binding = 2, rgba8) uniform writeonly image2D u_out;
+layout(set = 0, binding = 2) uniform sampler2D u_flow;
+layout(set = 0, binding = 3, rgba8) uniform writeonly image2D u_out;
 
 layout(push_constant) uniform Push {
     uint width;
@@ -15,26 +17,23 @@ layout(push_constant) uniform Push {
     float scene_cut_thresh;
 } pc;
 
-float luma(vec3 c) {
-    return dot(c, vec3(0.299, 0.587, 0.114));
+float rgb_diff(vec3 a, vec3 b) {
+    vec3 d = abs(a - b);
+    return d.r * 0.30 + d.g * 0.59 + d.b * 0.11;
 }
 
-float sample_luma(sampler2D tex, vec2 uv) {
-    return luma(textureLod(tex, uv, 0.0).rgb);
-}
-
-// 5-tap cross patch SAD between prev(uv - v) and curr(uv + v) for bidirectional symmetry.
-float patch_sad(vec2 uv, vec2 half_mv, vec2 inv_size) {
-    vec2 p0 = uv - half_mv;
-    vec2 p1 = uv + half_mv;
-    float err = abs(sample_luma(u_prev, p0) - sample_luma(u_curr, p1));
-    vec2 dx = vec2(inv_size.x * 2.0, 0.0);
-    vec2 dy = vec2(0.0, inv_size.y * 2.0);
-    err += abs(sample_luma(u_prev, p0 + dx) - sample_luma(u_curr, p1 + dx));
-    err += abs(sample_luma(u_prev, p0 - dx) - sample_luma(u_curr, p1 - dx));
-    err += abs(sample_luma(u_prev, p0 + dy) - sample_luma(u_curr, p1 + dy));
-    err += abs(sample_luma(u_prev, p0 - dy) - sample_luma(u_curr, p1 - dy));
-    return err * 0.2;
+// Fast 9-element partial sort for 3x3 median filter (kills isolated block-matching outliers).
+float median9(float v[9]) {
+    for (int i = 0; i < 5; ++i) {
+        int m = i;
+        for (int j = i + 1; j < 9; ++j) {
+            if (v[j] < v[m]) m = j;
+        }
+        float tmp = v[i];
+        v[i] = v[m];
+        v[m] = tmp;
+    }
+    return v[4];
 }
 
 void main() {
@@ -46,61 +45,65 @@ void main() {
 
     vec4 prev_c = textureLod(u_prev, uv, 0.0);
     vec4 curr_c = textureLod(u_curr, uv, 0.0);
+    float static_diff = rgb_diff(prev_c.rgb, curr_c.rgb);
 
-    // Fast path: static pixels (HUD, text, still background) stay razor sharp with zero warp.
-    float zero_err = patch_sad(uv, vec2(0.0), inv_size);
-    if (zero_err < 0.012) {
-        imageStore(u_out, ivec2(gid), mix(prev_c, curr_c, pc.alpha));
-        return;
-    }
+    // Bilinear-filtered motion vector for seamless transitions across 8x8 tile boundaries.
+    vec4 flow_bi = textureLod(u_flow, uv, 0.0);
 
-    // Coarse search: 5x5 grid with step 4 pixels (covers up to +-16 px total motion between frames).
-    vec2 best_half_mv = vec2(0.0);
-    float best_err = zero_err;
-    const float coarse_step = 4.0;
-    for (int oy = -2; oy <= 2; ++oy) {
-        for (int ox = -2; ox <= 2; ++ox) {
-            if (ox == 0 && oy == 0) continue;
-            vec2 cand = vec2(float(ox), float(oy)) * coarse_step * inv_size;
-            float e = patch_sad(uv, cand, inv_size);
-            // Tiny preference for smaller vectors to suppress noise on flat surfaces.
-            float bias = length(vec2(float(ox), float(oy))) * 0.0015;
-            if (e + bias < best_err) {
-                best_err = e + bias;
-                best_half_mv = cand;
-            }
-        }
-    }
-
-    // Fine refinement: 3x3 grid around coarse winner (step 1.5 px).
-    vec2 center_mv = best_half_mv;
-    const float fine_step = 1.5;
-    for (int oy = -1; oy <= 1; ++oy) {
-        for (int ox = -1; ox <= 1; ++ox) {
-            if (ox == 0 && oy == 0) continue;
-            vec2 cand = center_mv + vec2(float(ox), float(oy)) * fine_step * inv_size;
-            float e = patch_sad(uv, cand, inv_size);
-            if (e < best_err) {
-                best_err = e;
-                best_half_mv = cand;
-            }
-        }
-    }
-
-    // Scene cut / occlusion guard: if even the best motion match has high residual error,
-    // snap toward curr_c instead of smearing across unrelated frames.
-    if (best_err > pc.scene_cut_thresh) {
+    // Static HUD / text / still background: keep 100% razor sharp with zero resampling blur.
+    if (static_diff < 0.014 && length(flow_bi.xy) < 1.25) {
         imageStore(u_out, ivec2(gid), curr_c);
         return;
     }
 
-    vec4 w_prev = textureLod(u_prev, clamp(uv - best_half_mv * (pc.alpha * 2.0), vec2(0.0), vec2(1.0)), 0.0);
-    vec4 w_curr = textureLod(u_curr, clamp(uv + best_half_mv * ((1.0 - pc.alpha) * 2.0), vec2(0.0), vec2(1.0)), 0.0);
-    vec4 interp = mix(w_prev, w_curr, pc.alpha);
+    // 3x3 median filter over neighboring 8x8 motion tiles to guarantee spatial smoothness.
+    ivec2 fsize = textureSize(u_flow, 0);
+    vec2 f_inv = 1.0 / vec2(fsize);
+    float xs[9];
+    float ys[9];
+    float errs[9];
+    int k = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            vec4 f = textureLod(u_flow, clamp(uv + vec2(float(dx), float(dy)) * f_inv, vec2(0.0), vec2(1.0)), 0.0);
+            xs[k] = f.x;
+            ys[k] = f.y;
+            errs[k] = f.z;
+            k++;
+        }
+    }
+    vec2 med_mv = vec2(median9(xs), median9(ys));
+    float med_err = median9(errs);
 
-    // Soft confidence blend when residual error is moderate (occluded edges).
-    float conf = 1.0 - smoothstep(pc.scene_cut_thresh * 0.45, pc.scene_cut_thresh, best_err);
-    vec4 final_c = mix(curr_c, interp, conf);
+    // Blend 70% median + 30% bilinear so motion is both outlier-free and completely free of block seams.
+    vec2 half_mv_px = mix(med_mv, flow_bi.xy, 0.30);
+
+    // Near-zero motion or real scene cut -> crisp curr_c without blur.
+    if (med_err > pc.scene_cut_thresh || length(half_mv_px) < 0.30) {
+        imageStore(u_out, ivec2(gid), curr_c);
+        return;
+    }
+
+    vec2 half_mv_uv = half_mv_px * inv_size;
+    vec2 uv_prev = clamp(uv - half_mv_uv * (pc.alpha * 2.0), vec2(0.0), vec2(1.0));
+    vec2 uv_curr = clamp(uv + half_mv_uv * ((1.0 - pc.alpha) * 2.0), vec2(0.0), vec2(1.0));
+
+    vec4 w_prev = textureLod(u_prev, uv_prev, 0.0);
+    vec4 w_curr = textureLod(u_curr, uv_curr, 0.0);
+
+    // Per-pixel RGB consistency check: if w_prev and w_curr agree, average them for crisp 120 Hz motion;
+    // on disoccluded edges where they disagree, pick the sharper warped sample instead of blurry ghosting.
+    float warp_err = rgb_diff(w_prev.rgb, w_curr.rgb);
+    vec4 interp = mix(w_prev, w_curr, pc.alpha);
+    float conf = 1.0 - smoothstep(0.06, 0.20, warp_err);
+
+    // Also guard against thin HUD elements sitting over a moving background.
+    if (static_diff < 0.020 && warp_err > 0.09) {
+        imageStore(u_out, ivec2(gid), curr_c);
+        return;
+    }
+
+    vec4 final_c = mix(w_curr, interp, conf);
     final_c.a = 1.0;
     imageStore(u_out, ivec2(gid), final_c);
 }

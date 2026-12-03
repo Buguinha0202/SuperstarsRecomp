@@ -34,15 +34,22 @@ uint64_t simulated_image_memory_budget() {
 std::atomic<int> g_shadow_scale{1};
 
 int shadow_scale_multiplier() {
-    if (const char* e = std::getenv("NX_SHADOW_SCALE"); e && *e) {
-        int v = std::atoi(e);
-        if (v == 1 || v == 2 || v == 4) return v;
-    }
+    static const int env_v = [] {
+        if (const char* e = std::getenv("NX_SHADOW_SCALE"); e && *e) {
+            int v = std::atoi(e);
+            if (v == 1 || v == 2 || v == 4) return v;
+        }
+        return 0;
+    }();
+    if (env_v) return env_v;
     int v = g_shadow_scale.load(std::memory_order_relaxed);
     return (v == 2 || v == 4) ? v : 1;
 }
 
-bool is_mps_game() { return std::strcmp(nx::game::kInfo.id, "mps") == 0; }
+bool is_mps_game() {
+    static const bool mps = nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0;
+    return mps;
+}
 
 bool is_shadow_depth_format(uint32_t fmt) {
     if (is_mps_game()) return fmt == 0x34;  // MPS uses 1536x1536 D32F (0x34); 512x512 0x35 is UI portrait depth
@@ -182,20 +189,30 @@ void track_shadow_image(const std::shared_ptr<GpuImage>& img) {
 GpuImage* image_of(uint64_t guest) {
     Texture* t = get<Texture>(guest);
     if (!t) return nullptr;
+    const bool is_rt = (t->flags & 0x8) || t->render_target.load(std::memory_order_relaxed);
+    const uint32_t cur_w = internal_resolution_target_width();
+    const int cur_sh = shadow_scale_multiplier();
+    // O(1) fast path: skip render_scale_for() when internal resolution & shadow scale have not changed.
+    if (t->image && t->image->scale_target_w == cur_w && t->image->scale_shadow == cur_sh &&
+        t->image->scale_rt == is_rt)
+        return t->image.get();
     // Live internal resolution switching: if a render target's target scale changed (e.g. user changed
     // Internal Resolution in F1 -> Video), retire the old image safely into the graveyard and recreate it
     // at the new scale on the next use without needing a restart.
-    const bool is_rt = (t->flags & 0x8) || t->render_target.load(std::memory_order_relaxed);
     const bool may_rescale = is_rt || (t->image && std::fabs(t->image->render_scale - 1.0f) > 0.001f);
     const float target_scale = may_rescale ? render_scale_for(*t) : 1.0f;
     if (t->image) {
-        if (!may_rescale || std::fabs(t->image->render_scale - target_scale) <= 0.001f) return t->image.get();
+        if (!may_rescale || std::fabs(t->image->render_scale - target_scale) <= 0.001f) {
+            t->image->scale_target_w = cur_w;
+            t->image->scale_shadow = cur_sh;
+            t->image->scale_rt = is_rt;
+            return t->image.get();
+        }
         static uint32_t last_logged_target = UINT32_MAX;
-        const uint32_t cur_target = internal_resolution_target_width();
-        if (cur_target != last_logged_target) {
-            last_logged_target = cur_target;
+        if (cur_w != last_logged_target) {
+            last_logged_target = cur_w;
             log("nvn/vk: live internal resolution switch -> target width %u (scale %.3f -> %.3f)",
-                cur_target, t->image->render_scale, target_scale);
+                cur_w, t->image->render_scale, target_scale);
         }
         retire_image(std::move(t->image));
     }
@@ -262,6 +279,9 @@ GpuImage* image_of(uint64_t guest) {
     img->logical_height = (t->target == 0 || t->target == 3) && !one_d ? 1u : std::max(1u, t->height);
     // Guest pool allocations and layouts stay unchanged; only this Vulkan image changes size.
     img->render_scale = image_scale;
+    img->scale_target_w = cur_w;
+    img->scale_shadow = cur_sh;
+    img->scale_rt = is_rt;
     static const bool log_rt = std::getenv("NX_LOG_RT") != nullptr;
     if (log_rt && ((t->flags & 0x8) || t->render_target.load(std::memory_order_relaxed))) {
         static std::set<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int>> seen_rt;

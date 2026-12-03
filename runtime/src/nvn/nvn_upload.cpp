@@ -437,6 +437,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
         transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(copies.size()),
                                  copies.data());
+        button_icons_on_upload(cb, t, img, linear.data(), linear.size());
         return;
     }
     Upload u;
@@ -481,6 +482,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
     transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(copies.size()),
                              copies.data());
+    button_icons_on_upload(cb, t, img, linear.data(), linear.size());
 }
 
 }  // namespace nx::nvn

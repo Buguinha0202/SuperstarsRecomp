@@ -52,7 +52,7 @@ std::recursive_mutex& gpu_lock();  // nvn_vk.cpp
 namespace {
 
 constexpr uint32_t kMaxSlots = 8;
-constexpr uint32_t kMaxParts = 8;  // command buffers per submit: chunks, the split, the last part
+constexpr uint32_t kMaxParts = 16;  // command buffers per submit: chunks, compute splits, and the final 3D draw part
 #if defined(__APPLE__)
 constexpr uint64_t kFenceTimeout = 2'000'000'000ull;  // macOS: protect WindowServer from hung shaders
 #else
@@ -508,11 +508,13 @@ VkCommandBuffer frame_cb(VkCommandBuffer cb) { return g_current ? g_current->cbs
 
 VkCommandBuffer frame_split(VkCommandBuffer cb) {
     Slot* s = g_current;
-    if (!pipelined() || !s || s->split_part >= 0 || cb != s->cbs[s->part] || s->part + 1 >= kMaxParts)
+    if (!pipelined() || !s || cb != s->cbs[s->part] || s->part + 1 >= kMaxParts)
         return frame_cb(cb);
+    const bool first_split = s->split_part < 0;
     s->split_part = int(s->part);
     s->binds_at_split = replay::written_bind_count();
-    g_stats.splits++, g_stats.first_ns += plat::monotonic_ns() - s->begin_ns;
+    if (first_split) g_stats.splits++;
+    g_stats.first_ns += plat::monotonic_ns() - s->begin_ns;
     VkCommandBuffer next = next_part(*s);
     if (!(s->queued >> s->split_part & 1))
         log("nvn/vk: the part with a split submit's dispatches was not queued: its compute results are lost");

@@ -156,7 +156,7 @@ struct HandleSlot {
     bool has_sampler = false;
     SamplerInfo sampler;
     ViewInfo view;
-    VkSampler vk_sampler[2] = {};  // sampler_for(sampler, shadow), once a binding asked
+    VkSampler vk_sampler[4] = {};  // sampler_for(sampler, shadow, game_anisotropy): index = (shadow ? 2 : 0) | (game_aniso ? 1 : 0)
 };
 constexpr uint32_t kHandleSlots = 8192;  // a course or world-map frame names up to several thousand handles
 HandleSlot g_handle_slots[kHandleSlots];
@@ -777,10 +777,11 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
         uint64_t texture = 0;
         // A pool entry naming a texture that no longer exists samples the dummy, like no texture: it ended the
         // render pass at every draw (~1.4M times in a run, docs/nvn/DEBUG.md #34).
-        if (HandleSlot* slot = handle_slot(handle)) {
+        HandleSlot* slot = handle_slot(handle);
+        if (slot) {
             if (slot->object) texture = slot->texture, r.object = slot->object, slot->object->last_sampled = submit_ns;
             r.sampler = slot->sampler, r.view = slot->view;
-            VkSampler& vk = slot->vk_sampler[b->image.depth ? 1 : 0];  // the same for every draw: a cache key built
+            VkSampler& vk = slot->vk_sampler[b->image.depth ? 2 : 0];  // the same for every draw: a cache key built
             if (!vk) vk = sampler_for(slot->sampler, b->image.depth);  // per binding otherwise (nvn_sampler.cpp)
             r.vk_sampler = vk;
         } else {
@@ -808,8 +809,15 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
             }
         // A render target (depth, G-buffer, scene colour) or a single-level texture: the player's forced anisotropic
         // filtering only smears it across edges (bright outlines around characters, vfjoo888/SuperWonders#120).
-        if (img && (img->rendered || img->levels <= 1) && anisotropy_raised(r.sampler))
-            r.vk_sampler = sampler_for(r.sampler, b->image.depth, true);
+        if (img && (img->rendered || img->levels <= 1) && anisotropy_raised(r.sampler)) {
+            if (slot) {
+                VkSampler& vk_ga = slot->vk_sampler[(b->image.depth ? 2 : 0) | 1];
+                if (!vk_ga) vk_ga = sampler_for(r.sampler, b->image.depth, true);
+                r.vk_sampler = vk_ga;
+            } else {
+                r.vk_sampler = sampler_for(r.sampler, b->image.depth, true);
+            }
+        }
         // Sampling one of the open pass's targets (a depth buffer read back by the character lighting) needs what
         // was rendered stored first: a fresh pass. SetRenderTargets used to end every pass, which did this by chance
         // (docs/nvn/DEBUG.md #35). Only when a draw of this pass wrote it (pass_wrote, nvn_draw.cpp).

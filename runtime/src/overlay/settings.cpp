@@ -95,6 +95,7 @@ bool load_settings(const std::string& path, Settings& s) {
         else if (std::sscanf(l, "vsync=%d", &v) == 1) s.vsync = std::clamp(v, 0, 3);
         else if (std::sscanf(l, "frame_cap=%d", &v) == 1)
             s.frame_cap = v == 30 || v == 60 || v == 90 || v == 120 || v == 144 || v == 240 ? v : 60;
+        else if (std::sscanf(l, "frame_gen=%d", &v) == 1) s.frame_gen = v != 0;
         else if (std::sscanf(l, "hdr=%d", &v) == 1) s.hdr = v != 0;
         else if (std::sscanf(l, "hdr_peak=%d", &v) == 1) s.hdr_peak = std::clamp(v, 400, 10000);
         else if (std::sscanf(l, "hdr_paper_white=%d", &v) == 1) s.hdr_paper_white = std::clamp(v, 80, 500);
@@ -168,6 +169,7 @@ void save_settings(const std::string& path, const Settings& s) {
       << "\nshadow_scale=" << s.shadow_scale << "\nrumble=" << s.rumble
       << "\nvsync=" << s.vsync
       << "\nframe_cap=" << s.frame_cap
+      << "\nframe_gen=" << s.frame_gen
       << "\nhdr=" << s.hdr << "\nhdr_peak=" << s.hdr_peak << "\nhdr_paper_white=" << s.hdr_paper_white
       << "\nhdr_highlights=" << s.hdr_highlights << "\nhdr_highlight_start=" << s.hdr_highlight_start
       << "\nhdr_sdr_eotf=" << s.hdr_sdr_eotf << "\nhdr_exposure=" << s.hdr_exposure

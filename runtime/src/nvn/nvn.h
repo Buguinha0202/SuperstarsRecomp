@@ -407,6 +407,7 @@ void worker_finish();
 // guest NVNtexture* of a window texture; crop: the part shown (x, y, w, h; w 0: all), scaled to the window.
 void gpu_present(uint64_t texture, const int32_t* crop = nullptr);
 uint64_t pace_present_now();
+uint64_t pace_remaining_ns();
 int frame_cap();
 // With NX_ASYNC_GPU submits run while the game goes on (nvn_frames.cpp): the serial of the last one, and a wait until
 // it completed with its results in guest memory (true if it had to wait). Synchronous: 0, and nothing to wait for.

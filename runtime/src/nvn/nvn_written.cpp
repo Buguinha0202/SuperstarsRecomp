@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "nvn_draw_state.h"
+#include <nx/game.h>
 
 namespace nx::nvn::replay {
 
@@ -354,6 +355,12 @@ void apply_write_back(const WriteBack& w) {
     }
     const uint8_t* was = w.before->data();
     uint64_t k = 0;
+    // Skip untouched 64-byte cache lines via vectorized memcmp before drilling down to 4-byte words.
+    for (; k + 64 <= w.size; k += 64) {
+        if (std::memcmp(w.from + k, was + k, 64) == 0) continue;
+        for (uint64_t b = k; b < k + 64; b += 4)
+            if (std::memcmp(w.from + b, was + b, 4) != 0) std::memcpy(w.to + b, w.from + b, 4);
+    }
     for (; k + 8 <= w.size; k += 8) {
         if (std::memcmp(w.from + k, was + k, 8) == 0) continue;
         for (uint64_t b = k; b < k + 8; b += 4)

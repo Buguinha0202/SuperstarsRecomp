@@ -278,7 +278,7 @@ def extract_switch_package(pkg_path, keys_path, extract_root):
                 sys.stderr.write(last_err[-2000:] + "\n")
             raise SystemExit(
                 "Could not find or decrypt the Mario Party Superstars Program NCA. "
-                "Make sure your prod.keys is up to date and you selected the v1.0.0 base game (.nsp or .xci), "
+                "Make sure your prod.keys is up to date and you selected a v1.0.0, v1.1.0, or v1.1.1 base game (.nsp or .xci), "
                 "not an update or DLC."
             )
 

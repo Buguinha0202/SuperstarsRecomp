@@ -40,6 +40,11 @@ struct GpuImage {
     bool alpha_from_r = false;
     uint32_t nvn_format = 0;  // the texture's NVN format
     uint64_t pool = 0, pool_offset = 0, pool_size = 0;  // guest NVN texture storage range (alias diagnostics)
+    uint32_t scale_target_w = UINT32_MAX;  // cached internal_resolution_target_width() for O(1) image_of() fast path
+    int scale_shadow = -1;                 // cached shadow_scale_multiplier()
+    bool scale_rt = false;                 // cached is_rt flag when scale was validated
+    bool is_button_atlas = false;          // true only for the 3 MPS BFFNT button icon sheets
+    VkImageView button_views[3] = {};      // 0=Xbox, 1=PlayStation, 2=Keyboard
 };
 
 struct GpuImageMemoryStats {
@@ -73,11 +78,24 @@ void set_aa_mode(int mode);
 GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src);  // the anti-aliased image, or null (off, or not RGBA8)
 void fxaa_release();
 // nvn_framegen.cpp: 2x GPU optical-flow frame generation (60 FPS -> 120 FPS; NX_FRAME_GEN=0|1).
+// Uses a 3-frame GPU history ring (N-2/N-1/N) + dedicated 8.33 ms async half-frame presenter thread so the
+// interpolated mid-frame lands on the display exactly halfway between real frames without stalling the game thread.
 void set_frame_gen(bool on);
 bool frame_gen_active();
-GpuImage* frame_gen_interpolate(VkCommandBuffer cb, GpuImage& curr);
-void frame_gen_capture(VkCommandBuffer cb, GpuImage& curr);
+bool frame_gen_ready();
+GpuImage* frame_gen_capture(VkCommandBuffer cb, GpuImage& curr);  // returns display image (prev N-1 when ready)
+GpuImage* frame_gen_interpolate(VkCommandBuffer cb);              // interpolates hist[N-1] <-> hist[N] -> g_mid
+bool frame_gen_begin_mid_cb(VkCommandBuffer& cb, VkFence& fence, VkSemaphore& acq, VkSemaphore& ren);
+void frame_gen_schedule_mid(uint64_t due_ns, void (*present_cb)());
+void frame_gen_cancel_pending();
 void frame_gen_release();
+
+// nvn_button_icons.cpp: live in-game Xbox / PlayStation / Keyboard button atlas replacement for MPS BFFNT sheets.
+void button_icons_begin_frame();
+void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
+                            const uint8_t* linear_blocks, size_t linear_size);
+VkImageView button_icons_view(const GpuImage& img);
+void button_icons_release();
 // nvn_sampler.cpp: anisotropic filtering (0 the game's, 2..16) and texture MIP LOD sharpness (0..3); live.
 void set_anisotropy(int level);
 void set_texture_lod_bias(int level);

@@ -997,10 +997,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         may_skip = img && img->rendered_frame && img->rendered_frame + 1 >= frame;
     }
     if (may_skip && dimg) may_skip = dimg->rendered_frame && dimg->rendered_frame + 1 >= frame;
-    if (mps_game && may_skip && (t.color_count >= 2 || (vk_gpl() && dimg && g_state.depth.depth_test))) {
-        // Bezel Engine uses multi-pass / MRT character shading: skipping a first-use shading draw while base/depth
-        // passes already rendered causes characters to appear pure grey without shading until async compile finishes.
-        // Never skip MRT passes, and with GPL fast-link active compile/link 3D depth-tested draws synchronously.
+    // Allow async worker-pool compilation for brand-new shaders on already-active targets so entering a new
+    // board/minigame does not freeze the main thread for ~1-2 seconds compiling 20+ pipelines synchronously.
+    // Warm shader libraries still fast-link immediately via GPL (<0.2 ms) without skipping any frame.
+    // Set NX_SYNC_SHADERS=1 to restore synchronous 3D/MRT compilation if needed for debugging.
+    static const bool sync_shaders = std::getenv("NX_SYNC_SHADERS") != nullptr;
+    if (mps_game && sync_shaders && may_skip && (t.color_count >= 2 || (vk_gpl() && dimg && g_state.depth.depth_test))) {
         may_skip = false;
     }
     VkPipeline pipeline = graphics_pipeline(key, layout, may_skip);

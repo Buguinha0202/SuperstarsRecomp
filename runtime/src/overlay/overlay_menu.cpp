@@ -1214,8 +1214,8 @@ void video(MenuContext& c, const Labels& l) {
             {1, 2, 50, 1, 8, 0, 1, false},
             // Medium (Balanced): 1080p, FSR 150%, FXAA, AF 8x, MIP -0.5, Shadows 1x, Low VRAM Off
             {3, 1, 50, 1, 8, 1, 1, false},
-            // High (Crisp): Native, NIS (Directional) 165%, SMAA, AF 16x, MIP 0.0, Shadows 1x, Low VRAM Off
-            {6, 2, 35, 2, 16, 0, 1, false},
+            // High (Crisp): Native, NIS (Directional) 165%, FXAA, AF 16x, MIP 0.0, Shadows 1x, Low VRAM Off
+            {6, 2, 35, 1, 16, 0, 1, false},
             // Ultra (4K): 2160p, FSR 175%, SMAA, AF 16x, MIP 0.0, Shadows 1x, Low VRAM Off
             {5, 1, 25, 2, 16, 0, 1, false},
         };
@@ -1346,15 +1346,11 @@ void video(MenuContext& c, const Labels& l) {
     const char* vsync_names[] = {"On", "Fast", "Adaptive", "Off"};
     if (rows::choice(kCommon[lang][7], &s.vsync, vsync_names, 4, kDefaults.vsync, translated_desc(desc::vsync, lang))) settings_changed(true);
     if (std::strcmp(nx::game::kInfo.id, "mps") == 0) {
-        const char* caps[] = {"30 fps", "60 fps (native)"};
-        constexpr int cap_values[] = {30, 60};
-        int cap = s.frame_cap == 30 ? 0 : 1;
-        if (s.frame_cap > 60) s.frame_cap = 60;
-        if (rows::choice(l.frame_cap_label, &cap, caps, 2, 1,
-                         "Maximum frame rate (30 or 60 fps). Mario Party Superstars physics and animations are tied to "
-                         "60 Hz, so values above 60 fps are locked to prevent speeding up gameplay."))
-            s.frame_cap = cap_values[cap], settings_changed(true);
-        s.frame_gen = false;
+        if (s.frame_cap != 60) s.frame_cap = 60;
+        if (rows::toggle("Frame Generation (2x 120 fps)", &s.frame_gen, kDefaults.frame_gen,
+                         "GPU optical-flow 2x frame interpolation (60 -> 120 fps without speeding up gameplay). "
+                         "Recommended for 120 Hz+ monitors; automatically yields on heavy frames to preserve 60 fps."))
+            settings_changed(true);
     } else {
         const char* caps[] = {"30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "240 fps"};
         constexpr int cap_values[] = {30, 60, 90, 120, 144, 240};
@@ -1808,21 +1804,40 @@ void draw_ryujinx_mapper(MenuContext& c, int edit_slot, int slot_preset, const c
             hit_rect(ImVec2(dp.x - arm, dp.y - th), ImVec2(dp.x - th * 0.4f, dp.y + th), CtlLeft);
             hit_rect(ImVec2(dp.x + th * 0.4f, dp.y - th), ImVec2(dp.x + arm, dp.y + th), CtlRight);
 
-            // Face Buttons Diamond (X top, Y left, A right, B bottom)
+            // Face Buttons Diamond (adapts dynamically to Nintendo / Xbox / PlayStation)
+            const ui::PromptLabels pl = ui::prompt_labels();
             const ImVec2 fc(cx + 58.0f * u, cy - 14.0f * u);
             const float fr = 10.5f * u, fd = 19.0f * u;
-            auto draw_face = [&](float dx, float dy, int action, const char* lbl) {
+            auto draw_face = [&](float dx, float dy, int action, const char* lbl, int ps_shape) {
                 ImVec2 pos(fc.x + dx, fc.y + dy);
                 dl->AddCircleFilled(pos, fr, btn_color(action, IM_COL32(58, 64, 86, 255)), 22);
                 dl->AddCircle(pos, fr, body_edge, 22, 1.3f * u);
-                const ImVec2 ts = ImGui::CalcTextSize(lbl);
-                dl->AddText(ImVec2(pos.x - ts.x * 0.5f, pos.y - ts.y * 0.5f), IM_COL32(245, 248, 255, 255), lbl);
+                if (pl.style == 3) {
+                    const float r = fr * 0.48f;
+                    const float sw = std::max(1.4f, 1.8f * u);
+                    if (ps_shape == 0) {  // Triangle (top)
+                        dl->AddTriangle({pos.x, pos.y - r}, {pos.x - r * 0.95f, pos.y + r * 0.78f},
+                                        {pos.x + r * 0.95f, pos.y + r * 0.78f}, IM_COL32(95, 225, 165, 255), sw);
+                    } else if (ps_shape == 1) {  // Square (left)
+                        dl->AddRect({pos.x - r * 0.82f, pos.y - r * 0.82f}, {pos.x + r * 0.82f, pos.y + r * 0.82f},
+                                    IM_COL32(235, 130, 200, 255), 0.0f, 0, sw);
+                    } else if (ps_shape == 2) {  // Circle (right)
+                        dl->AddCircle(pos, r * 0.88f, IM_COL32(245, 115, 115, 255), 20, sw);
+                    } else {  // Cross (bottom)
+                        const float d = r * 0.76f;
+                        dl->AddLine({pos.x - d, pos.y - d}, {pos.x + d, pos.y + d}, IM_COL32(125, 185, 255, 255), sw);
+                        dl->AddLine({pos.x + d, pos.y - d}, {pos.x - d, pos.y + d}, IM_COL32(125, 185, 255, 255), sw);
+                    }
+                } else {
+                    const ImVec2 ts = ImGui::CalcTextSize(lbl);
+                    dl->AddText(ImVec2(pos.x - ts.x * 0.5f, pos.y - ts.y * 0.5f), IM_COL32(245, 248, 255, 255), lbl);
+                }
                 hit_circle(pos, fr + 2.0f * u, action);
             };
-            draw_face(0.0f, -fd, CtlX, "X");
-            draw_face(-fd, 0.0f, CtlY, "Y");
-            draw_face(fd, 0.0f, CtlA, "A");
-            draw_face(0.0f, fd, CtlB, "B");
+            draw_face(0.0f, -fd, CtlX, pl.face_top, 0);
+            draw_face(-fd, 0.0f, CtlY, pl.face_left, 1);
+            draw_face(fd, 0.0f, CtlA, pl.face_right, 2);
+            draw_face(0.0f, fd, CtlB, pl.face_bottom, 3);
 
             // Column 2: Right-side bindings (ZR, R, +, R3, X, Y, A, B)
             ImGui::TableSetColumnIndex(2);
@@ -2074,6 +2089,180 @@ void overlay_tab(MenuContext& c) {
     rows::end();
 }
 
+void online_tab(MenuContext& c) {
+    rows::begin("##online", c.height);
+    std::string ldn_state, ldn_ip, ldn_peer;
+    uint16_t ldn_port = 49152;
+    int ldn_players = 0, ldn_max = 0;
+    nx::ldn_ui_status(ldn_state, ldn_ip, ldn_port, ldn_players, ldn_max, ldn_peer);
+    const nx::lobby::LobbyStatus lob = nx::lobby::status();
+
+    rows::section("Online Lobby Relay");
+
+    static char srv_buf[128] = "";
+    static bool srv_init = false;
+    if (!srv_init) {
+        std::snprintf(srv_buf, sizeof srv_buf, "%s:%u", lob.server_host.c_str(), unsigned(lob.server_port));
+        srv_init = true;
+    }
+    static char code_buf[16] = "";
+    static char direct_buf[64] = "";
+    static bool direct_init = false;
+    if (!direct_init) {
+        std::snprintf(direct_buf, sizeof direct_buf, "%s", ldn_peer.c_str());
+        direct_init = true;
+    }
+    static std::vector<nx::lobby::RoomEntry> public_rooms;
+    static bool rooms_loaded = false;
+
+    auto apply_server_buf = [&]() {
+        std::string raw(srv_buf);
+        while (!raw.empty() && raw.back() == ' ') raw.pop_back();
+        std::string h = raw;
+        uint16_t p = 49153;
+        auto colon = raw.rfind(':');
+        if (colon != std::string::npos) {
+            h = raw.substr(0, colon);
+            int pv = std::atoi(raw.substr(colon + 1).c_str());
+            if (pv > 0 && pv < 65536) p = uint16_t(pv);
+        }
+        nx::lobby::set_server(h, p);
+    };
+
+    auto active_player_name = [&]() -> std::string {
+        const std::string& pn = profiles::current().name;
+        return pn.empty() ? std::string("Player") : pn;
+    };
+
+    if (lob.in_room) {
+        char rstat[128];
+        std::snprintf(rstat, sizeof rstat, "Room %s (%s, %d/%d)", lob.room_code.c_str(),
+                      lob.is_host ? "Host" : "Guest", lob.players, lob.max_players);
+        if (rows::action("Online room", rstat,
+                         "Connected to Online Lobby Relay! Open Local Wireless inside the game to host or join.\n"
+                         "Click to copy the 6-character room code to clipboard.",
+                         true)) {
+            ImGui::SetClipboardText(lob.room_code.c_str());
+            ui::notify("Room code copied!");
+        }
+        if (rows::action("Leave Online room", "Disconnect",
+                         "Leaves the current Online Lobby room and returns to LAN mode.", true)) {
+            nx::lobby::leave_room();
+            ui::notify("Left Online room.");
+        }
+    } else {
+        ImGui::Spacing();
+        ImGui::Text("Lobby server");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(220.0f * c.scale);
+        const bool srv_enter = ImGui::InputText("##lobby_srv", srv_buf, sizeof srv_buf, ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if (ImGui::Button("Apply##lobby_srv") || srv_enter) {
+            apply_server_buf();
+            ui::notify("Lobby server updated.");
+        }
+
+        if (rows::action("Create Public Room", "Host (up to 4)",
+                         "Creates a public room listed in the Room Browser. Then open Local Wireless -> Create Room in-game.",
+                         true)) {
+            apply_server_buf();
+            std::string err;
+            if (nx::lobby::create_room(active_player_name(), false, 4, err)) {
+                const auto st = nx::lobby::status();
+                ImGui::SetClipboardText(st.room_code.c_str());
+                ui::notify("Public room created! Code copied.");
+            } else {
+                ui::notify(err.c_str());
+            }
+        }
+        if (rows::action("Create Private Room", "Code only",
+                         "Creates a private room (hidden from browser; friends join with the 6-char code).",
+                         true)) {
+            apply_server_buf();
+            std::string err;
+            if (nx::lobby::create_room(active_player_name(), true, 4, err)) {
+                const auto st = nx::lobby::status();
+                ImGui::SetClipboardText(st.room_code.c_str());
+                ui::notify("Private room created! Code copied.");
+            } else {
+                ui::notify(err.c_str());
+            }
+        }
+
+        ImGui::Spacing();
+        ImGui::Text("Room code");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(130.0f * c.scale);
+        const bool code_enter = ImGui::InputText("##room_code", code_buf, sizeof code_buf,
+                                                 ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if (ImGui::Button("Join Room##room_code") || code_enter) {
+            apply_server_buf();
+            std::string err;
+            if (nx::lobby::join_room(code_buf, active_player_name(), err)) {
+                ui::notify("Joined room! Open Local Wireless -> Search in-game.");
+            } else {
+                ui::notify(err.c_str());
+            }
+        }
+
+        if (rows::action("Refresh Public Rooms",
+                         rooms_loaded ? (std::to_string(public_rooms.size()) + " found").c_str() : "Browse",
+                         "Fetches open public rooms from the configured Lobby server.", true)) {
+            apply_server_buf();
+            std::string err;
+            if (nx::lobby::refresh_rooms(public_rooms, err)) {
+                rooms_loaded = true;
+                ui::notify(public_rooms.empty() ? "No public rooms open." : "Room list refreshed.");
+            } else {
+                ui::notify(err.c_str());
+            }
+        }
+        for (const auto& rm : public_rooms) {
+            char rlabel[96], rval[48];
+            std::snprintf(rlabel, sizeof rlabel, "  [%s] %s", rm.code.c_str(), rm.host_name.c_str());
+            std::snprintf(rval, sizeof rval, "%d/%d  Join", rm.players, rm.max_players);
+            if (rows::action(rlabel, rval, "Click to join this public room.", true)) {
+                std::string err;
+                if (nx::lobby::join_room(rm.code, active_player_name(), err)) {
+                    ui::notify("Joined room! Open Local Wireless -> Search in-game.");
+                } else {
+                    ui::notify(err.c_str());
+                }
+            }
+        }
+    }
+
+    rows::section("LAN / VPN Multiplayer");
+    char status_val[96];
+    if (ldn_max > 0 && (ldn_state == "Hosting" || ldn_state == "Connected"))
+        std::snprintf(status_val, sizeof status_val, "%s (%d/%d players)", ldn_state.c_str(), ldn_players, ldn_max);
+    else
+        std::snprintf(status_val, sizeof status_val, "%s", ldn_state.c_str());
+    rows::action("Local Wireless status", status_val,
+                 "In-game nn::ldn state (works with Online Lobby Relay, LAN, Radmin VPN, ZeroTier or Tailscale).",
+                 true);
+    char addr_val[96];
+    std::snprintf(addr_val, sizeof addr_val, "%s:%u", ldn_ip.c_str(), unsigned(ldn_port));
+    if (rows::action("Local IP (click to copy)", addr_val,
+                     "Your active IPv4 address (10.114.0.x in Online Lobby, or your LAN/VPN IP). Click to copy.",
+                     true)) {
+        ImGui::SetClipboardText(ldn_ip.c_str());
+        ui::notify("IP copied to clipboard!");
+    }
+    ImGui::Spacing();
+    ImGui::Text("Direct Host IP (LAN/VPN)");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(170.0f * c.scale);
+    const bool dir_enter = ImGui::InputText("##direct_ip", direct_buf, sizeof direct_buf, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if (ImGui::Button("Set##direct_ip") || dir_enter) {
+        nx::lobby::set_direct_peer(direct_buf);
+        ui::notify(direct_buf[0] ? "Direct Host IP set." : "Direct Host IP cleared.");
+    }
+    rows::end();
+}
+
 void system_tab(MenuContext& c, const Labels& l) {
     Settings& s = c.settings;
     rows::begin("##system", c.height);
@@ -2112,177 +2301,6 @@ void system_tab(MenuContext& c, const Labels& l) {
                                    : kDiscordDesc[lang];
     if (rows::toggle("Discord Rich Presence", &s.discord_rpc, kDefaults.discord_rpc, discord_desc))
         settings_changed(true);
-    if (std::strcmp(nx::game::kInfo.id, "mps") == 0) {
-        std::string ldn_state, ldn_ip, ldn_peer;
-        uint16_t ldn_port = 49152;
-        int ldn_players = 0, ldn_max = 0;
-        nx::ldn_ui_status(ldn_state, ldn_ip, ldn_port, ldn_players, ldn_max, ldn_peer);
-        const nx::lobby::LobbyStatus lob = nx::lobby::status();
-
-        rows::section("Online Lobby & LAN Multiplayer");
-
-        static char srv_buf[128] = "";
-        static bool srv_init = false;
-        if (!srv_init) {
-            std::snprintf(srv_buf, sizeof srv_buf, "%s:%u", lob.server_host.c_str(), unsigned(lob.server_port));
-            srv_init = true;
-        }
-        static char code_buf[16] = "";
-        static char direct_buf[64] = "";
-        static bool direct_init = false;
-        if (!direct_init) {
-            std::snprintf(direct_buf, sizeof direct_buf, "%s", ldn_peer.c_str());
-            direct_init = true;
-        }
-        static std::vector<nx::lobby::RoomEntry> public_rooms;
-        static bool rooms_loaded = false;
-
-        auto apply_server_buf = [&]() {
-            std::string raw(srv_buf);
-            while (!raw.empty() && raw.back() == ' ') raw.pop_back();
-            std::string h = raw;
-            uint16_t p = 49153;
-            auto colon = raw.rfind(':');
-            if (colon != std::string::npos) {
-                h = raw.substr(0, colon);
-                int pv = std::atoi(raw.substr(colon + 1).c_str());
-                if (pv > 0 && pv < 65536) p = uint16_t(pv);
-            }
-            nx::lobby::set_server(h, p);
-        };
-
-        auto active_player_name = [&]() -> std::string {
-            const std::string& pn = profiles::current().name;
-            return pn.empty() ? std::string("Player") : pn;
-        };
-
-        if (lob.in_room) {
-            char rstat[128];
-            std::snprintf(rstat, sizeof rstat, "Room %s (%s, %d/%d)", lob.room_code.c_str(),
-                          lob.is_host ? "Host" : "Guest", lob.players, lob.max_players);
-            if (rows::action("Online room", rstat,
-                             "Connected to Online Lobby Relay! Open Local Wireless inside the game to host or join.\n"
-                             "Click to copy the 6-character room code to clipboard.",
-                             true)) {
-                ImGui::SetClipboardText(lob.room_code.c_str());
-                ui::notify("Room code copied!");
-            }
-            if (rows::action("Leave Online room", "Disconnect",
-                             "Leaves the current Online Lobby room and returns to LAN mode.", true)) {
-                nx::lobby::leave_room();
-                ui::notify("Left Online room.");
-            }
-        } else {
-            ImGui::Spacing();
-            ImGui::Text("Lobby server");
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(220.0f * c.scale);
-            const bool srv_enter = ImGui::InputText("##lobby_srv", srv_buf, sizeof srv_buf, ImGuiInputTextFlags_EnterReturnsTrue);
-            ImGui::SameLine();
-            if (ImGui::Button("Apply##lobby_srv") || srv_enter) {
-                apply_server_buf();
-                ui::notify("Lobby server updated.");
-            }
-
-            if (rows::action("Create Public Room", "Host (up to 4)",
-                             "Creates a public room listed in the Room Browser. Then open Local Wireless -> Create Room in-game.",
-                             true)) {
-                apply_server_buf();
-                std::string err;
-                if (nx::lobby::create_room(active_player_name(), false, 4, err)) {
-                    const auto st = nx::lobby::status();
-                    ImGui::SetClipboardText(st.room_code.c_str());
-                    ui::notify("Public room created! Code copied.");
-                } else {
-                    ui::notify(err.c_str());
-                }
-            }
-            if (rows::action("Create Private Room", "Code only",
-                             "Creates a private room (hidden from browser; friends join with the 6-char code).",
-                             true)) {
-                apply_server_buf();
-                std::string err;
-                if (nx::lobby::create_room(active_player_name(), true, 4, err)) {
-                    const auto st = nx::lobby::status();
-                    ImGui::SetClipboardText(st.room_code.c_str());
-                    ui::notify("Private room created! Code copied.");
-                } else {
-                    ui::notify(err.c_str());
-                }
-            }
-
-            ImGui::Spacing();
-            ImGui::Text("Room code");
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(130.0f * c.scale);
-            const bool code_enter = ImGui::InputText("##room_code", code_buf, sizeof code_buf,
-                                                     ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_EnterReturnsTrue);
-            ImGui::SameLine();
-            if (ImGui::Button("Join Room##room_code") || code_enter) {
-                apply_server_buf();
-                std::string err;
-                if (nx::lobby::join_room(code_buf, active_player_name(), err)) {
-                    ui::notify("Joined room! Open Local Wireless -> Search in-game.");
-                } else {
-                    ui::notify(err.c_str());
-                }
-            }
-
-            if (rows::action("Refresh Public Rooms",
-                             rooms_loaded ? (std::to_string(public_rooms.size()) + " found").c_str() : "Browse",
-                             "Fetches open public rooms from the configured Lobby server.", true)) {
-                apply_server_buf();
-                std::string err;
-                if (nx::lobby::refresh_rooms(public_rooms, err)) {
-                    rooms_loaded = true;
-                    ui::notify(public_rooms.empty() ? "No public rooms open." : "Room list refreshed.");
-                } else {
-                    ui::notify(err.c_str());
-                }
-            }
-            for (const auto& rm : public_rooms) {
-                char rlabel[96], rval[48];
-                std::snprintf(rlabel, sizeof rlabel, "  [%s] %s", rm.code.c_str(), rm.host_name.c_str());
-                std::snprintf(rval, sizeof rval, "%d/%d  Join", rm.players, rm.max_players);
-                if (rows::action(rlabel, rval, "Click to join this public room.", true)) {
-                    std::string err;
-                    if (nx::lobby::join_room(rm.code, active_player_name(), err)) {
-                        ui::notify("Joined room! Open Local Wireless -> Search in-game.");
-                    } else {
-                        ui::notify(err.c_str());
-                    }
-                }
-            }
-        }
-
-        char status_val[96];
-        if (ldn_max > 0 && (ldn_state == "Hosting" || ldn_state == "Connected"))
-            std::snprintf(status_val, sizeof status_val, "%s (%d/%d players)", ldn_state.c_str(), ldn_players, ldn_max);
-        else
-            std::snprintf(status_val, sizeof status_val, "%s", ldn_state.c_str());
-        rows::action("Local Wireless status", status_val,
-                     "In-game nn::ldn state (works with Online Lobby Relay, LAN, Radmin VPN, ZeroTier or Tailscale).",
-                     true);
-        char addr_val[96];
-        std::snprintf(addr_val, sizeof addr_val, "%s:%u", ldn_ip.c_str(), unsigned(ldn_port));
-        if (rows::action("Local IP (click to copy)", addr_val,
-                         "Your active IPv4 address (10.114.0.x in Online Lobby, or your LAN/VPN IP). Click to copy.",
-                         true)) {
-            ImGui::SetClipboardText(ldn_ip.c_str());
-            ui::notify("IP copied to clipboard!");
-        }
-        ImGui::Spacing();
-        ImGui::Text("Direct Host IP (LAN/VPN)");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(170.0f * c.scale);
-        const bool dir_enter = ImGui::InputText("##direct_ip", direct_buf, sizeof direct_buf, ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::SameLine();
-        if (ImGui::Button("Set##direct_ip") || dir_enter) {
-            nx::lobby::set_direct_peer(direct_buf);
-            ui::notify(direct_buf[0] ? "Direct Host IP set." : "Direct Host IP cleared.");
-        }
-        rows::section(l.system);
-    }
     {
         constexpr const char* kBgPauseText[13][2] = {
             {"Pause in background", "Automatically pauses the game and audio when the window loses focus or is minimized."},
@@ -2817,7 +2835,7 @@ bool close_button(float k) {
 
 static bool is_mps_game() { return std::strcmp(nx::game::kInfo.id, "mps") == 0; }
 
-int menu_tab_count() { return is_mps_game() ? 6 : kTabs; }
+int menu_tab_count() { return is_mps_game() ? 7 : kTabs; }
 const char* const* menu_language_names() { return kLanguageNames; }
 
 void draw_menu(MenuContext& c) {
@@ -2871,11 +2889,14 @@ void draw_menu(MenuContext& c) {
     ImGui::Dummy(ImVec2(0, 4 * k));
 
     const bool mps = is_mps_game();
-    const int tab_count = mps ? 6 : kTabs;
-    const char* names[kTabs] = {l.video, l.audio, l.controls, l.overlay, l.system,
-                                mps ? kDebugLabels[std::clamp(s.language, 0, 12)].tab : "Network",
-                                "Speedrun",
-                                kDebugLabels[std::clamp(s.language, 0, 12)].tab};
+    const int tab_count = mps ? 7 : kTabs;
+    const char* dbg_tab = kDebugLabels[std::clamp(s.language, 0, 12)].tab;
+    const char* names[kTabs] = {l.video, l.audio, l.controls,
+                                mps ? "Online" : l.overlay,
+                                mps ? l.overlay : l.system,
+                                mps ? l.system : "Network",
+                                mps ? dbg_tab : "Speedrun",
+                                dbg_tab};
     int current = -1;
     // Tabs follow the keyboard / controller focus: moving onto a tab with the arrows or the D-pad shows it (next
     // frame), with no Enter or A needed. The mouse still selects by clicking. Only a change of focus moves the tab: L / R
@@ -2924,10 +2945,10 @@ void draw_menu(MenuContext& c) {
                 case 0: video(c, l); break;
                 case 1: audio(c, l); break;
                 case 2: controls(c, l); break;
-                case 3: overlay_tab(c); break;
-                case 4: system_tab(c, l); break;
-                case 5: mps ? debug_tab(c) : network_tab(c); break;
-                case 6: speedrun_tab(c); break;
+                case 3: mps ? online_tab(c) : overlay_tab(c); break;
+                case 4: mps ? overlay_tab(c) : system_tab(c, l); break;
+                case 5: mps ? system_tab(c, l) : network_tab(c); break;
+                case 6: mps ? debug_tab(c) : speedrun_tab(c); break;
                 default: debug_tab(c); break;
             }
             ImGui::EndChild();
@@ -2957,9 +2978,15 @@ void draw_menu(MenuContext& c) {
     const float fy = wp.y + ImGui::GetWindowHeight() - footer * 0.5f - 4 * k;
     wdl->AddLine(ImVec2(wp.x + 28 * k, fy - footer * 0.5f + 4 * k),
                  ImVec2(wp.x + ImGui::GetWindowWidth() - 28 * k, fy - footer * 0.5f + 4 * k), ui::fade(IM_COL32(255, 255, 255, 26)));
-    const ui::Hint list[] = {{"A", "Select"}, {"B", "Back"}, {"L", ""}, {"R", "Tab"}, {"\xe2\x80\x93 +", "Close"},
-                             {nullptr, "F1 / Esc"}};
-    ui::hints(wdl, wp.x + ImGui::GetWindowWidth() * 0.5f, fy, 30 * k, list, int(sizeof list / sizeof list[0]));
+    const ui::PromptLabels pl = ui::prompt_labels();
+    if (pl.style == 4) {
+        const ui::Hint list[] = {{pl.accept, "Select"}, {pl.back, "Back"}, {pl.l, ""}, {pl.r, "Tab"}, {"F1", "Close"}};
+        ui::hints(wdl, wp.x + ImGui::GetWindowWidth() * 0.5f, fy, 30 * k, list, int(sizeof list / sizeof list[0]));
+    } else {
+        const ui::Hint list[] = {{pl.accept, "Select"}, {pl.back, "Back"}, {pl.l, ""}, {pl.r, "Tab"},
+                                 {pl.close_pad, "Close"}, {nullptr, "F1 / Esc"}};
+        ui::hints(wdl, wp.x + ImGui::GetWindowWidth() * 0.5f, fy, 30 * k, list, int(sizeof list / sizeof list[0]));
+    }
     ImGui::End();
 }
 

@@ -37,17 +37,18 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
   - Coalesced Vulkan submits, asynchronous pipeline compilation, and persistent on-disk pipeline caching for stutter-free **60 FPS**.
 - **Modern PC Graphics & Upscaling (`F1 → Video`)**
   - **Live Internal Resolution Scaling (no restart):** **Original (900p)**, **1080p**, **1440p**, **4K**, or **Native Window**, with automatic **4-tap supersampling** when downsampling to lower-resolution monitors.
-  - **4 Upscaling & Sharpening Modes (live):** **Bilinear**, **FSR 1 (EASU + RCAS)**, **NIS (Directional Edge-Adaptive + Anti-Ringing + RCAS)**, and **CAS Sharpening** (also works at 1:1 native 1080p).
-  - **Anti-Aliasing & Filtering:** Working **SMAA 1x** and **FXAA** on `RGBA8_SRGB` targets, up to **16× anisotropic filtering**, and texture MIP sharpness.
-  - **1-Click Graphics Presets:** `Low`, **`Steam Deck (800p)`**, `Medium`, `High`, `Ultra`, and `Custom`.
-- **Online Lobby & LAN Multiplayer (`F1 → System`)**
+  - **Optional 2× Frame Generation (120 FPS):** Asynchronous 2-pass optical-flow GPU frame generation (`8×8` RGB block flow + `3×3` median-filtered warp) to smooth 60 Hz gameplay up to 120 FPS without stalling the simulation thread.
+  - **Upscaling & Sharpening (live):** **Bilinear** and **FSR 1 (EASU + RCAS)** sharpening (also works at 1:1 native 1080p).
+  - **Anti-Aliasing & Filtering:** Working **FXAA** and **SMAA 1x** on `RGBA8_SRGB` targets, up to **16× anisotropic filtering**, and texture MIP sharpness.
+  - **1-Click Graphics Presets:** `Low`, **`Steam Deck (800p)`**, `Medium`, `High (Crisp)`, `Ultra`, and `Custom`.
+- **Online Lobby & LAN Multiplayer (`F1 → Online`)**
   - **Online Lobby & UDP Relay (`tools/lobby_server.py`):** Create **Public** (room browser) or **Private** (6-character room code) rooms with built-in virtual `10.114.0.x` UDP tunneling — works behind NAT/CGNAT without VPNs or port forwarding when connected to a lobby server.
-  - **LAN & Direct IP:** Zero-config automatic LAN broadcast, plus an editable **Direct Host IP** field right inside `F1 → System` for Radmin VPN, ZeroTier, or Tailscale.
+  - **LAN & Direct IP:** Zero-config automatic LAN broadcast, plus an editable **Direct Host IP** field right inside `F1 → Online` for Radmin VPN, ZeroTier, or Tailscale.
 - **Linux & Steam Deck Native Support**
   - Official **AppImage** and portable **`.tar.gz`** releases with bundled SDL3.
   - Automatic **Steam Deck / Gamescope** `1280×800` fullscreen detection and dedicated **Steam Deck (800p)** preset.
 - **Dynamic Controls & Quality-of-Life**
-  - **Dynamic Button Prompts (auto-detected on boot or selectable):** **Nintendo**, **Xbox**, **PlayStation** (including DualSense HD Rumble, `+`/`-`, `L3`/`R3`), and **Keyboard**.
+  - **Real-Time Dynamic Button Prompts (in-game, launcher, and F1 overlay):** Crisp vector/Nunito ExtraBold **Nintendo**, **Xbox**, **PlayStation** (with DualSense HD Rumble, `+`/`-`, `L3`/`R3`), and **Keyboard** glyphs that switch automatically on the fly as soon as you press a key or controller button.
   - **4-Player Local Multiplayer:** Interactive visual controller mapper in `F1 → Controls`, plug-and-play SDL3 gamepads, and **Keyboard as Player 1** + controllers starting at Player 2.
   - **Optional Built-In Launcher Updates:** Checks GitHub Releases in the background and shows a non-blocking update banner on the Play screen (never prevents playing offline or without updating).
   - **Extras:** Editable Player Name (`F1 → Audio`), **Discord Rich Presence**, **4× Fast-Forward (`Tab`)**, 13+ menu languages, and live performance overlay.
@@ -85,7 +86,7 @@ To host your own zero-dependency UDP Lobby & Relay server (for friends or a comm
 python3 tools/lobby_server.py --host 0.0.0.0 --port 49153
 ```
 
-Open **UDP port `49153`** on your server firewall, enter `YOUR_SERVER_IP:49153` under **`F1 → System → Online Lobby & LAN Multiplayer → Lobby server`**, and create or join rooms with a 6-character code — then use **Local Wireless** inside the game!
+Open **UDP port `49153`** on your server firewall, enter `YOUR_SERVER_IP:49153` under **`F1 → Online → Online Lobby & LAN Multiplayer → Lobby server`**, and create or join rooms with a 6-character code — then use **Local Wireless** inside the game!
 
 ## Controls & Shortcuts
 

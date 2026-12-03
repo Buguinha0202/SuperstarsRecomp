@@ -2698,13 +2698,23 @@ void mps_screen(float w, float h) {
 
     // Bottom cinematic control hints + subtle build info on right
     {
-        const ui::Hint hints[] = {
-            {"A", lt(LtSelect)},
-            {"B", lt(LtBack)},
-            {"+", ready ? "Play" : "Set up"},
-            {nullptr, "F1 Settings"},
-        };
-        ui::hints(dl, w * 0.5f, h - 34 * k, 32 * k, hints, 4);
+        const ui::PromptLabels pl = ui::prompt_labels();
+        if (pl.style == 4) {
+            const ui::Hint hints[] = {
+                {pl.accept, ready ? "Play / Select" : "Set up / Select"},
+                {pl.back, lt(LtBack)},
+                {"F1", "Settings"},
+            };
+            ui::hints(dl, w * 0.5f, h - 34 * k, 32 * k, hints, 3);
+        } else {
+            const ui::Hint hints[] = {
+                {pl.accept, lt(LtSelect)},
+                {pl.back, lt(LtBack)},
+                {pl.plus, ready ? "Play" : "Set up"},
+                {nullptr, "F1 Settings"},
+            };
+            ui::hints(dl, w * 0.5f, h - 34 * k, 32 * k, hints, 4);
+        }
 
         char ver_buf[96];
         std::snprintf(ver_buf, sizeof ver_buf, "v%s  ·  %zu shaders  ·  %d NRO libs",
@@ -2963,7 +2973,9 @@ void screen(float w, float h) {
     }
 
     // the controls, along the bottom
-    const ui::Hint hints[] = {{"A", lt(LtSelect)}, {"B", lt(LtBack)}, {"L", ""}, {"R", lt(LtPages)}, {"+", lt(LtPlayHint)}};
+    const ui::PromptLabels pl = ui::prompt_labels();
+    const ui::Hint hints[] = {{pl.accept, lt(LtSelect)}, {pl.back, lt(LtBack)}, {pl.l, ""}, {pl.r, lt(LtPages)},
+                              {pl.plus, lt(LtPlayHint)}};
     ui::hints(dl, w * 0.5f, h - margin * 0.7f, 34 * k, hints, 5);
     low_vram_warning_dialog(w, h, k);
     if (!is_mps()) unsupported_language_warning_dialog(w, h, k);

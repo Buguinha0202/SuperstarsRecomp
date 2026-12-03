@@ -119,6 +119,7 @@ void apply_settings(const overlay::Settings& s, bool persist) {
     nvn::set_shadow_scale(s.shadow_scale);
     nvn::set_vsync(s.vsync);
     nvn::set_frame_cap(s.frame_cap);
+    nvn::set_frame_gen(s.frame_gen);
     nvn::set_hdr(s.hdr != 0, s.hdr_peak, s.hdr_paper_white, s.hdr_highlights, s.hdr_highlight_start);
     nvn::set_hdr_sdr_eotf(s.hdr_sdr_eotf);
     nvn::set_hdr_grading(s.hdr_exposure, s.hdr_contrast, s.hdr_shadows, s.hdr_saturation, s.hdr_highlight_saturation);
@@ -271,8 +272,10 @@ ButtonPromptConfig button_prompt_config() {
     ButtonPromptConfig cfg;
     for (size_t a = 0; a < overlay::kControlCount; ++a) cfg.bindings[a] = g_pad_binding[slot][a].load();
     const int pref = g_button_icons.load();
-    if (pref >= 1 && pref <= 3) {
+    if (pref >= 1 && pref <= 4) {
         cfg.style = pref;
+    } else if (assigned == 2 || (g_keyboard_separate.load() && assigned == 0)) {
+        cfg.style = 4;  // Keyboard
     } else if (styles[slot] >= 1 && styles[slot] <= 3) {
         cfg.style = styles[slot];
     } else {
@@ -283,7 +286,7 @@ ButtonPromptConfig button_prompt_config() {
                 break;
             }
         }
-        cfg.style = found ? found : (g_controller_preset.load() == 1 ? 1 : 2);
+        cfg.style = found ? found : 4;  // Auto-fallback to Keyboard when no gamepad is connected
     }
     return cfg;
 }

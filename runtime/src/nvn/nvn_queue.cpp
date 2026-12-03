@@ -323,7 +323,7 @@ int frame_cap_setting() {
     }();
     if (until && g_frame.load(std::memory_order_relaxed) < until) return 30;
     int cap = forced ? forced : g_frame_cap.load(std::memory_order_relaxed);
-    if (std::strcmp(nx::game::kInfo.id, "mps") == 0 && cap > 60) cap = 60;
+    if (std::strcmp(nx::game::kInfo.id, "mps") == 0) cap = 60;
     return cap;
 }
 
@@ -410,47 +410,53 @@ void WindowSetPresentInterval(CPU& c) {
     }
 }
 
-// (NVNqueue*, NVNwindow*, int textureIndex)
-// Frame pacing: a present waits until the window's present interval in vsyncs (or host deadline for > 60 FPS caps)
-// before vkQueuePresentKHR so submission/replay jitter is absorbed prior to display and intervals stay even.
-uint64_t pace_present(int interval) {
-    static const bool off = std::getenv("NX_NO_FRAME_LIMIT") != nullptr;
+uint64_t g_pace_next = 0;
+int g_pace_prev_fps = 0;
+
+int effective_pace_fps(int interval) {
     static const int env_fps = [] {
         const char* value = std::getenv("NX_FPS_LIMIT");
         if (!value || !*value) return 0;
         const int fps = std::atoi(value);
         return fps == 90 || fps == 120 || fps == 144 || fps == 240 ? fps : 0;
     }();
-    static uint64_t custom_next = 0;
-    static int prev_fps = 0;
-    while (plat::paused()) {
-        plat::sleep_ns(20'000'000);
-        custom_next = 0;
-    }
-    if (off || interval <= 0 || plat::fast_forward()) {
-        custom_next = 0;
-        return 0;
-    }
     int custom_fps = env_fps ? env_fps : frame_cap();
     for (int hold : {g_cap_hold.load(std::memory_order_relaxed), g_scene_cap_hold.load(std::memory_order_relaxed)})
         if (hold && hold < custom_fps) custom_fps = hold;
     if (interval > 1) custom_fps = std::min(custom_fps, std::max(1, 60 / interval));
+    return custom_fps;
+}
+
+// (NVNqueue*, NVNwindow*, int textureIndex)
+// Frame pacing: a present waits until the window's present interval in vsyncs (or host deadline for > 60 FPS caps)
+// before vkQueuePresentKHR so submission/replay jitter is absorbed prior to display and intervals stay even.
+uint64_t pace_present(int interval) {
+    static const bool off = std::getenv("NX_NO_FRAME_LIMIT") != nullptr;
+    while (plat::paused()) {
+        plat::sleep_ns(20'000'000);
+        g_pace_next = 0;
+    }
+    if (off || interval <= 0 || plat::fast_forward()) {
+        g_pace_next = 0;
+        return 0;
+    }
+    const int custom_fps = effective_pace_fps(interval);
     if (custom_fps > 0) {
         const uint64_t period = 1'000'000'000ull / uint64_t(custom_fps);
         const uint64_t now = plat::monotonic_ns();
-        if (!custom_next || prev_fps != custom_fps) {
-            prev_fps = custom_fps;
-            custom_next = now;
+        if (!g_pace_next || g_pace_prev_fps != custom_fps) {
+            g_pace_prev_fps = custom_fps;
+            g_pace_next = now;
             return 0;
         }
-        custom_next += period;
-        if (now >= custom_next) {
+        g_pace_next += period;
+        if (now >= g_pace_next) {
             // Never sleep on an already-late frame (including FIFO vblank waits); clamp drift so the next frame
             // stays phase-locked instead of compounding with swapchain FIFO waits.
-            if (now - custom_next > period / 4) custom_next = now;
+            if (now - g_pace_next > period / 4) g_pace_next = now;
             return 0;
         }
-        const uint64_t wait_ns = custom_next - now;
+        const uint64_t wait_ns = g_pace_next - now;
         // High-res waitable timer wakes within ~0.5 ms (wider spin at >=120 FPS on Windows to absorb scheduler jitter).
 #ifdef _WIN32
         const uint64_t kSpinMarginNs = custom_fps >= 120 ? 2'500'000ull : 500'000ull;
@@ -458,11 +464,11 @@ uint64_t pace_present(int interval) {
         constexpr uint64_t kSpinMarginNs = 500'000ull;
 #endif
         if (wait_ns > kSpinMarginNs) plat::sleep_ns(int64_t(wait_ns - kSpinMarginNs));
-        while (plat::monotonic_ns() < custom_next) plat::yield();
+        while (plat::monotonic_ns() < g_pace_next) plat::yield();
         const uint64_t done = plat::monotonic_ns();
         return done > now ? done - now : 0;
     }
-    custom_next = 0;
+    g_pace_next = 0;
     return 0;
 }
 
@@ -555,6 +561,17 @@ int frame_cap() {
 
 uint64_t pace_present_now() { return pace_present(g_present_interval.load(std::memory_order_relaxed)); }
 
+uint64_t pace_remaining_ns() {
+    static const bool off = std::getenv("NX_NO_FRAME_LIMIT") != nullptr;
+    const int interval = g_present_interval.load(std::memory_order_relaxed);
+    if (off || interval <= 0 || plat::fast_forward()) return UINT64_MAX;
+    const int custom_fps = effective_pace_fps(interval);
+    if (custom_fps <= 0 || !g_pace_next || g_pace_prev_fps != custom_fps) return UINT64_MAX;
+    const uint64_t deadline = g_pace_next + (1'000'000'000ull / uint64_t(custom_fps));
+    const uint64_t now = plat::monotonic_ns();
+    return now >= deadline ? 0 : (deadline - now);
+}
+
 // A game asks for its own rate for a moment (games/wonder/seed_guard.cpp): the cap drops to fps until released
 // (0), the setting is untouched. held_frame_cap() is the hold in force (0: none).
 void hold_frame_cap(int fps) {
@@ -570,7 +587,7 @@ int held_frame_cap() {
 
 void set_frame_cap(int fps) {
     int cap = fps == 30 || fps == 60 || fps == 90 || fps == 120 || fps == 144 || fps == 240 ? fps : 60;
-    if (std::strcmp(nx::game::kInfo.id, "mps") == 0 && cap > 60) cap = 60;
+    if (std::strcmp(nx::game::kInfo.id, "mps") == 0) cap = 60;
     g_frame_cap.store(cap, std::memory_order_relaxed);
 }
 

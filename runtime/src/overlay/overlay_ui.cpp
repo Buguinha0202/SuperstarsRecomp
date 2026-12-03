@@ -598,6 +598,20 @@ float badge(ImDrawList* dl, ImVec2 pos, float h, const char* label, float alpha)
     return w;
 }
 
+PromptLabels prompt_labels() {
+    const int style = nx::plat::button_prompt_config().style;
+    switch (style) {
+        case 2:  // Xbox
+            return {2, "A", "B", "LB", "RB", "Menu", "Menu", "Y", "X", "B", "A"};
+        case 3:  // PlayStation
+            return {3, "X", "O", "L1", "R1", "Options", "Options", "Tri", "Sq", "O", "X"};
+        case 4:  // Keyboard
+            return {4, "Enter", "Esc", "Q", "E", "Enter", "F1", "X", "Y", "A", "B"};
+        default:  // Nintendo
+            return {1, "A", "B", "L", "R", "+", "\xe2\x80\x93 +", "X", "Y", "A", "B"};
+    }
+}
+
 void hints(ImDrawList* dl, float centre_x, float y, float h, const Hint* list, int n, float alpha) {
     ImFont* f = body();
     const float fs = h * 0.78f, gap = h * 0.35f, spacing = h * 1.1f;

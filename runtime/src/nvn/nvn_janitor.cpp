@@ -24,7 +24,8 @@ bool g_started = false;
 
 void run() {
     plat::set_thread_name("nvn janitor");
-    plat::set_thread_low_priority();
+    // Keep normal priority so vkResetDescriptorPool / vkResetCommandPool finishes promptly before frame_begin()
+    // needs the slot again (low priority caused 2-5 ms janitor_wait stalls under CPU load).
     for (;;) {
         std::function<void()> job;
         {

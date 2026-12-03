@@ -153,7 +153,22 @@ ReplayScope::ReplayScope(uint64_t lists_epoch) {
         drain_objects();
         return;
     }
+    static std::atomic<uint64_t> serial{0};
+    static uint64_t last_floor = UINT64_MAX;
+    static uint64_t last_serial = 0;
     static const bool at_submit = std::getenv("NX_MARK_AT_SUBMIT") != nullptr;
+    // Fast path for coalesced mini-submits (e.g. Bezel Engine's ~220 submits/frame): when no object, texture pool,
+    // or sampler pool entry changed since the previous submit, reuse the mark and replay serial so get<T>()'s 1024-slot
+    // cache stays hot across the whole frame without re-locking objects_lock().
+    const uint64_t prev_floor = g_floor.load(std::memory_order_acquire);
+    if (prev_floor != UINT64_MAX && last_floor == prev_floor && last_serial &&
+        g_epoch.load(std::memory_order_acquire) == prev_floor) {
+        // Skip drain_objects() on coalesced mini-submits when no epoch advanced (gpu_present drains once per frame),
+        // avoiding ~220 exclusive objects_lock() acquisitions per frame fighting the game's recording thread.
+        t_replay_mark = prev_floor;
+        t_replay_serial = last_serial;
+        return;
+    }
     uint64_t now;
     {
         std::shared_lock lk(objects_lock());  // orders the mark against the recorded changes (made under the lock alone)
@@ -165,8 +180,9 @@ ReplayScope::ReplayScope(uint64_t lists_epoch) {
     g_floor = mark;
     drain_objects();
     t_replay_mark = mark;
-    static std::atomic<uint64_t> serial{0};
-    t_replay_serial = ++serial;
+    last_floor = mark;
+    last_serial = ++serial;
+    t_replay_serial = last_serial;
 }
 
 ReplayScope::~ReplayScope() { t_replay_mark = 0, t_replay_serial = 0; }

@@ -70,6 +70,20 @@ struct Hint {
     const char* badge;  // null: text only
     const char* text;
 };
+struct PromptLabels {
+    int style;  // 1=Nintendo, 2=Xbox, 3=PlayStation, 4=Keyboard
+    const char* accept;
+    const char* back;
+    const char* l;
+    const char* r;
+    const char* plus;
+    const char* close_pad;
+    const char* face_top;
+    const char* face_left;
+    const char* face_right;
+    const char* face_bottom;
+};
+PromptLabels prompt_labels();
 void hints(ImDrawList* dl, float centre_x, float y, float h, const Hint* list, int n, float alpha = 1.0f);
 
 }  // namespace nx::overlay::ui
