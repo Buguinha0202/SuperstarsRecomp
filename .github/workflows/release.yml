@@ -177,11 +177,10 @@ jobs:
 
           ### Highlights
           - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames (supports **v1.0.0, v1.1.0, and v1.1.1**).
-          - **Online Lobby & Relay Multiplayer (`F1 → System`):** Create public/private rooms with 6-character codes, browse open rooms, or connect via Direct Host IP / LAN — works behind NAT/CGNAT without VPNs when connected to a `tools/lobby_server.py` relay.
-          - **Modern Spatial Upscaling & Anti-Aliasing (`F1 → Video`):** Live switching between **Bilinear**, **FSR 1 (EASU + RCAS)**, **NIS (Directional Edge-Adaptive + Anti-Ringing + RCAS)**, and **CAS Sharpening** (including 1:1 sharpening at 1080p), plus **SMAA 1x / FXAA** and **4-tap supersampling** for downsampling.
-          - **Linux & Steam Deck Support:** Native `AppImage` and `.tar.gz` releases with automatic Steam Deck / Gamescope 1280×800 fullscreen detection and a dedicated **Steam Deck (800p)** graphics preset.
-          - **Dynamic Controller Prompts:** Automatic PlayStation, Xbox, Nintendo, and Keyboard icons on boot (including `+`/`-`, `L3`/`R3`).
-          - **Optional Launcher Updates:** Background update check with non-blocking banner on the Play screen.
+          - **Local Play, LAN & Online Lobby (`F1 → Online`):** Fixed `nn::ldn` room creation/joining (`NetworkInfo` layout, host byte-order IPv4/subnet, `GetSecurityParameter`, `GetNetworkConfig`, `AttachStateChangeEvent`, and automatic UDP sockets in Local Play). Supports LAN, Direct Host IP (Radmin VPN / ZeroTier / Tailscale), and `tools/lobby_server.py` UDP relay.
+          - **Real-Time Dynamic Button Prompts:** Crisp vector/Nunito ExtraBold **Nintendo**, **Xbox**, **PlayStation**, and **Keyboard** glyphs in-game, in the launcher, and in the F1 menu — switching automatically on the fly as you use a controller or keyboard.
+          - **Optional 2× Frame Generation (120 FPS):** Asynchronous 2-pass optical-flow GPU frame generation (`8×8` RGB block flow + `3×3` median-filtered warp) in `F1 → Video`.
+          - **Major Performance & Graphics Fixes:** Locked 60 FPS pacing across boards and minigames, live internal resolution scaling (900p / 1080p / 1440p / 4K / Native) with 4-tap supersampling, FSR 1 (EASU + RCAS), FXAA / SMAA, and `High (Crisp)` preset.
           - **One-click setup:** Direct ``.nsp`` / ``.xci`` unpacking via bundled ``nstool`` (with auto-detected ``prod.keys``), **or** extracted ``exefs/`` + ``romfs/`` folder with **no `prod.keys` required**.
           - **No Nintendo game files, keys, shaders, or copyrighted assets are included.**
           "@

@@ -78,28 +78,28 @@ struct LdnNetworkInfo {
     uint16_t scene_id;
     uint8_t reserved_id2[4];
     uint8_t session_id[16];
-    // CommonNetworkInfo (0x40)
-    uint8_t bssid[6];
-    uint8_t ssid_len;
-    char ssid[33];
-    int16_t channel;
-    int8_t link_level;
-    uint8_t network_type;
-    uint8_t reserved_common[20];
-    // LdnNetworkInfo (0x420)
-    uint8_t security_param[32];
-    uint16_t security_mode;
-    uint8_t accept_policy;
-    uint8_t version;
-    uint8_t reserved_ldn1[2];
-    uint8_t node_count_max;
-    uint8_t node_count;
-    LdnNodeInfo nodes[8];
-    uint8_t reserved_ldn2[2];
-    uint16_t advertise_data_size;
-    uint8_t advertise_data[384];
-    uint8_t reserved_ldn3[108];
-    uint64_t challenge;
+    // CommonNetworkInfo (0x30, offsets 0x20..0x50)
+    uint8_t bssid[6];               // +0x20
+    uint8_t ssid_len;               // +0x26
+    char ssid[33];                  // +0x27
+    int16_t channel;                // +0x48
+    int8_t link_level;              // +0x4A
+    uint8_t network_type;           // +0x4B
+    uint8_t reserved_common[4];     // +0x4C..+0x50
+    // LdnNetworkInfo (0x430, offsets 0x50..0x480)
+    uint8_t security_param[16];     // +0x50
+    uint16_t security_mode;         // +0x60
+    uint8_t accept_policy;          // +0x62
+    uint8_t version;                // +0x63
+    uint8_t reserved_ldn1[2];       // +0x64
+    uint8_t node_count_max;         // +0x66
+    uint8_t node_count;             // +0x67
+    LdnNodeInfo nodes[8];           // +0x68..+0x268
+    uint8_t reserved_ldn2[2];       // +0x268
+    uint16_t advertise_data_size;   // +0x26A
+    uint8_t advertise_data[384];    // +0x26C..+0x3EC
+    uint8_t reserved_ldn3[140];     // +0x3EC..+0x478
+    uint64_t challenge;             // +0x478..+0x480
 };
 static_assert(sizeof(LdnNetworkInfo) == 0x480);
 
@@ -221,9 +221,10 @@ void ap_worker() {
             resp.net = g_ldn.net;
             send_reply(resp);
         } else if (in_pkt.type == uint8_t(PacketType::JoinReq)) {
+            const uint32_t peer_ip_host = ntohl(peer_ip);
             int slot = -1;
             for (int i = 1; i < int(g_ldn.net.node_count_max) && i < 8; ++i) {
-                if (g_ldn.net.nodes[i].is_connected && g_ldn.net.nodes[i].ipv4_address == peer_ip) {
+                if (g_ldn.net.nodes[i].is_connected && g_ldn.net.nodes[i].ipv4_address == peer_ip_host) {
                     slot = i;
                     break;
                 }
@@ -233,7 +234,7 @@ void ap_worker() {
                 LdnNodeInfo& node = g_ldn.net.nodes[slot];
                 const bool was = node.is_connected != 0;
                 std::memset(&node, 0, sizeof(node));
-                node.ipv4_address = peer_ip;
+                node.ipv4_address = peer_ip_host;
                 make_mac_from_ip(peer_ip, node.mac_address);
                 node.node_id = int8_t(slot);
                 node.is_connected = 1;
@@ -256,8 +257,9 @@ void ap_worker() {
                 log("ldn: %s player '%s' (%s) joined slot %d", via_lobby ? "Lobby" : "LAN", node.user_name, ipbuf, slot);
             }
         } else if (in_pkt.type == uint8_t(PacketType::Leave)) {
+            const uint32_t peer_ip_host = ntohl(peer_ip);
             for (int i = 1; i < 8; ++i) {
-                if (g_ldn.net.nodes[i].is_connected && g_ldn.net.nodes[i].ipv4_address == peer_ip) {
+                if (g_ldn.net.nodes[i].is_connected && g_ldn.net.nodes[i].ipv4_address == peer_ip_host) {
                     g_ldn.net.nodes[i].is_connected = 0;
                     if (g_ldn.net.node_count > 1) g_ldn.net.node_count--;
                     g_ldn.node_changes[i] = 2;  // Disconnect
@@ -360,11 +362,19 @@ void ldn_create_network(CPU& c) {
     make_mac_from_ip(g_ldn.local_ip, g_ldn.net.bssid);
     std::snprintf(g_ldn.net.ssid, sizeof(g_ldn.net.ssid), "SuperstarsLAN");
     g_ldn.net.ssid_len = uint8_t(std::strlen(g_ldn.net.ssid));
+    if (g_ldn.net.channel == 0) g_ldn.net.channel = 6;
     g_ldn.net.link_level = 3;
     g_ldn.net.network_type = 2;  // LDN
     g_ldn.net.node_count = 1;
+    // Populate non-zero session_id and security_param (16B each) for PIA.
+    static uint32_t s_sess_seq = 1;
+    const uint32_t seq = s_sess_seq++;
+    for (int i = 0; i < 16; ++i) {
+        g_ldn.net.session_id[i] = uint8_t(0xA0 + ((i + seq) & 0x3F));
+        g_ldn.net.security_param[i] = uint8_t(0x50 + ((i * 7 + seq) & 0x3F));
+    }
     LdnNodeInfo& host = g_ldn.net.nodes[0];
-    host.ipv4_address = g_ldn.local_ip;
+    host.ipv4_address = ntohl(g_ldn.local_ip);
     make_mac_from_ip(g_ldn.local_ip, host.mac_address);
     host.node_id = 0;
     host.is_connected = 1;
@@ -472,7 +482,7 @@ void ldn_scan(CPU& c) {
                 LdnPacket resp{};
                 std::memcpy(&resp, ldata.data(), sizeof(resp));
                 if (resp.magic == kPacketMagic && resp.type == uint8_t(PacketType::ScanResp)) {
-                    resp.net.nodes[0].ipv4_address = lobby::slot_to_virtual_ip_be(0);
+                    resp.net.nodes[0].ipv4_address = ntohl(lobby::slot_to_virtual_ip_be(0));
                     const uint8_t* raw = reinterpret_cast<const uint8_t*>(&resp.net);
                     const uint64_t dst = out_buf + uint64_t(found) * sizeof(LdnNetworkInfo);
                     for (size_t i = 0; i < sizeof(LdnNetworkInfo); ++i) st<uint8_t>(dst + i, raw[i]);
@@ -515,7 +525,7 @@ void ldn_scan(CPU& c) {
                 if (ip == hip) dup = true;
             if (dup) continue;
             seen_ips.push_back(hip);
-            resp.net.nodes[0].ipv4_address = hip;
+            resp.net.nodes[0].ipv4_address = ntohl(hip);
             const uint8_t* raw = reinterpret_cast<const uint8_t*>(&resp.net);
             const uint64_t dst = out_buf + uint64_t(found) * sizeof(LdnNetworkInfo);
             for (size_t i = 0; i < sizeof(LdnNetworkInfo); ++i) st<uint8_t>(dst + i, raw[i]);
@@ -551,8 +561,9 @@ void ldn_connect(CPU& c) {
         std::strncpy(req.user_name, "Player", 32);
     }
 
+    const uint32_t target_ip_be = htonl(target.nodes[0].ipv4_address);
     uint8_t vslot = 0;
-    if (lobby::active() && lobby::is_virtual_ip_be(target.nodes[0].ipv4_address, vslot)) {
+    if (lobby::active() && lobby::is_virtual_ip_be(target_ip_be, vslot)) {
         lobby::send_ldn(vslot, &req, sizeof(req));
         uint8_t src_slot = 0;
         std::vector<uint8_t> ldata;
@@ -562,7 +573,7 @@ void ldn_connect(CPU& c) {
             if (ack.magic == kPacketMagic && ack.type == uint8_t(PacketType::JoinAck)) {
                 std::lock_guard lk(g_ldn.mu);
                 g_ldn.net = ack.net;
-                g_ldn.host_ip = target.nodes[0].ipv4_address;
+                g_ldn.host_ip = target_ip_be;
                 g_ldn.local_ip = lobby::status().virtual_ip_be;
                 g_ldn.local_node_id = ack.node_id;
                 g_ldn.state = LdnState::StationConnected;
@@ -592,7 +603,7 @@ void ldn_connect(CPU& c) {
     sockaddr_in dst{};
     dst.sin_family = AF_INET;
     dst.sin_port = htons(ldn_port());
-    dst.sin_addr.s_addr = target.nodes[0].ipv4_address;
+    dst.sin_addr.s_addr = target_ip_be;
     ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
 
     LdnPacket ack{};
@@ -647,7 +658,16 @@ void ldn_disconnect(CPU& c) {
     c.x[0] = 0;
 }
 
-void ldn_get_network_info(CPU& c) {
+void ldn_get_network_info_only(CPU& c) {
+    std::lock_guard lk(g_ldn.mu);
+    if (c.x[0]) {
+        const uint8_t* raw = reinterpret_cast<const uint8_t*>(&g_ldn.net);
+        for (size_t i = 0; i < sizeof(LdnNetworkInfo); ++i) st<uint8_t>(c.x[0] + i, raw[i]);
+    }
+    c.x[0] = 0;
+}
+
+void ldn_get_network_info_updates(CPU& c) {
     std::lock_guard lk(g_ldn.mu);
     if (c.x[0]) {
         const uint8_t* raw = reinterpret_cast<const uint8_t*>(&g_ldn.net);
@@ -667,8 +687,54 @@ void ldn_get_ipv4(CPU& c) {
     std::lock_guard lk(g_ldn.mu);
     if (lobby::active()) g_ldn.local_ip = lobby::status().virtual_ip_be;
     else if (!g_ldn.local_ip) g_ldn.local_ip = detect_local_ipv4();
-    if (c.x[0]) st<uint32_t>(c.x[0], g_ldn.local_ip);
-    if (c.x[1]) st<uint32_t>(c.x[1], 0x00FFFFFFu);  // 255.255.255.0
+    // nn::ldn::Ipv4Address and SubnetMask use host byte order: (a<<24)|(b<<16)|(c<<8)|d.
+    if (c.x[0]) st<uint32_t>(c.x[0], ntohl(g_ldn.local_ip));
+    if (c.x[1]) st<uint32_t>(c.x[1], 0xFFFFFF00u);  // 255.255.255.0
+    c.x[0] = 0;
+}
+
+void ldn_get_security_parameter(CPU& c) {
+    // GetSecurityParameter(SecurityParameter* outParam) — 32 bytes (16B data + 16B sessionId)
+    std::lock_guard lk(g_ldn.mu);
+    if (c.x[0]) {
+        for (size_t i = 0; i < 16; ++i) {
+            st<uint8_t>(c.x[0] + i, g_ldn.net.security_param[i]);
+            st<uint8_t>(c.x[0] + 16 + i, g_ldn.net.session_id[i]);
+        }
+    }
+    c.x[0] = 0;
+}
+
+void ldn_get_network_config(CPU& c) {
+    // GetNetworkConfig(NetworkConfig* outConfig) — 32 bytes
+    std::lock_guard lk(g_ldn.mu);
+    if (c.x[0]) {
+        uint8_t buf[32]{};
+        std::memcpy(buf + 0, &g_ldn.net.local_comm_id, 8);
+        std::memcpy(buf + 10, &g_ldn.net.scene_id, 2);
+        std::memcpy(buf + 16, &g_ldn.net.channel, 2);
+        buf[18] = g_ldn.net.node_count_max;
+        std::memcpy(buf + 20, &g_ldn.net.nodes[0].local_comm_version, 2);
+        for (size_t i = 0; i < 32; ++i) st<uint8_t>(c.x[0] + i, buf[i]);
+    }
+    c.x[0] = 0;
+}
+
+void ldn_attach_state_change_event(CPU& c) {
+    // AttachStateChangeEvent(nn::os::SystemEventType* outEvent)
+    const uint64_t ev = c.x[0];
+    if (ev) {
+        const uint64_t create = find_symbol("_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb");
+        if (create) {
+            uint64_t saved[8];
+            for (int k = 0; k < 8; ++k) saved[k] = c.x[k];
+            c.x[0] = ev;
+            c.x[1] = 1;  // EventClearMode_AutoClear
+            c.x[2] = 0;  // interProcess = false
+            call(c, create);
+            for (int k = 0; k < 8; ++k) c.x[k] = saved[k];
+        }
+    }
     c.x[0] = 0;
 }
 
@@ -676,6 +742,11 @@ void ldn_ok(CPU& c) { c.x[0] = 0; }
 void ldn_nop(CPU&) {}
 
 }  // namespace
+
+bool ldn_is_active() {
+    std::lock_guard lk(g_ldn.mu);
+    return g_ldn.state != LdnState::None;
+}
 
 void ldn_ui_status(std::string& state, std::string& local_ip, uint16_t& port, int& players, int& max_players,
                    std::string& peer) {
@@ -725,13 +796,15 @@ NX_HLE("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10Us
 NX_HLE("_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEi", ldn_connect);
 NX_HLE("_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE", ldn_connect);
 NX_HLE("_ZN2nn3ldn10DisconnectEv", ldn_disconnect);
-NX_HLE("_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE", ldn_get_network_info);
-NX_HLE("_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoEPNS0_16NodeLatestUpdateEi", ldn_get_network_info);
-NX_HLE("_ZN2nn3ldn24GetNetworkInfoForMonitorEPNS0_11NetworkInfoE", ldn_get_network_info);
+NX_HLE("_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE", ldn_get_network_info_only);
+NX_HLE("_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoEPNS0_16NodeLatestUpdateEi", ldn_get_network_info_updates);
+NX_HLE("_ZN2nn3ldn24GetNetworkInfoForMonitorEPNS0_11NetworkInfoE", ldn_get_network_info_only);
 NX_HLE("_ZN2nn3ldn14GetIpv4AddressEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE", ldn_get_ipv4);
 NX_HLE("_ZN2nn3ldn24GetIpv4AddressForMonitorEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE", ldn_get_ipv4);
 NX_HLE("_ZN2nn3ldn19GetDisconnectReasonEv", ldn_ok);
-NX_HLE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ldn_ok);
+NX_HLE("_ZN2nn3ldn20GetSecurityParameterEPNS0_17SecurityParameterE", ldn_get_security_parameter);
+NX_HLE("_ZN2nn3ldn16GetNetworkConfigEPNS0_13NetworkConfigE", ldn_get_network_config);
+NX_HLE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ldn_attach_state_change_event);
 NX_HLE("_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE", ldn_ok);
 NX_HLE("_ZN2nn3ldn16SetOperationModeENS0_13OperationModeE", ldn_ok);
 NX_HLE("_ZN2nn3ldn32SetWirelessControllerRestrictionENS0_29WirelessControllerRestrictionE", ldn_ok);

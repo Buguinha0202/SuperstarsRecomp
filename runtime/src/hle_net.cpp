@@ -397,6 +397,7 @@ namespace nx {
 
 void request_thread_dump_in_ms(uint64_t ms);
 void backtrace(CPU& c);
+bool ldn_is_active();
 
 namespace {
 
@@ -566,7 +567,7 @@ void sock_init(CPU& c) {
 }
 
 void sock_socket(CPU& c) {
-    if (!net::online_enabled()) {
+    if (!net::online_enabled() && !lobby::active() && !ldn_is_active()) {
         net::g_last_errno = 50;
         c.x[0] = uint64_t(-1);
         return;
@@ -1234,7 +1235,7 @@ void sock_setsockopt(CPU& c) {
 }
 
 void sock_poll(CPU& c) {
-    if (!net::online_enabled() && !lobby::active()) {
+    if (!net::online_enabled() && !lobby::active() && !ldn_is_active()) {
         net::g_last_errno = 50;
         c.x[0] = uint64_t(-1);
         return;
@@ -1341,11 +1342,12 @@ void sock_poll(CPU& c) {
 }
 
 void sock_eventfd(CPU& c) {
-    if (!net::online_enabled()) {
+    if (!net::online_enabled() && !lobby::active() && !ldn_is_active()) {
         net::g_last_errno = 50;
         c.x[0] = uint64_t(-1);
         return;
     }
+    net::ensure_wsa();
     const uint64_t initval = c.x[0];
     const int flags = int(int32_t(c.x[1]));
     const bool nonblock = (flags & 0x3) != 0;  // 0x1 (O_NONBLOCK/EFD) or 0x2 (nn::socket::EventFdFlags::Nonblock)

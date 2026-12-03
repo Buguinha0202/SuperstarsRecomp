@@ -549,6 +549,9 @@ int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface
     return ok ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
 }
 
+void set_thread_low_priority() { (void)::nice(5); }
+void set_thread_high_priority() { (void)::nice(-5); }
+
 }  // namespace nx::plat
 
 // ---- crash handler and entry ----------------------------------------------------------------------------------
@@ -803,5 +806,8 @@ bool upgrade_button_font(const std::string& out_path) {
     if (waitpid(pid, &status, 0) < 0) return false;
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
+
+void set_thread_low_priority() { (void)::nice(5); }
+void set_thread_high_priority() { (void)::nice(-5); }
 
 }  // namespace nx::plat
