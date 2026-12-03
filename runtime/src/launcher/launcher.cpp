@@ -2463,7 +2463,7 @@ void mps_screen(float w, float h) {
         return;
     }
 
-    // Top-right floating glass pills: Status badge (clickable -> Game Files) + Theme toggle
+    // Top-right floating glass pills: Updates + Status badge (clickable -> Game Files) + Theme toggle
     {
         const ImU32 sc = ready ? th.good : th.warn;
         char st_buf[64];
@@ -2473,14 +2473,46 @@ void mps_screen(float w, float h) {
         } else {
             std::snprintf(st_buf, sizeof st_buf, "Setup required");
         }
+        const std::string upd_ver = updates_available_version();
+        const bool has_upd = !upd_ver.empty();
+        char upd_buf[64];
+        if (has_upd) std::snprintf(upd_buf, sizeof upd_buf, "Update  ·  v%s", upd_ver.c_str());
+        else std::snprintf(upd_buf, sizeof upd_buf, "Updates");
+
         const float pill_h = 38 * k, btn_fs = ImGui::GetFontSize() * 0.80f;
         const ImVec2 sts = ui::body()->CalcTextSizeA(btn_fs, FLT_MAX, 0, st_buf);
+        const ImVec2 uts = ui::body()->CalcTextSizeA(btn_fs, FLT_MAX, 0, upd_buf);
         const ImVec2 tts = ui::body()->CalcTextSizeA(btn_fs, FLT_MAX, 0, th.name);
         const float status_w = 16 * k * 2 + 16 * k + 8 * k + sts.x;
+        const float upd_w = 14 * k * 2 + (has_upd ? 16 * k + 6 * k : 0.0f) + uts.x;
         const float theme_w = 14 * k * 2 + 11 * k + 8 * k + tts.x;
         const float top_y = margin * 0.72f;
         const float theme_x = w - margin - theme_w;
         const float status_x = theme_x - 12 * k - status_w;
+        const float upd_x = status_x - 12 * k - upd_w;
+
+        ImGui::SetCursorPos({upd_x, top_y});
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+        if (ImGui::InvisibleButton("##updates_pill", {upd_w, pill_h})) {
+            g->mps_view = 3;
+            g->browse = 0;
+            rows::focus_first();
+        }
+        ImGui::PopStyleColor();
+        const bool uh = ImGui::IsItemHovered();
+        const ImU32 ubg = has_upd
+                              ? (uh ? IM_COL32(72, 54, 14, 236) : IM_COL32(48, 36, 10, 218))
+                              : (uh ? IM_COL32(18, 34, 78, 224) : IM_COL32(8, 16, 40, 198));
+        const ImU32 ubd = has_upd ? th.accent : (uh ? th.accent : IM_COL32(160, 200, 255, 58));
+        dl->AddRectFilled({upd_x, top_y}, {upd_x + upd_w, top_y + pill_h}, ui::fade(ubg), pill_h * 0.5f);
+        dl->AddRect({upd_x, top_y}, {upd_x + upd_w, top_y + pill_h}, ui::fade(ubd), pill_h * 0.5f, 0,
+                    std::max(1.0f, (has_upd ? 1.5f : 1.0f) * k));
+        if (has_upd) {
+            draw_star5(dl, {upd_x + 14 * k + 6 * k, top_y + pill_h * 0.5f}, 6.5f * k, 3.0f * k, th.accent);
+        }
+        const float upd_tx = upd_x + 14 * k + (has_upd ? 16 * k + 6 * k : 0.0f);
+        dl->AddText(ui::body(), btn_fs, {upd_tx, top_y + (pill_h - uts.y) * 0.5f},
+                    ui::fade(has_upd ? th.accent : th.text), upd_buf);
 
         ImGui::SetCursorPos({status_x, top_y});
         ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
@@ -2613,7 +2645,7 @@ void mps_screen(float w, float h) {
 
         if (mps_hero_button("quit", "Quit", "", IconQuit, btn_w, 50 * k, k, false,
                             want_focus && g->mps_home_focus_idx == 4, foc)) {
-            g->quit = true;
+            if (!updates_busy()) g->quit = true;
         }
         if (foc) g->mps_home_focus_idx = 4;
 
@@ -2677,7 +2709,7 @@ void mps_screen(float w, float h) {
         }
 
         ImGui::SameLine(0, 20 * k);
-        const char* title = g->mps_view == 1 ? "GAME FILES" : "PROFILES & MODS";
+        const char* title = g->mps_view == 1 ? "GAME FILES" : (g->mps_view == 2 ? "PROFILES & MODS" : "UPDATES");
         const ImVec2 tp = ImGui::GetCursorScreenPos();
         dl->AddText(ui::title(), 38 * k, {tp.x, tp.y + 1 * k}, ui::fade(th.text), title);
         ImGui::Dummy({300 * k, back_h});
@@ -2692,7 +2724,8 @@ void mps_screen(float w, float h) {
         ImGui::SetCursorPos({px + pad_x, body_y});
         ImGui::BeginChild("##mps_subpage", {panel_w - 2 * pad_x, body_h}, ImGuiChildFlags_NavFlattened);
         if (g->mps_view == 1) page_files();
-        else page_mods();
+        else if (g->mps_view == 2) page_mods();
+        else page_updates(k);
         ImGui::EndChild();
     }
 
