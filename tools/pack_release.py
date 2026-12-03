@@ -271,6 +271,7 @@ def recomplauncher_json(version, repo, bundled_python):
                     {"type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"]},
                     {"type": "folder"},
                 ],
+                "check": {"ids": ["01006FE013472000"]},
             },
             {
                 "id": "keys",
