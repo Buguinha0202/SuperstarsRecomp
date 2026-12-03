@@ -175,12 +175,20 @@ jobs:
 
           Native PC static recompilation of **Mario Party Superstars** (v1.0.0 / v1.1.0 / v1.1.1) powered by a Vulkan NVN backend, with built-in HD launcher, Online Lobby & Relay multiplayer, and full **RecompLauncher** support.
 
-          ### Highlights
-          - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames (supports **v1.0.0, v1.1.0, and v1.1.1**).
-          - **Local Play, LAN & Online Lobby (`F1 → Online`):** Fixed `nn::ldn` room creation/joining (`NetworkInfo` layout, host byte-order IPv4/subnet, `GetSecurityParameter`, `GetNetworkConfig`, `AttachStateChangeEvent`, and automatic UDP sockets in Local Play). Supports LAN, Direct Host IP (Radmin VPN / ZeroTier / Tailscale), and `tools/lobby_server.py` UDP relay.
+          ### What's New & Fixed in v$ver
+          - **Local Play, LAN & Online Lobby Multiplayer Fixed (`F1 → Online`):**
+            - Fixed **Create Room** and **Join Room** crashes and timeouts in Local Play (exact `nn::ldn::NetworkInfo` struct layout, host byte-order IPv4/subnet mask, `GetNetworkInfo` overload separation, `GetSecurityParameter`, `GetNetworkConfig`, and `StateChangeEvent` kernel signaling when players join/leave).
+            - Fixed room discovery (`nn::ldn::Scan` argument order, directed subnet broadcast + loopback discovery, and `session_id` deduplication so rooms appear cleanly once).
+            - Automatically enabled UDP/poll/eventfd sockets while Local Play / LDN is active, plus virtual lobby port fallback so multiple instances work seamlessly through `tools/lobby_server.py`.
+          - **Built-In Launcher Updates (`Updates` button & panel):** Added a dedicated **Updates** pill/panel directly inside the Mario Party Superstars launcher (highlights automatically when a new GitHub release is available and updates in-place **without touching `data/` or recompiling your game**).
+          - **Linux / Steam Deck CI Build Fixed:** Added missing `libxtst-dev` / `libxkbcommon-x11-dev` build dependencies and Linux thread priority implementations for native `AppImage` and `.tar.gz` releases.
+          - **RecompLauncher Profile Synced:** Updated packaged `recomplauncher.json` to match the root profile (`Frame generation (2x)` + `FXAA` default, removed deprecated `30 FPS` cap).
+
+          ### Core Features
+          - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames (**v1.0.0, v1.1.0, and v1.1.1**).
           - **Real-Time Dynamic Button Prompts:** Crisp vector/Nunito ExtraBold **Nintendo**, **Xbox**, **PlayStation**, and **Keyboard** glyphs in-game, in the launcher, and in the F1 menu — switching automatically on the fly as you use a controller or keyboard.
           - **Optional 2× Frame Generation (120 FPS):** Asynchronous 2-pass optical-flow GPU frame generation (`8×8` RGB block flow + `3×3` median-filtered warp) in `F1 → Video`.
-          - **Major Performance & Graphics Fixes:** Locked 60 FPS pacing across boards and minigames, live internal resolution scaling (900p / 1080p / 1440p / 4K / Native) with 4-tap supersampling, FSR 1 (EASU + RCAS), FXAA / SMAA, and `High (Crisp)` preset.
+          - **Modern PC Graphics:** Locked 60 FPS pacing, live internal resolution scaling (900p / 1080p / 1440p / 4K / Native) with 4-tap supersampling, FSR 1 (EASU + RCAS), FXAA / SMAA, and `High (Crisp)` preset.
           - **One-click setup:** Direct ``.nsp`` / ``.xci`` unpacking via bundled ``nstool`` (with auto-detected ``prod.keys``), **or** extracted ``exefs/`` + ``romfs/`` folder with **no `prod.keys` required**.
           - **No Nintendo game files, keys, shaders, or copyrighted assets are included.**
           "@

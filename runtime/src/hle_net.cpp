@@ -1016,11 +1016,22 @@ void sock_bind(CPU& c) {
     }
     uint8_t vslot_bind = 0;
     if (lobby::is_virtual_ip_be(sin.sin_addr.s_addr, vslot_bind)) sin.sin_addr.s_addr = INADDR_ANY;
-    const int brc = ::bind(s, reinterpret_cast<const sockaddr*>(&sin), sizeof(sin));
+    const uint16_t req_port_be = sin.sin_port;
+    int brc = ::bind(s, reinterpret_cast<const sockaddr*>(&sin), sizeof(sin));
+    bool used_ephemeral_lobby_bind = false;
+    if (brc != 0 && lobby::active() && req_port_be != 0) {
+        // When two instances run on the same PC via Online Lobby Relay, gameplay packets travel
+        // over the virtual 10.114.0.x tunnel keyed by bound_port_be, so fall back to an ephemeral host port.
+        sockaddr_in eph = sin;
+        eph.sin_port = 0;
+        brc = ::bind(s, reinterpret_cast<const sockaddr*>(&eph), sizeof(eph));
+        used_ephemeral_lobby_bind = (brc == 0);
+    }
     static int bind_logs = 0;
     if (bind_logs < 10) {
         ++bind_logs;
-        log("socket: Bind(fd=%d, ip=%#x, port=%u) -> rc=%d", fd, sin.sin_addr.s_addr, ntohs(sin.sin_port), brc);
+        log("socket: Bind(fd=%d, ip=%#x, port=%u%s) -> rc=%d", fd, sin.sin_addr.s_addr, ntohs(req_port_be),
+            used_ephemeral_lobby_bind ? " [lobby-virtual]" : "", brc);
     }
     if (brc != 0) {
         c.x[0] = uint64_t(int64_t(net::capture_host_error()));
@@ -1029,10 +1040,16 @@ void sock_bind(CPU& c) {
     {
         sockaddr_in actual{};
         socklen_t alen = sizeof(actual);
-        if (::getsockname(s, reinterpret_cast<sockaddr*>(&actual), &alen) == 0 && actual.sin_port != 0) {
+        const uint16_t final_port_be =
+            used_ephemeral_lobby_bind
+                ? req_port_be
+                : ((::getsockname(s, reinterpret_cast<sockaddr*>(&actual), &alen) == 0 && actual.sin_port != 0)
+                       ? actual.sin_port
+                       : req_port_be);
+        if (final_port_be != 0) {
             std::lock_guard lk(net::g_net_mu);
             auto it = net::g_fds.find(fd);
-            if (it != net::g_fds.end()) it->second.bound_port_be = actual.sin_port;
+            if (it != net::g_fds.end()) it->second.bound_port_be = final_port_be;
         }
     }
     c.x[0] = 0;

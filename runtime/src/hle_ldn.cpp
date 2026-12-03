@@ -1,12 +1,14 @@
 // nn::ldn (Local Wireless) over UDP LAN Broadcast / Direct Peer (NX_LDN_PORT, NX_LDN_PEER, NX_LDN_IP).
 // Enables Switch Local Wireless multiplayer between PCs on the same LAN or virtual LAN (Radmin VPN / ZeroTier / Hamachi).
 // Gameplay sockets continue over nn::socket (hle_net.cpp) using the real LAN IPv4 addresses exchanged here.
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -31,6 +33,7 @@ constexpr SockFd kInvalidSock = -1;
 #endif
 
 #include <nx/runtime.h>
+#include "kernel.h"
 #include "lobby_client.h"
 
 namespace nx {
@@ -199,6 +202,12 @@ struct LdnContext {
 };
 
 LdnContext g_ldn;
+std::shared_ptr<EventState> g_ldn_event = std::make_shared<EventState>();
+
+void signal_ldn_state_change() {
+    g_ldn_event->signaled = true;
+    notify_all();
+}
 
 void ap_worker() {
     LdnPacket pkt{};
@@ -250,6 +259,7 @@ void ap_worker() {
                 ack.node_id = uint8_t(slot);
                 ack.net = g_ldn.net;
                 send_reply(ack);
+                signal_ldn_state_change();
                 char ipbuf[32]{};
                 in_addr ia{};
                 ia.s_addr = peer_ip;
@@ -263,6 +273,7 @@ void ap_worker() {
                     g_ldn.net.nodes[i].is_connected = 0;
                     if (g_ldn.net.node_count > 1) g_ldn.net.node_count--;
                     g_ldn.node_changes[i] = 2;  // Disconnect
+                    signal_ldn_state_change();
                     log("ldn: %s player slot %d disconnected", via_lobby ? "Lobby" : "LAN", i);
                     break;
                 }
@@ -452,10 +463,10 @@ void ldn_close_station(CPU& c) {
 }
 
 void ldn_scan(CPU& c) {
-    // Scan(NetworkInfo* outBuffer, int* outCount, int channel, const ScanFilter& filter, int bufferCount)
+    // Scan(NetworkInfo* outBuffer, int* outCount, int bufferCount, const ScanFilter& filter, int channel)
     const uint64_t out_buf = c.x[0];
     const uint64_t out_cnt_ptr = c.x[1];
-    const int max_count = std::min<int>(int(c.x[4]), 24);
+    const int max_count = std::min<int>(int(c.x[2]), 24);
     int found = 0;
     ensure_wsa();
     SockFd s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -473,6 +484,16 @@ void ldn_scan(CPU& c) {
         req.magic = kPacketMagic;
         req.type = uint8_t(PacketType::ScanReq);
 
+        std::vector<std::array<uint8_t, 16>> seen_sessions;
+        auto is_dup_session = [&](const uint8_t sid[16]) {
+            for (const auto& s0 : seen_sessions)
+                if (std::memcmp(s0.data(), sid, 16) == 0) return true;
+            std::array<uint8_t, 16> cur{};
+            std::memcpy(cur.data(), sid, 16);
+            seen_sessions.push_back(cur);
+            return false;
+        };
+
         // If connected to an Online Lobby room, query the room host (slot 0) via relay first.
         if (lobby::active()) {
             lobby::send_ldn(0, &req, sizeof(req));
@@ -481,7 +502,8 @@ void ldn_scan(CPU& c) {
             if (lobby::pop_ldn(src_slot, ldata, 350) && ldata.size() >= sizeof(LdnPacket)) {
                 LdnPacket resp{};
                 std::memcpy(&resp, ldata.data(), sizeof(resp));
-                if (resp.magic == kPacketMagic && resp.type == uint8_t(PacketType::ScanResp)) {
+                if (resp.magic == kPacketMagic && resp.type == uint8_t(PacketType::ScanResp) &&
+                    !is_dup_session(resp.net.session_id)) {
                     resp.net.nodes[0].ipv4_address = ntohl(lobby::slot_to_virtual_ip_be(0));
                     const uint8_t* raw = reinterpret_cast<const uint8_t*>(&resp.net);
                     const uint64_t dst = out_buf + uint64_t(found) * sizeof(LdnNetworkInfo);
@@ -498,6 +520,30 @@ void ldn_scan(CPU& c) {
         ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
                  reinterpret_cast<sockaddr*>(&bcast), sizeof(bcast));
 
+        // Also send to directed subnet broadcast (e.g. 192.168.x.255) and loopback (127.0.0.1)
+        // so Windows LAN discovery works reliably across virtual adapters and same-PC testing.
+        uint32_t lip = 0;
+        {
+            std::lock_guard lk(g_ldn.mu);
+            lip = g_ldn.local_ip;
+        }
+        if (lip != 0) {
+            sockaddr_in sbcast{};
+            sbcast.sin_family = AF_INET;
+            sbcast.sin_port = htons(ldn_port());
+            sbcast.sin_addr.s_addr = (lip & 0x00FFFFFFu) | 0xFF000000u;
+            ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
+                     reinterpret_cast<sockaddr*>(&sbcast), sizeof(sbcast));
+        }
+        {
+            sockaddr_in lo{};
+            lo.sin_family = AF_INET;
+            lo.sin_port = htons(ldn_port());
+            inet_pton(AF_INET, "127.0.0.1", &lo.sin_addr);
+            ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
+                     reinterpret_cast<sockaddr*>(&lo), sizeof(lo));
+        }
+
         const std::string direct_ip = lobby::direct_peer();
         if (!direct_ip.empty()) {
             sockaddr_in ucast{};
@@ -509,7 +555,6 @@ void ldn_scan(CPU& c) {
             }
         }
 
-        std::vector<uint32_t> seen_ips;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(260);
         while (found < max_count && std::chrono::steady_clock::now() < deadline) {
             LdnPacket resp{};
@@ -519,12 +564,8 @@ void ldn_scan(CPU& c) {
                                      reinterpret_cast<sockaddr*>(&from), &from_len);
             if (n < int(sizeof(LdnPacket)) || resp.magic != kPacketMagic || resp.type != uint8_t(PacketType::ScanResp))
                 continue;
+            if (is_dup_session(resp.net.session_id)) continue;
             const uint32_t hip = from.sin_addr.s_addr;
-            bool dup = false;
-            for (uint32_t ip : seen_ips)
-                if (ip == hip) dup = true;
-            if (dup) continue;
-            seen_ips.push_back(hip);
             resp.net.nodes[0].ipv4_address = ntohl(hip);
             const uint8_t* raw = reinterpret_cast<const uint8_t*>(&resp.net);
             const uint64_t dst = out_buf + uint64_t(found) * sizeof(LdnNetworkInfo);
@@ -724,14 +765,20 @@ void ldn_attach_state_change_event(CPU& c) {
     // AttachStateChangeEvent(nn::os::SystemEventType* outEvent)
     const uint64_t ev = c.x[0];
     if (ev) {
-        const uint64_t create = find_symbol("_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb");
-        if (create) {
+        const uint64_t attach = find_symbol("_ZN2nn2os17AttachSystemEventEPNS0_15SystemEventTypeEjbjbNS0_14EventClearModeE");
+        if (attach) {
+            auto r = std::make_shared<KEvent>(), w = std::make_shared<KEvent>();
+            r->state = w->state = g_ldn_event;
+            const uint32_t hr = handle_add(r), hw = handle_add(w);
             uint64_t saved[8];
             for (int k = 0; k < 8; ++k) saved[k] = c.x[k];
             c.x[0] = ev;
-            c.x[1] = 1;  // EventClearMode_AutoClear
-            c.x[2] = 0;  // interProcess = false
-            call(c, create);
+            c.x[1] = hr;
+            c.x[2] = 1;
+            c.x[3] = hw;
+            c.x[4] = 1;
+            c.x[5] = 1;  // EventClearMode_AutoClear
+            call(c, attach);
             for (int k = 0; k < 8; ++k) c.x[k] = saved[k];
         }
     }
