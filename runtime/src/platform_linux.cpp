@@ -549,8 +549,6 @@ int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface
     return ok ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
 }
 
-void set_thread_low_priority() { (void)::nice(5); }
-void set_thread_high_priority() { (void)::nice(-5); }
 
 }  // namespace nx::plat
 
