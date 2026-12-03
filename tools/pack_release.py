@@ -243,7 +243,7 @@ def pack_kit(kit, a):
 
 def recomplauncher_json(version, repo, bundled_python):
     """RecompLauncher's setup profile (docs/DEVELOPERS.md & docs/SETUP-INPUTS.md): accepts a Switch .nsp/.xci
-    (with shared switch.prod-keys) or an already-extracted exefs/romfs folder, runs our headless setup once,
+    (with the player's prod.keys, picked for this game) or an already-extracted exefs/romfs folder, runs our headless setup once,
     then starts the program to play (--play)."""
     exe = f"{GAME}.exe" if WIN else GAME
     if WIN:
@@ -276,7 +276,7 @@ def recomplauncher_json(version, repo, bundled_python):
                 "id": "keys",
                 "label": "Nintendo Switch prod.keys",
                 "role": "key",
-                "shared": "switch.prod-keys",
+                "formats": [{"type": "file", "extensions": ["keys"]}],
             },
         ],
         "prepare": {
