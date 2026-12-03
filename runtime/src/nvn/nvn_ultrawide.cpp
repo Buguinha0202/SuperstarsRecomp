@@ -315,10 +315,12 @@ bool uw_fragcoord_x_on() {
 
 namespace {
 enum : uint32_t {
-    OpEntryPoint = 15, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypePointer = 32, OpSpecConstant = 50,
-    OpFunction = 54, OpFunctionEnd = 56, OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65,
-    OpDecorate = 71, OpMemberDecorate = 72, OpCompositeExtract = 81, OpCompositeInsert = 82, OpConstant = 43,
-    OpFAdd = 129, OpFMul = 133, OpFDiv = 136, OpReturn = 253, OpStructType = 30,
+    OpEntryPoint = 15, OpTypeBool = 20, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypePointer = 32,
+    OpSpecConstant = 50, OpFunction = 54, OpFunctionParameter = 55, OpFunctionEnd = 56, OpFunctionCall = 57,
+    OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72,
+    OpCompositeExtract = 81, OpCompositeInsert = 82, OpImageQuerySizeLod = 103, OpImageQuerySize = 104, OpConstant = 43,
+    OpIAdd = 128, OpFAdd = 129, OpFMul = 133, OpFDiv = 136, OpSelect = 169, OpIEqual = 170,
+    OpReturn = 253, OpStructType = 30,
     DecorationBuiltIn = 11, DecorationSpecId = 1, DecorationBinding = 33, DecorationDescriptorSet = 34,
     BuiltInPosition = 0, BuiltInFragCoord = 15, StorageUniform = 2, StorageOutput = 3,
     ModelVertex = 0, ModelFragment = 4,
@@ -432,7 +434,7 @@ bool patch_fragcoord_x_scale(const std::vector<uint32_t>& in, std::vector<uint32
         i += len;
     }
 
-    uint32_t bound = in[3], fc_var = 0, f32 = 0, i32 = 0, u32 = 0, v4f = 0, ptr_uniform_f32 = 0;
+    uint32_t bound = in[3], entry = 0, fc_var = 0, bool_t = 0, f32 = 0, i32 = 0, u32 = 0, v4f = 0, ptr_uniform_f32 = 0;
     bool is_fragment = false;
     std::unordered_map<uint32_t, uint32_t> dec_set, dec_bind, int_const, i32_const;
     std::unordered_map<uint32_t, std::vector<uint32_t>> struct_members;
@@ -443,10 +445,13 @@ bool patch_fragcoord_x_scale(const std::vector<uint32_t>& in, std::vector<uint32
         const uint32_t* w = &in[n.at];
         if (n.op == OpEntryPoint && n.len >= 3 && w[1] == ModelFragment) {
             is_fragment = true;
+            entry = w[2];
         } else if (n.op == OpDecorate && n.len >= 4) {
             if (w[2] == DecorationBuiltIn && w[3] == BuiltInFragCoord) fc_var = w[1];
             else if (w[2] == DecorationDescriptorSet) dec_set[w[1]] = w[3];
             else if (w[2] == DecorationBinding) dec_bind[w[1]] = w[3];
+        } else if (n.op == OpTypeBool && n.len == 2) {
+            bool_t = w[1];
         } else if (n.op == OpTypeFloat && n.len == 3 && w[2] == 32) {
             f32 = w[1];
         } else if (n.op == OpTypeInt && n.len == 4 && w[2] == 32) {
@@ -479,7 +484,7 @@ bool patch_fragcoord_x_scale(const std::vector<uint32_t>& in, std::vector<uint32
         auto pt = ptr_pointee.find(w[1]);
         if (pt == ptr_pointee.end() || pt->second.first != StorageUniform) continue;
         auto sm = struct_members.find(pt->second.second);
-        if (sm != struct_members.end() && sm->second.size() > 3 && sm->second[3] == v4f) {
+        if (sm != struct_members.end() && sm->second.size() > 5 && sm->second[3] == v4f) {
             sb_var = w[2];
             break;
         }
@@ -493,57 +498,117 @@ bool patch_fragcoord_x_scale(const std::vector<uint32_t>& in, std::vector<uint32
     };
     std::unordered_map<uint32_t, AccessChain> ac;
     std::unordered_map<uint32_t, uint32_t> ld;
-    std::unordered_set<uint32_t> fc_x_vals;
+    std::unordered_set<uint32_t> fc_x_vals, fc_x_vars;
+    std::unordered_set<uint32_t> rs0_vals, rs0_vars;
     std::unordered_set<size_t> target_fdivs;
+
+    // Also locate Ryujinx's ApplyScale(int* coord, int* tex_idx, int* is_y) helper function:
+    // inside it, `idx = OpIAdd(1, OpLoad(tex_idx))` indexes support_buffer.render_scale[idx].
+    // For X (is_y == 0), select base 33 instead of 1 so X reads render_scale[33 + tex_idx] (= s * uw_factor()).
+    struct ApplyScalePatch {
+        size_t iadd_at = 0;
+        uint32_t tex_idx_val = 0;
+        uint32_t is_y_param = 0;
+    };
+    std::unordered_map<size_t, ApplyScalePatch> apply_scale_patches;
+
+    uint32_t cur_fn = 0;
+    std::vector<uint32_t> fn_params;
+    size_t fn_iadd_at = 0;
+    uint32_t fn_iadd_tex_val = 0;
+    bool fn_reads_sb5 = false;
+
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
-        if (n.op == OpAccessChain && (n.len == 5 || n.len == 6)) {
-            auto i0 = int_const.find(w[4]);
-            if (i0 == int_const.end()) continue;
-            AccessChain chain{w[3], n.len - 4, {i0->second, 0}};
-            if (n.len == 6) {
-                auto i1 = int_const.find(w[5]);
-                if (i1 == int_const.end()) continue;
-                chain.idx[1] = i1->second;
+        if (n.op == OpFunction && n.len >= 3) {
+            cur_fn = w[2];
+            fn_params.clear();
+            fn_iadd_at = 0;
+            fn_iadd_tex_val = 0;
+            fn_reads_sb5 = false;
+        } else if (n.op == OpFunctionParameter && n.len >= 3) {
+            fn_params.push_back(w[2]);
+        } else if (n.op == OpFunctionEnd) {
+            if (cur_fn && cur_fn != entry && fn_params.size() == 3 && fn_iadd_at && fn_reads_sb5) {
+                apply_scale_patches[fn_iadd_at] = {fn_iadd_at, fn_iadd_tex_val, fn_params[2]};
             }
-            ac[w[2]] = chain;
+            cur_fn = 0;
+        } else if (n.op == OpAccessChain && (n.len == 5 || n.len == 6)) {
+            auto i0 = int_const.find(w[4]);
+            if (i0 != int_const.end()) {
+                AccessChain chain{w[3], n.len - 4, {i0->second, 0}};
+                if (n.len == 6) {
+                    auto i1 = int_const.find(w[5]);
+                    if (i1 != int_const.end()) chain.idx[1] = i1->second;
+                    else chain.count = 1;
+                }
+                ac[w[2]] = chain;
+                if (cur_fn != entry && w[3] == sb_var && i0->second == 5) fn_reads_sb5 = true;
+            }
         } else if (n.op == OpLoad && n.len >= 4) {
             ld[w[2]] = w[3];
-            auto a = ac.find(w[3]);
-            if (a != ac.end() && a->second.base == fc_var && a->second.count == 1 && a->second.idx[0] == 0)
+            if (fc_x_vars.count(w[3])) {
                 fc_x_vals.insert(w[2]);
-        } else if (n.op == OpFDiv && n.len == 5 && w[1] == f32 && fc_x_vals.count(w[3])) {
-            auto l = ld.find(w[4]);
-            if (l == ld.end()) continue;
-            auto a = ac.find(l->second);
-            if (a != ac.end() && a->second.base == sb_var && a->second.count == 2 && a->second.idx[0] == 5 &&
-                a->second.idx[1] == 0) {
-                target_fdivs.insert(n.at);
+            } else if (rs0_vars.count(w[3])) {
+                rs0_vals.insert(w[2]);
+            } else if (auto a = ac.find(w[3]); a != ac.end()) {
+                if (a->second.base == fc_var && a->second.count == 1 && a->second.idx[0] == 0)
+                    fc_x_vals.insert(w[2]);
+                else if (a->second.base == sb_var && a->second.count == 2 && a->second.idx[0] == 5 &&
+                         a->second.idx[1] == 0)
+                    rs0_vals.insert(w[2]);
             }
+        } else if (n.op == OpStore && n.len >= 3) {
+            if (fc_x_vals.count(w[2])) fc_x_vars.insert(w[1]);
+            else fc_x_vars.erase(w[1]);
+            if (rs0_vals.count(w[2])) rs0_vars.insert(w[1]);
+            else rs0_vars.erase(w[1]);
+        } else if (n.op == OpIAdd && n.len == 5 && cur_fn != entry && fn_params.size() == 3 && !fn_iadd_at) {
+            auto c3 = int_const.find(w[3]);
+            auto c4 = int_const.find(w[4]);
+            auto l3 = ld.find(w[3]);
+            auto l4 = ld.find(w[4]);
+            if (c3 != int_const.end() && c3->second == 1 && l4 != ld.end() && l4->second == fn_params[1]) {
+                fn_iadd_at = n.at;
+                fn_iadd_tex_val = w[4];
+            } else if (c4 != int_const.end() && c4->second == 1 && l3 != ld.end() && l3->second == fn_params[1]) {
+                fn_iadd_at = n.at;
+                fn_iadd_tex_val = w[3];
+            }
+        } else if (n.op == OpFDiv && n.len == 5 && w[1] == f32 && fc_x_vals.count(w[3]) && rs0_vals.count(w[4])) {
+            target_fdivs.insert(n.at);
         }
     }
-    if (target_fdivs.empty()) return false;
+    if (target_fdivs.empty() && apply_scale_patches.empty()) return false;
 
     std::vector<uint32_t> globals;
+    if (!bool_t && !apply_scale_patches.empty()) {
+        bool_t = bound++;
+        globals.insert(globals.end(), {(2u << 16) | OpTypeBool, bool_t});
+    }
     if (!i32) {
         i32 = bound++;
         globals.insert(globals.end(), {(4u << 16) | OpTypeInt, i32, 32, 1});
     }
-    if (!ptr_uniform_f32) {
+    if (!ptr_uniform_f32 && !target_fdivs.empty()) {
         ptr_uniform_f32 = bound++;
         globals.insert(globals.end(), {(4u << 16) | OpTypePointer, ptr_uniform_f32, StorageUniform, f32});
     }
     auto find_or_add_i32 = [&](uint32_t val) {
         if (auto it = i32_const.find(val); it != i32_const.end()) return it->second;
         const uint32_t id = bound++;
+        i32_const[val] = id;
         globals.insert(globals.end(), {(4u << 16) | OpConstant, i32, id, val});
         return id;
     };
-    const uint32_t c3 = find_or_add_i32(3);
-    const uint32_t c2 = find_or_add_i32(2);
+    const uint32_t c0 = apply_scale_patches.empty() ? 0 : find_or_add_i32(0);
+    const uint32_t c1 = apply_scale_patches.empty() ? 0 : find_or_add_i32(1);
+    const uint32_t c33 = apply_scale_patches.empty() ? 0 : find_or_add_i32(33);
+    const uint32_t c3 = target_fdivs.empty() ? 0 : find_or_add_i32(3);
+    const uint32_t c2 = target_fdivs.empty() ? 0 : find_or_add_i32(2);
 
     out.clear();
-    out.reserve(in.size() + globals.size() + target_fdivs.size() * 10);
+    out.reserve(in.size() + globals.size() + target_fdivs.size() * 10 + apply_scale_patches.size() * 20);
     out.insert(out.end(), in.begin(), in.begin() + 5);
     for (const Inst& n : insts) {
         if (n.at == first_function && !globals.empty()) out.insert(out.end(), globals.begin(), globals.end());
@@ -554,6 +619,16 @@ bool patch_fragcoord_x_scale(const std::vector<uint32_t>& in, std::vector<uint32
             out.insert(out.end(), {(6u << 16) | OpAccessChain, ptr_uniform_f32, ptr_id, sb_var, c3, c2,
                                    (4u << 16) | OpLoad, f32, scale_id, ptr_id,
                                    w[0], w[1], w[2], w[3], scale_id});
+        } else if (auto it = apply_scale_patches.find(n.at); it != apply_scale_patches.end()) {
+            const uint32_t isy_id = bound++;
+            const uint32_t eq_id = bound++;
+            const uint32_t base_id = bound++;
+            out.insert(out.end(), {
+                (4u << 16) | OpLoad, i32, isy_id, it->second.is_y_param,
+                (5u << 16) | OpIEqual, bool_t, eq_id, isy_id, c0,
+                (6u << 16) | OpSelect, i32, base_id, eq_id, c33, c1,
+                w[0], w[1], w[2], base_id, it->second.tex_idx_val,
+            });
         } else {
             out.insert(out.end(), w, w + n.len);
         }
@@ -561,7 +636,157 @@ bool patch_fragcoord_x_scale(const std::vector<uint32_t>& in, std::vector<uint32
     out[3] = bound;
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true, std::memory_order_relaxed))
-        log("nvn: ultrawide: fragment gl_FragCoord.x scaling enabled (NX_UW_FRAGCOORD_X=0 to disable)");
+        log("nvn: ultrawide: fragment gl_FragCoord.x + ApplyScale X scaling enabled (NX_UW_FRAGCOORD_X=0 to disable)");
+    return true;
+}
+
+bool patch_vs_query_size_x(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
+    if (in.size() < 5) return false;
+    struct Inst { size_t at; uint32_t op, len; };
+    std::vector<Inst> insts;
+    insts.reserve(in.size() / 3);
+    for (size_t i = 5; i < in.size();) {
+        const uint32_t len = in[i] >> 16;
+        if (!len || i + len > in.size()) return false;
+        insts.push_back({i, in[i] & 0xffff, len});
+        i += len;
+    }
+
+    uint32_t bound = in[3], entry = 0, f32 = 0, i32 = 0, u32 = 0, v4f = 0;
+    bool is_vertex = false;
+    std::unordered_map<uint32_t, uint32_t> dec_set, dec_bind, int_const, i32_const;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> struct_members;
+    std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> ptr_pointee;
+    size_t first_function = in.size();
+
+    for (const Inst& n : insts) {
+        const uint32_t* w = &in[n.at];
+        if (n.op == OpEntryPoint && n.len >= 3 && w[1] == ModelVertex) {
+            is_vertex = true;
+            entry = w[2];
+        } else if (n.op == OpDecorate && n.len >= 4) {
+            if (w[2] == DecorationDescriptorSet) dec_set[w[1]] = w[3];
+            else if (w[2] == DecorationBinding) dec_bind[w[1]] = w[3];
+        } else if (n.op == OpTypeFloat && n.len == 3 && w[2] == 32) {
+            f32 = w[1];
+        } else if (n.op == OpTypeInt && n.len == 4 && w[2] == 32) {
+            if (w[3] == 1) i32 = w[1];
+            else if (w[3] == 0) u32 = w[1];
+        } else if (n.op == OpTypeVector && n.len == 4 && f32 && w[2] == f32 && w[3] == 4) {
+            v4f = w[1];
+        } else if (n.op == OpStructType && n.len >= 2) {
+            struct_members.emplace(w[1], std::vector<uint32_t>(w + 2, w + n.len));
+        } else if (n.op == OpTypePointer && n.len == 4) {
+            ptr_pointee[w[1]] = {w[2], w[3]};
+        } else if (n.op == OpConstant && n.len == 4 && ((i32 && w[1] == i32) || (u32 && w[1] == u32))) {
+            int_const[w[2]] = w[3];
+            if (i32 && w[1] == i32) i32_const[w[3]] = w[2];
+        } else if (n.op == OpFunction && first_function == in.size()) {
+            first_function = n.at;
+        }
+    }
+    if (!is_vertex || !i32 || !v4f || first_function == in.size()) return false;
+
+    uint32_t sb_var = 0;
+    for (const Inst& n : insts) {
+        const uint32_t* w = &in[n.at];
+        if (n.op != OpVariable || n.len < 4 || w[3] != StorageUniform) continue;
+        auto b = dec_bind.find(w[2]);
+        if (b == dec_bind.end() || b->second != 0) continue;
+        auto s = dec_set.find(w[2]);
+        if (s != dec_set.end() && s->second != 0) continue;
+        auto pt = ptr_pointee.find(w[1]);
+        if (pt == ptr_pointee.end() || pt->second.first != StorageUniform) continue;
+        auto sm = struct_members.find(pt->second.second);
+        if (sm != struct_members.end() && sm->second.size() > 5 && sm->second[3] == v4f) {
+            sb_var = w[2];
+            break;
+        }
+    }
+    if (!sb_var) return false;
+
+    // Pass 1: locate Ryujinx's UnapplyScale(int* dim, int* tex_idx) helper in this vertex shader.
+    std::unordered_set<uint32_t> unapply_fns;
+    uint32_t cur_fn = 0;
+    int fn_param_count = 0;
+    bool fn_reads_sb4 = false, fn_reads_sb5 = false, fn_has_fdiv = false;
+    for (const Inst& n : insts) {
+        const uint32_t* w = &in[n.at];
+        if (n.op == OpFunction && n.len >= 3) {
+            cur_fn = w[2];
+            fn_param_count = 0;
+            fn_reads_sb4 = fn_reads_sb5 = fn_has_fdiv = false;
+        } else if (n.op == OpFunctionParameter) {
+            fn_param_count++;
+        } else if (n.op == OpFunctionEnd) {
+            if (cur_fn && cur_fn != entry && fn_param_count == 2 && fn_reads_sb4 && fn_reads_sb5 && fn_has_fdiv)
+                unapply_fns.insert(cur_fn);
+            cur_fn = 0;
+        } else if (cur_fn && cur_fn != entry) {
+            if (n.op == OpAccessChain && n.len >= 5 && w[3] == sb_var) {
+                auto i0 = int_const.find(w[4]);
+                if (i0 != int_const.end()) {
+                    if (i0->second == 4) fn_reads_sb4 = true;
+                    if (i0->second == 5) fn_reads_sb5 = true;
+                }
+            } else if (n.op == OpFDiv) {
+                fn_has_fdiv = true;
+            }
+        }
+    }
+    if (unapply_fns.empty()) return false;
+
+    // Pass 2: find OpFunctionCall(UnapplyScale, dim_x_ptr, tex_idx_ptr) where dim_x came from
+    // OpCompositeExtract(OpImageQuerySize[Lod](...), 0).
+    std::unordered_set<uint32_t> query_res, qx_vals, qx_vars;
+    std::unordered_map<size_t, uint32_t> patch_calls;  // call instruction offset -> tex_idx_ptr
+    for (const Inst& n : insts) {
+        const uint32_t* w = &in[n.at];
+        if (n.op == OpImageQuerySizeLod || n.op == OpImageQuerySize) {
+            if (n.len >= 4) query_res.insert(w[2]);
+        } else if (n.op == OpCompositeExtract && n.len >= 5) {
+            if (query_res.count(w[3]) && w[4] == 0) qx_vals.insert(w[2]);
+        } else if (n.op == OpLoad && n.len >= 4) {
+            if (qx_vars.count(w[3])) qx_vals.insert(w[2]);
+        } else if (n.op == OpStore && n.len >= 3) {
+            if (qx_vals.count(w[2])) qx_vars.insert(w[1]);
+            else qx_vars.erase(w[1]);
+        } else if (n.op == OpFunctionCall && n.len == 6) {
+            if (unapply_fns.count(w[3]) && qx_vars.count(w[4])) patch_calls[n.at] = w[5];
+        }
+    }
+    if (patch_calls.empty()) return false;
+
+    std::vector<uint32_t> globals;
+    uint32_t c32 = 0;
+    if (auto it = i32_const.find(32); it != i32_const.end()) {
+        c32 = it->second;
+    } else {
+        c32 = bound++;
+        globals.insert(globals.end(), {(4u << 16) | OpConstant, i32, c32, 32});
+    }
+
+    out.clear();
+    out.reserve(in.size() + globals.size() + patch_calls.size() * 12);
+    out.insert(out.end(), in.begin(), in.begin() + 5);
+    for (const Inst& n : insts) {
+        if (n.at == first_function && !globals.empty()) out.insert(out.end(), globals.begin(), globals.end());
+        const uint32_t* w = &in[n.at];
+        if (auto it = patch_calls.find(n.at); it != patch_calls.end()) {
+            const uint32_t old_idx = bound++;
+            const uint32_t new_idx = bound++;
+            out.insert(out.end(), {
+                (4u << 16) | OpLoad, i32, old_idx, it->second,
+                (5u << 16) | OpIAdd, i32, new_idx, old_idx, c32,
+                (3u << 16) | OpStore, it->second, new_idx,
+            });
+        }
+        out.insert(out.end(), w, w + n.len);
+    }
+    out[3] = bound;
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true, std::memory_order_relaxed))
+        log("nvn: ultrawide: vertex textureSize.x UnapplyScale X scaling enabled");
     return true;
 }
 

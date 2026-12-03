@@ -1,4 +1,4 @@
-name: Build Windows Release
+name: Build Releases (Windows & Linux / Steam Deck)
 
 on:
   push:
@@ -171,26 +171,19 @@ jobs:
           $ver = "${{ steps.ver.outputs.version }}"
           $zip = "C:\mps_release\SuperstarsRecomp-v$ver-Windows-x64.zip"
           $notes = @"
-          ## SuperstarsRecomp v$ver (Windows x64)
+          ## SuperstarsRecomp v$ver (Windows x64 & Linux / Steam Deck)
 
-          Native Windows x86-64 static recompilation of **Mario Party Superstars** (v1.0.0) powered by a Vulkan NVN backend, with built-in HD launcher and full **RecompLauncher** support.
+          Native PC static recompilation of **Mario Party Superstars** (v1.0.0 / v1.1.0 / v1.1.1) powered by a Vulkan NVN backend, with built-in HD launcher, Online Lobby & Relay multiplayer, and full **RecompLauncher** support.
 
           ### Highlights
-          - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames.
-          - **Sharp 3D & accurate Bezel Engine rendering:** Proper ``NVN_DEPTH_MODE_NEAR_IS_ZERO`` (``[0, 1]``) clip-space depth, Dynamic Resolution Scaling locked at 100%, and full support for SDK 11/12 compute shaders (``bezel_shape_anim`` morph targets, ``clustered_culling``, and VFXB particle compute).
-          - **Locked 60 FPS with coalesced Vulkan submits** and asynchronous pipeline prewarming + disk cache.
-          - **One-click setup:** Direct ``.nsp`` / ``.xci`` unpacking via bundled ``nstool``, automatic ``prod.keys`` detection (and shared ``prod.keys`` in RecompLauncher), automatic official HD launcher art extraction from your RomFS, and faster parallel compilation.
-
-          ### Included in this ZIP
-          - ``mps.exe``, ``mps-launcher.exe``, ``renhdrum.dll``, ``libc++.dll``, ``libunwind.dll``
-          - ``recomplauncher.json`` (RecompLauncher profile with direct ``.nsp`` / ``.xci`` + shared ``prod.keys`` support)
-          - Self-contained ``game-build/`` kit (``setup_game.py``, ``gamebuild.py``, ``nstool.exe``, ``spirv_harness``, portable Python, and ``llvm-mingw``)
+          - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames (supports **v1.0.0, v1.1.0, and v1.1.1**).
+          - **Online Lobby & Relay Multiplayer (`F1 → System`):** Create public/private rooms with 6-character codes, browse open rooms, or connect via Direct Host IP / LAN — works behind NAT/CGNAT without VPNs when connected to a `tools/lobby_server.py` relay.
+          - **Modern Spatial Upscaling & Anti-Aliasing (`F1 → Video`):** Live switching between **Bilinear**, **FSR 1 (EASU + RCAS)**, **NIS (Directional Edge-Adaptive + Anti-Ringing + RCAS)**, and **CAS Sharpening** (including 1:1 sharpening at 1080p), plus **SMAA 1x / FXAA** and **4-tap supersampling** for downsampling.
+          - **Linux & Steam Deck Support:** Native `AppImage` and `.tar.gz` releases with automatic Steam Deck / Gamescope 1280×800 fullscreen detection and a dedicated **Steam Deck (800p)** graphics preset.
+          - **Dynamic Controller Prompts:** Automatic PlayStation, Xbox, Nintendo, and Keyboard icons on boot (including `+`/`-`, `L3`/`R3`).
+          - **Optional Launcher Updates:** Background update check with non-blocking banner on the Play screen.
+          - **One-click setup:** Direct ``.nsp`` / ``.xci`` unpacking via bundled ``nstool`` (with auto-detected ``prod.keys``), **or** extracted ``exefs/`` + ``romfs/`` folder with **no `prod.keys` required**.
           - **No Nintendo game files, keys, shaders, or copyrighted assets are included.**
-
-          ### How to install
-          1. Open through **RecompLauncher** (recommended), or extract the ZIP and run ``mps-launcher.exe``.
-          2. Select your legally obtained **Mario Party Superstars v1.0.0** ``.nsp`` / ``.xci`` file (plus ``prod.keys``, auto-detected if already present in Switch emulators or saved in RecompLauncher) — or an extracted ``exefs/`` + ``romfs/`` folder.
-          3. Wait for the one-time local setup to unpack assets, translate shaders, and compile the native game DLLs on your PC.
           "@
           $exists = $false
           gh release view "$tag" *> $null
@@ -204,3 +197,117 @@ jobs:
             }
             gh @args
           }
+
+  linux-x64:
+    runs-on: ubuntu-24.04
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      RYUBING_REV: 'a82350bb77'
+      NSTOOL_TAG: 'v1.9.2'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            V="${TAG#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            V="${{ inputs.version }}"
+            V="${V#v}"
+            TAG="v$V"
+          else
+            V="$(tr -d '\r\n' < VERSION)"
+            TAG="v$V"
+          fi
+          PRE="false"
+          if [[ "$V" =~ -(alpha|beta|rc) ]]; then PRE="true"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+          echo "Building Linux/Steam Deck version=$V tag=$TAG prerelease=$PRE"
+
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            clang lld ninja-build cmake patchelf pkg-config \
+            libvulkan-dev glslang-tools \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev libdbus-1-dev libudev-dev libibus-1.0-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdrm-dev libgbm-dev libegl-dev \
+            python3 python3-pip unzip
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download Ryubing and Linux nstool
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/deps private/third_party/ryubing
+          curl -fsSL --retry 3 --retry-delay 5 -o /tmp/deps/ryubing.tar.gz \
+            "https://codeberg.org/Software_arch/Ryubing/archive/${RYUBING_REV}.tar.gz"
+          tar -xzf /tmp/deps/ryubing.tar.gz -C private/third_party/ryubing --strip-components=1
+          curl -fsSL --retry 3 -o /tmp/deps/nstool.zip \
+            "https://github.com/jakcron/nstool/releases/download/${NSTOOL_TAG}/nstool-${NSTOOL_TAG}-linux_x64.zip" || true
+          if [ -f /tmp/deps/nstool.zip ]; then
+            mkdir -p /tmp/deps/nstool
+            unzip -q /tmp/deps/nstool.zip -d /tmp/deps/nstool || true
+            chmod +x /tmp/deps/nstool/nstool 2>/dev/null || true
+          fi
+
+      - name: Publish self-contained linux-x64 spirv_harness translator
+        shell: bash
+        run: |
+          dotnet publish tools/maxwell/spirv_harness/SpirvHarness.csproj \
+            -c Release -r linux-x64 --self-contained true \
+            -p:DebugType=None -p:DebugSymbols=false \
+            -o /tmp/mps_translator
+
+      - name: Build Linux / Steam Deck AppImage & portable tar.gz
+        shell: bash
+        env:
+          TRANSLATOR: /tmp/mps_translator
+          NSTOOL: /tmp/deps/nstool/nstool
+          REPO: ${{ github.repository }}
+          PYTHON: python3
+        run: |
+          chmod +x tools/linux/package.sh tools/linux/AppRun
+          bash tools/linux/package.sh
+
+      - name: Upload Linux workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SuperstarsRecomp-v${{ steps.ver.outputs.version }}-Linux-x64
+          path: |
+            build/dist/SuperstarsRecomp-v${{ steps.ver.outputs.version }}-Linux-x64.AppImage
+            build/dist/SuperstarsRecomp-v${{ steps.ver.outputs.version }}-Linux-x64.tar.gz
+
+      - name: Attach Linux / Steam Deck assets to GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}"
+          VER="${{ steps.ver.outputs.version }}"
+          APPIMAGE="build/dist/SuperstarsRecomp-v${VER}-Linux-x64.AppImage"
+          TARGZ="build/dist/SuperstarsRecomp-v${VER}-Linux-x64.tar.gz"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APPIMAGE" "$TARGZ" --clobber
+          else
+            ARGS=(release create "$TAG" "$APPIMAGE" "$TARGZ" --title "SuperstarsRecomp v${VER}")
+            if [ "${{ steps.ver.outputs.prerelease }}" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh "${ARGS[@]}"
+          fi

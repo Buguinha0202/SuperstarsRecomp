@@ -686,7 +686,7 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
         else if (std::sscanf(line.c_str(), "speedrun_timer_color=%d", &value) == 1)
             state.speedrun_timer_color = std::clamp(value, 0, 5);
         else if (std::sscanf(line.c_str(), "controller_custom_mask=%u", &state.controller_custom_mask) == 1) {}
-        else if (std::sscanf(line.c_str(), "upscaler=%d", &value) == 1) state.upscaler = std::clamp(value, 0, 1);
+        else if (std::sscanf(line.c_str(), "upscaler=%d", &value) == 1) state.upscaler = std::clamp(value, 0, 3);
         else if (std::sscanf(line.c_str(), "fsr_sharpness=%d", &value) == 1)
             state.fsr_sharpness = std::clamp(value, 0, 200);
         else if (std::sscanf(line.c_str(), "antialiasing=%d", &value) == 1)
@@ -757,6 +757,7 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
         state.game_language = 0;
     if (nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0) {
         // Mario Party Superstars uses Bezel Engine 16:9 SDR rendering with fixed-texel PCF shadows.
+        // Experimental ultrawide remains available via NX_ULTRAWIDE=21:9 / 32:9.
         state.aspect_ratio = 0;
         state.hdr = 0;
         state.shadow_scale = 1;
@@ -800,7 +801,7 @@ static void apply_loaded_pc_settings(const PcMenuState& state) {
     g_ignore_pad_in_background.store(state.ignore_pad_in_background, std::memory_order_relaxed);
     set_memory_limit_gb(state.memory_limit_gb);
     _putenv_s("NX_LOW_VRAM_PROFILE", state.low_vram_profile ? "1" : "0");
-    nx::nvn::set_fsr(state.upscaler == 1, float(state.fsr_sharpness) / 100.0f);
+    nx::nvn::set_upscaler(state.upscaler, float(state.fsr_sharpness) / 100.0f);
     nx::nvn::set_aa_mode(state.antialiasing);
     nx::nvn::set_anisotropy(state.anisotropy);
     nx::nvn::set_texture_lod_bias(state.texture_lod_bias);
@@ -1073,7 +1074,7 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     apply_metrics_settings(g_pc_settings);
     set_memory_limit_gb(g_pc_settings.memory_limit_gb);
     _putenv_s("NX_LOW_VRAM_PROFILE", g_pc_settings.low_vram_profile ? "1" : "0");
-    nx::nvn::set_fsr(g_pc_settings.upscaler == 1, float(g_pc_settings.fsr_sharpness) / 100.0f);
+    nx::nvn::set_upscaler(g_pc_settings.upscaler, float(g_pc_settings.fsr_sharpness) / 100.0f);
     nx::nvn::set_aa_mode(g_pc_settings.antialiasing);
     nx::nvn::set_anisotropy(g_pc_settings.anisotropy);
     nx::nvn::set_texture_lod_bias(g_pc_settings.texture_lod_bias);
@@ -2032,6 +2033,12 @@ void read_pad_player(unsigned player, PadState& p) {
     } else if (overlay::is_open() || overlay::wants_keyboard() || pc_menu_open()) p = {};
 }
 ButtonPromptConfig button_prompt_config() {
+    {
+        std::lock_guard<std::mutex> lock(g_gamepad_lock);
+        bool any = false;
+        for (auto* p : g_gamepads) if (p) any = true;
+        if (!any) g_last_scan_ms = 0;  // ensure immediate scan on boot before shared_5.ttf remaps
+    }
     const PlayerInputs inputs = sample_players();
     const int assigned = g_player_devices[0].load();
     int slot = assigned >= 3 && assigned <= 6 ? assigned - 3 : (inputs.slots[0] >= 0 ? inputs.slots[0] : 0);

@@ -272,12 +272,14 @@ bool remap_button_font_cmap(std::vector<uint8_t>& ttf, int style, const std::arr
         {5, 0xE0E5},  {5, 0xE0A5},  // R
         {6, 0xE0E6},  {6, 0xE0A6},  // ZL
         {7, 0xE0E7},  {7, 0xE0A7},  // ZR
-        {8, 0xE0EF},                // +
-        {9, 0xE0F0},                // -
-        {12, 0xE0AE},               // D-pad Left
-        {13, 0xE0AD},               // D-pad Up
-        {14, 0xE0AB},               // D-pad Right
-        {15, 0xE0AC},               // D-pad Down
+        {8, 0xE0EF},  {8, 0xE0B5},  {8, 0xE0F1},  // +
+        {9, 0xE0F0},  {9, 0xE0B6},  {9, 0xE0F2},  // -
+        {10, 0xE0C4}, {10, 0xE104},               // L3
+        {11, 0xE0C5}, {11, 0xE105},               // R3
+        {12, 0xE0AE},                             // D-pad Left
+        {13, 0xE0AD},                             // D-pad Up
+        {14, 0xE0AB},                             // D-pad Right
+        {15, 0xE0AC},                             // D-pad Down
     };
     for (const auto& m : kSwitchGlyphs) {
         if (clamped_style == 4) {

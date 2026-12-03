@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <utility>
 
 #include "nvn_vk.h"
 #include "post_spv.h"
@@ -36,7 +38,24 @@ uint32_t g_next = 0;
 GpuImage g_out;
 GpuImage g_edges;
 GpuImage g_weights;
+std::map<std::pair<VkImage, VkImageView>, VkImageView> g_unorm_views;
 bool g_failed = false;
+
+VkImageView aa_source_view(GpuImage& src) {
+    if (src.format == VK_FORMAT_R8G8B8A8_UNORM || src.format == VK_FORMAT_B8G8R8A8_UNORM) return src.view;
+    if ((src.format != VK_FORMAT_R8G8B8A8_SRGB && src.format != VK_FORMAT_B8G8R8A8_SRGB) || !src.mutable_format)
+        return VK_NULL_HANDLE;
+    VkImageView& v = g_unorm_views[{src.image, src.view}];
+    if (!v) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = src.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = src.format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (p_vkCreateImageView(vk_device(), &vi, nullptr, &v) != VK_SUCCESS) v = VK_NULL_HANDLE;
+    }
+    return v;
+}
 
 int forced_mode() {
     static const int f = [] {
@@ -243,10 +262,15 @@ void set_aa_mode(int mode) {
 GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src) {
     const int mode = forced_mode() >= 0 ? forced_mode() : g_mode.load(std::memory_order_relaxed);
     if (mode == 0) return nullptr;
-    // RGBA8 sources only (the game's final image); sRGB ones are left alone rather than filtered in the wrong space.
-    if (src.format != VK_FORMAT_R8G8B8A8_UNORM && src.format != VK_FORMAT_B8G8R8A8_UNORM) return nullptr;
+    // Perceptual UNORM view (also handles RGBA8_SRGB / BGRA8_SRGB window textures like MPS).
+    VkImageView src_view = aa_source_view(src);
+    if (!src_view) return nullptr;
     const bool smaa = mode == 2;
     if (!init() || !ensure_output(src.width, src.height, smaa)) return nullptr;
+    g_out.logical_width = src.logical_width ? src.logical_width : src.width;
+    g_out.logical_height = src.logical_height ? src.logical_height : src.height;
+    g_out.render_scale = src.render_scale;
+    g_out.uw = src.uw;
 
     const uint32_t slot = g_next++ % kRing;
     const float inv[2] = {1.0f / float(src.width), 1.0f / float(src.height)};
@@ -254,7 +278,7 @@ GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src) {
 
     if (!smaa) {
         VkDescriptorSet set = g_sets[slot];
-        write_set2(set, src.view, g_out.view);
+        write_set2(set, src_view, g_out.view);
         transition(cb, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         transition(cb, g_out, VK_IMAGE_LAYOUT_GENERAL);
         p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_fxaa_pipe);
@@ -265,9 +289,9 @@ GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src) {
         VkDescriptorSet s_edge = g_sets[slot];
         VkDescriptorSet s_weight = g_weight_sets[slot];
         VkDescriptorSet s_blend = g_blend_sets[slot];
-        write_set2(s_edge, src.view, g_edges.view);
+        write_set2(s_edge, src_view, g_edges.view);
         write_set2(s_weight, g_edges.view, g_weights.view);
-        write_set3(s_blend, src.view, g_weights.view, g_out.view);
+        write_set3(s_blend, src_view, g_weights.view, g_out.view);
 
         // Pass 1: Edge detection (src -> g_edges)
         transition(cb, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

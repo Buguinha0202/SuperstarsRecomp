@@ -145,7 +145,13 @@ std::unique_ptr<ShaderInfo> load_catalog_shader(const StageRec& rec) {
 
 VkShaderModule make_module(const ShaderInfo* shader, uint32_t unwritten = 0) {
     std::vector<uint32_t> code = patched_spirv(shader, nullptr, unwritten, nullptr);
-    if (shader->stage == ShaderStage::Vertex) clip_z_module(shader, code);
+    if (shader->stage == ShaderStage::Vertex) {
+        clip_z_module(shader, code);
+        if (uw_fragcoord_x_on()) {
+            std::vector<uint32_t> scaled;
+            if (patch_vs_query_size_x(code, scaled)) code.swap(scaled);
+        }
+    }
     if (shader->stage == ShaderStage::Fragment && uw_fragcoord_x_on()) {
         std::vector<uint32_t> scaled;
         if (patch_fragcoord_x_scale(code, scaled)) code.swap(scaled);

@@ -775,6 +775,13 @@ void page_play() {
                                is_mps() ? "Select your Mario Party Superstars data or RomFS folder."
                                         : "Pick your ExeFS and RomFS folders and set the game up."))
         g->page = PageFiles, rows::focus_first();
+    if (const std::string upd = updates_available_version(); !upd.empty()) {
+        const std::string badge = "v" + upd + " available";
+        const std::string upd_desc = "A newer release of " + std::string(game_title()) + " (" + badge +
+                                     ") is available on GitHub. Select to open Updates and install it automatically.";
+        if (rows::action("Update available", badge.c_str(), upd_desc.c_str(), true, true))
+            g->page = PageUpdates, rows::focus_first();
+    }
     if (is_mps()) {
         rows::section("Status");
         const std::string data_val = ready ? ("Ready (" + (g->status.installed_version.empty() ? std::string("1.0.0") : g->status.installed_version) + ")")
@@ -803,7 +810,7 @@ void page_play() {
     rows::section(lt(LtAbout));
     const char* about_desc =
         is_mps()
-            ? "Mario Party Superstars Recomp — native PC static recompilation (v1.0.0, Title ID 01006FE013472000). "
+            ? "Mario Party Superstars Recomp — native PC static recompilation (v1.0.0 / v1.1.0 / v1.1.1, Title ID 01006FE013472000). "
               "Nothing of the game ships with it: it runs from your own copy."
             : "SuperWonders, a static recompilation of Super Mario Bros. Wonder (1.0.0 / 1.2.1) for PC. Nothing of the "
               "game ships with it: it's set up from your own copy.";

@@ -648,12 +648,17 @@ void updates_init(bool config_mode) {
     }
     const std::string test = env("SUPERWONDERS_UPDATE_TEST");
     if (test == "apply") start(true);
-    else if (test == "check" || config_mode) start(false);  // (the configuration screen checks in the background)
+    else start(false);  // always check in the background when the launcher opens
 }
 
 bool updates_busy() {
     std::lock_guard lk(g.lock);
     return g.st == St::Checking || g.st == St::Applying || g.st == St::Restarting;
+}
+
+std::string updates_available_version() {
+    std::lock_guard lk(g.lock);
+    return (g.st == St::Available && g.rel.version[0]) ? std::string(g.rel.version) : std::string();
 }
 
 void page_updates(float k) {
@@ -665,8 +670,8 @@ void page_updates(float k) {
         st = g.st, msg = g.message, managed = g.managed, rel = g.rel;
     }
     rows::begin("##updates", ImGui::GetContentRegionAvail().y);
-    rows::section("SuperWonders Update");
-    rows::action("This version", current_version().c_str(), "The version of SuperWonders you have.", true);
+    rows::section("SuperstarsRecomp Update");
+    rows::action("This version", current_version().c_str(), "The version of SuperstarsRecomp you have.", true);
     switch (st) {
         case St::Off:
             rows::disable_next();

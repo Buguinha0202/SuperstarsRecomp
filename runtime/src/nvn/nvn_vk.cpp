@@ -1106,12 +1106,12 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
             p_vkCmdClearColorImage(g_cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &rr);
         }
     }
-    bool drawn = src && (!fsr_active() || present_pass_wanted()) && !frame_gen_active() &&
-                 present_pass_record(g_cb, *src, crop, index);  // nvn_present.cpp: leaves dst PRESENT_SRC
-    // FSR 1 when the image is smaller than the window (nvn_fsr.cpp): leaves dst TRANSFER_DST, as the blit does.
-    // FXAA first when on (nvn_fxaa.cpp): its output stands in for the game's image from here.
-    GpuImage* in = src && !drawn ? fxaa_record(g_cb, *src) : nullptr;
+    // FXAA / SMAA 1x first when on (nvn_fxaa.cpp): runs before both the present pass and upscaling so anti-aliasing
+    // works consistently across Bilinear, FSR 1, NIS, CAS, and 4-tap supersampling downsampling.
+    GpuImage* in = src ? fxaa_record(g_cb, *src) : nullptr;
     if (!in) in = src;
+    bool drawn = in && (!fsr_active() || present_pass_wanted()) && !frame_gen_active() &&
+                 present_pass_record(g_cb, *in, crop, index);  // nvn_present.cpp: leaves dst PRESENT_SRC
 
     // 2x GPU Optical-Flow Frame Generation (60 FPS -> 120 FPS):
     // Present an interpolated mid-frame (N-0.5) halfway before the real frame (N), then acquire the next swapchain image.

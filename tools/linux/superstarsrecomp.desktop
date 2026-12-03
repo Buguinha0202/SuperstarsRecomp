@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SuperstarsRecomp
+Comment=Mario Party Superstars static PC recompilation
+Exec=mps
+Icon=superstarsrecomp
+Categories=Game;
+Terminal=false

@@ -776,7 +776,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             const float* f = u.address && u.size >= 96 ? reinterpret_cast<const float*>(guest_bytes(u.address)) : nullptr;
             if (f && std::fabs(f[19]) > 100.0f) samples_wide = false;
         }
-        if (!samples_wide || (mps_game && g_state.depth.depth_test)) {
+        if (!samples_wide) {
             key.uw_x = 1.0f / uw_factor();
             static const bool powerup_test = std::getenv("NX_UW_POWERUP_TEST") &&
                                              std::string(std::getenv("NX_UW_POWERUP_TEST")) == "1";
@@ -997,6 +997,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         may_skip = img && img->rendered_frame && img->rendered_frame + 1 >= frame;
     }
     if (may_skip && dimg) may_skip = dimg->rendered_frame && dimg->rendered_frame + 1 >= frame;
+    if (mps_game && may_skip && (t.color_count >= 2 || (vk_gpl() && dimg && g_state.depth.depth_test))) {
+        // Bezel Engine uses multi-pass / MRT character shading: skipping a first-use shading draw while base/depth
+        // passes already rendered causes characters to appear pure grey without shading until async compile finishes.
+        // Never skip MRT passes, and with GPL fast-link active compile/link 3D depth-tested draws synchronously.
+        may_skip = false;
+    }
     VkPipeline pipeline = graphics_pipeline(key, layout, may_skip);
     if (!pipeline) {
         g_stats.no_pipeline++;

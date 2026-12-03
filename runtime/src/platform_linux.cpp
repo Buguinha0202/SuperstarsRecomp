@@ -372,7 +372,14 @@ void* create_window() {
         if (g_window) return;
         int w = 1280, h = 720;
         bool full = false;
+        const bool steam_deck = std::getenv("SteamDeck") != nullptr || std::getenv("STEAM_DECK") != nullptr ||
+                                std::getenv("GAMESCOPE_WAYLAND_DISPLAY") != nullptr;
+        if (steam_deck) {
+            w = 1280, h = 800, full = true;
+        }
         linux_host::initial_window(w, h, full);
+        if (steam_deck && setting("resolution").empty() && w == 1280 && h == 720) h = 800;
+        if (steam_deck && setting("fullscreen").empty()) full = true;
         std::string r = setting("resolution");
         if (!r.empty()) std::sscanf(r.c_str(), "%dx%d", &w, &h);
         g_window = SDL_CreateWindow(nx::game::kInfo.title, w, h,

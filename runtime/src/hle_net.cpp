@@ -1,5 +1,6 @@
 // Networking HLE: offline by default, or real Winsock2/POSIX sockets + Nextendo DNS redirect when online mode is on.
 #include "hle_net.h"
+#include "lobby_client.h"
 
 #include <nx/runtime.h>
 
@@ -97,6 +98,7 @@ struct FdEntry {
     HostSocket sock = kBadHostSocket;
     HostSocket event_peer = kBadHostSocket;  // loopback sender for emulated eventfd on Windows/macOS
     uint64_t event_counter = 0;
+    uint16_t bound_port_be = 0;  // local UDP port (network byte order) for virtual 10.114.0.x lobby relay
 };
 
 struct AddrBlock {
@@ -1011,6 +1013,8 @@ void sock_bind(CPU& c) {
         }
         s = it->second.sock;
     }
+    uint8_t vslot_bind = 0;
+    if (lobby::is_virtual_ip_be(sin.sin_addr.s_addr, vslot_bind)) sin.sin_addr.s_addr = INADDR_ANY;
     const int brc = ::bind(s, reinterpret_cast<const sockaddr*>(&sin), sizeof(sin));
     static int bind_logs = 0;
     if (bind_logs < 10) {
@@ -1020,6 +1024,15 @@ void sock_bind(CPU& c) {
     if (brc != 0) {
         c.x[0] = uint64_t(int64_t(net::capture_host_error()));
         return;
+    }
+    {
+        sockaddr_in actual{};
+        socklen_t alen = sizeof(actual);
+        if (::getsockname(s, reinterpret_cast<sockaddr*>(&actual), &alen) == 0 && actual.sin_port != 0) {
+            std::lock_guard lk(net::g_net_mu);
+            auto it = net::g_fds.find(fd);
+            if (it != net::g_fds.end()) it->second.bound_port_be = actual.sin_port;
+        }
     }
     c.x[0] = 0;
 }
@@ -1032,6 +1045,7 @@ void sock_sendto(CPU& c) {
     const uint64_t addr_ptr = c.x[4];
     const uint32_t addr_len = uint32_t(c.x[5]);
     net::HostSocket s = net::kBadHostSocket;
+    uint16_t local_port_be = 0;
     {
         std::lock_guard lk(net::g_net_mu);
         auto it = net::g_fds.find(fd);
@@ -1041,6 +1055,7 @@ void sock_sendto(CPU& c) {
             return;
         }
         s = it->second.sock;
+        local_port_be = it->second.bound_port_be;
     }
     sockaddr_in sin{};
     const sockaddr* sa = nullptr;
@@ -1053,6 +1068,19 @@ void sock_sendto(CPU& c) {
         }
         sa = reinterpret_cast<const sockaddr*>(&sin);
         salen = sizeof(sin);
+        uint8_t dst_slot = 0;
+        if (lobby::active() && lobby::is_virtual_ip_be(sin.sin_addr.s_addr, dst_slot)) {
+            if (local_port_be == 0) {
+                sockaddr_in actual{};
+                socklen_t alen = sizeof(actual);
+                if (::getsockname(s, reinterpret_cast<sockaddr*>(&actual), &alen) == 0) local_port_be = actual.sin_port;
+                if (local_port_be == 0) local_port_be = sin.sin_port;
+            }
+            if (lobby::send_udp(dst_slot, local_port_be, sin.sin_port, buf, len)) {
+                c.x[0] = uint64_t(len);
+                return;
+            }
+        }
     }
     const int host_flags = (flags & ~net::kNxMsgDontWait);
     const int sent = ::sendto(s, reinterpret_cast<const char*>(buf), int(len), host_flags, sa, salen);
@@ -1081,6 +1109,7 @@ void sock_recvfrom(CPU& c) {
     const uint64_t addr_ptr = c.x[4];
     const uint64_t len_ptr = c.x[5];
     net::HostSocket s = net::kBadHostSocket;
+    uint16_t local_port_be = 0;
     {
         std::lock_guard lk(net::g_net_mu);
         auto it = net::g_fds.find(fd);
@@ -1090,9 +1119,25 @@ void sock_recvfrom(CPU& c) {
             return;
         }
         s = it->second.sock;
+        local_port_be = it->second.bound_port_be;
     }
     sockaddr_in sin{};
     socklen_t salen = sizeof(sin);
+    if (lobby::active() && local_port_be != 0) {
+        uint8_t src_slot = 0;
+        uint16_t src_port_be = 0;
+        std::vector<uint8_t> relay_data;
+        if (lobby::pop_udp_for_port(local_port_be, src_slot, src_port_be, relay_data)) {
+            const size_t copy_n = std::min(len, relay_data.size());
+            if (copy_n && buf) std::memcpy(buf, relay_data.data(), copy_n);
+            sin.sin_family = AF_INET;
+            sin.sin_addr.s_addr = lobby::slot_to_virtual_ip_be(src_slot);
+            sin.sin_port = src_port_be;
+            if (addr_ptr) net::host_to_guest_addr(sin, addr_ptr, len_ptr);
+            c.x[0] = uint64_t(copy_n);
+            return;
+        }
+    }
     if ((flags & net::kNxMsgDontWait) != 0 && !net::wait_ready_nowait(s, POLLRDNORM)) {
         static int eagain_hi = 0;
         if (fd >= 108 && eagain_hi < 5) {
@@ -1189,7 +1234,7 @@ void sock_setsockopt(CPU& c) {
 }
 
 void sock_poll(CPU& c) {
-    if (!net::online_enabled()) {
+    if (!net::online_enabled() && !lobby::active()) {
         net::g_last_errno = 50;
         c.x[0] = uint64_t(-1);
         return;
@@ -1198,6 +1243,7 @@ void sock_poll(CPU& c) {
     const size_t nfds = size_t(c.x[1]);
     const int timeout_ms = int(int32_t(c.x[2]));
     std::vector<pollfd> host_fds(nfds);
+    int lobby_ready = 0;
     {
         std::lock_guard lk(net::g_net_mu);
         for (size_t i = 0; i < nfds; ++i) {
@@ -1207,6 +1253,11 @@ void sock_poll(CPU& c) {
             st<int16_t>(p + 6, 0);
             auto it = net::g_fds.find(fd);
             host_fds[i].fd = (it != net::g_fds.end()) ? it->second.sock : net::kBadHostSocket;
+            if (lobby::active() && it != net::g_fds.end() && (ev & 0x0001) &&
+                it->second.bound_port_be != 0 && lobby::has_udp_for_port(it->second.bound_port_be)) {
+                st<int16_t>(p + 6, 0x0001);
+                ++lobby_ready;
+            }
             short hev = 0;
 #if defined(_WIN32)
             if (ev & 0x0001) hev |= POLLRDNORM;
@@ -1218,6 +1269,10 @@ void sock_poll(CPU& c) {
             host_fds[i].events = hev;
             host_fds[i].revents = 0;
         }
+    }
+    if (lobby_ready > 0) {
+        c.x[0] = uint64_t(lobby_ready);
+        return;
     }
     const int32_t fd0 = nfds ? ld<int32_t>(fds_ptr) : -1;
     const int32_t fd1 = nfds > 1 ? ld<int32_t>(fds_ptr + 8) : -1;
@@ -1247,10 +1302,13 @@ void sock_poll(CPU& c) {
         if (nfds == 0) net::g_active_poll[0] = '\0';
     }
 #if defined(_WIN32)
-    const int wait_ms = (timeout_ms < 0) ? -1 : timeout_ms;
+    int wait_ms = (timeout_ms < 0) ? -1 : timeout_ms;
+    if (lobby::active() && (wait_ms < 0 || wait_ms > 10)) wait_ms = 10;
     const int ready = nfds ? WSAPoll(host_fds.data(), ULONG(nfds), wait_ms) : 0;
 #else
-    const int ready = nfds ? ::poll(host_fds.data(), nfds, timeout_ms) : 0;
+    int wait_ms = timeout_ms;
+    if (lobby::active() && (wait_ms < 0 || wait_ms > 10)) wait_ms = 10;
+    const int ready = nfds ? ::poll(host_fds.data(), nfds, wait_ms) : 0;
 #endif
     static int poll_logs = 0;
     if (ready != 0 && poll_logs < 60) {

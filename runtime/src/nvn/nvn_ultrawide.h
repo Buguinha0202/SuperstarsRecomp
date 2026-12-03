@@ -35,5 +35,9 @@ bool uw_fragcoord_x_on();  // ultrawide horizontal gl_FragCoord.x scaling (on wh
 // Rewrites OpFDiv(gl_FragCoord.x, support_buffer.render_scale[0]) in fragment shaders to divide by
 // support_buffer.viewport_size.z (target_scale * uw_factor() on widened targets, target_scale otherwise).
 bool patch_fragcoord_x_scale(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);
+// Rewrites UnapplyScale(textureSize(tex, lod).x, tex_idx) calls in vertex shaders to read render_scale[33 + index]
+// (= render_scale * uw_factor() for widened render targets), so Bloom/post-process UVs stay aligned across the full
+// ultrawide width instead of sampling only [0 .. 1/uw_factor].
+bool patch_vs_query_size_x(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);
 
 }  // namespace nx::nvn

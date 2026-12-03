@@ -70,7 +70,7 @@ struct PcMenuState {
     int speedrun_timer_position = 2;
     int speedrun_timer_size = 1;
     int speedrun_timer_color = 0;
-    int upscaler = 1;          // overlay menu: 0 bilinear, 1 FSR 1
+    int upscaler = 1;          // overlay menu: 0 bilinear, 1 FSR 1, 2 NIS (Directional), 3 CAS Sharpening
     int fsr_sharpness = 25;    // overlay menu: RCAS stops x 100
     int antialiasing = 0;      // overlay menu: 0 off, 1 FXAA
     int vsync = 1;             // overlay menu: 0 On, 1 Fast, 2 Adaptive, 3 Off

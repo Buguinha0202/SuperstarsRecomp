@@ -479,10 +479,15 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
                     // at the same scale as the output target; passing positive `s` drops subpixels and creates blocky
                     // pixelation (e.g. 6x6 blocks at 1.2x scale in MPS DOF/Tonemap passes).
                     float s = image->render_scale;
-                    if (stage->stage == ShaderStage::Fragment && s > 1.0f && target_scale > 1.0f &&
-                        std::fabs(s - target_scale) < 1e-4f)
-                        s = -s;
+                    const bool same_scale = stage->stage == ShaderStage::Fragment &&
+                                            std::fabs(s - target_scale) < 1e-4f;
+                    if (same_scale && s > 1.0f && target_scale > 1.0f) s = -s;
                     out.render_scale[1 + index][0] = s;
+                    if (index < 32) {
+                        float sx = (image->uw && uw_on()) ? (image->render_scale * uw_factor()) : image->render_scale;
+                        if (same_scale && (sx > 1.0f || (image->uw && uw_on()))) sx = -sx;
+                        out.render_scale[33 + index][0] = sx;
+                    }
                 }
             }
         }

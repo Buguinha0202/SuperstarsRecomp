@@ -31,6 +31,7 @@ constexpr SockFd kInvalidSock = -1;
 #endif
 
 #include <nx/runtime.h>
+#include "lobby_client.h"
 
 namespace nx {
 
@@ -201,23 +202,25 @@ LdnContext g_ldn;
 
 void ap_worker() {
     LdnPacket pkt{};
-    while (g_ldn.ap_running.load()) {
-        sockaddr_in from{};
-        socklen_t from_len = sizeof(from);
-        const int n = ::recvfrom(g_ldn.ap_sock, reinterpret_cast<char*>(&pkt), sizeof(pkt), 0,
-                                 reinterpret_cast<sockaddr*>(&from), &from_len);
-        if (n < 8 || pkt.magic != kPacketMagic) continue;
+    auto handle_pkt = [&](const LdnPacket& in_pkt, uint32_t peer_ip, bool via_lobby, uint8_t lobby_src_slot,
+                          const sockaddr_in& from, socklen_t from_len) {
         std::lock_guard lk(g_ldn.mu);
-        if (g_ldn.state != LdnState::AccessPointCreated) continue;
-        if (pkt.type == uint8_t(PacketType::ScanReq)) {
+        if (g_ldn.state != LdnState::AccessPointCreated) return;
+        auto send_reply = [&](const LdnPacket& reply) {
+            if (via_lobby) {
+                lobby::send_ldn(lobby_src_slot, &reply, sizeof(reply));
+            } else {
+                ::sendto(g_ldn.ap_sock, reinterpret_cast<const char*>(&reply), sizeof(reply), 0,
+                         reinterpret_cast<const sockaddr*>(&from), from_len);
+            }
+        };
+        if (in_pkt.type == uint8_t(PacketType::ScanReq)) {
             LdnPacket resp{};
             resp.magic = kPacketMagic;
             resp.type = uint8_t(PacketType::ScanResp);
             resp.net = g_ldn.net;
-            ::sendto(g_ldn.ap_sock, reinterpret_cast<const char*>(&resp), sizeof(resp), 0,
-                     reinterpret_cast<sockaddr*>(&from), from_len);
-        } else if (pkt.type == uint8_t(PacketType::JoinReq)) {
-            const uint32_t peer_ip = from.sin_addr.s_addr;
+            send_reply(resp);
+        } else if (in_pkt.type == uint8_t(PacketType::JoinReq)) {
             int slot = -1;
             for (int i = 1; i < int(g_ldn.net.node_count_max) && i < 8; ++i) {
                 if (g_ldn.net.nodes[i].is_connected && g_ldn.net.nodes[i].ipv4_address == peer_ip) {
@@ -234,7 +237,7 @@ void ap_worker() {
                 make_mac_from_ip(peer_ip, node.mac_address);
                 node.node_id = int8_t(slot);
                 node.is_connected = 1;
-                std::strncpy(node.user_name, pkt.user_name, 32);
+                std::strncpy(node.user_name, in_pkt.user_name, 32);
                 node.local_comm_version = g_ldn.net.nodes[0].local_comm_version;
                 if (!was) {
                     g_ldn.net.node_count++;
@@ -245,31 +248,59 @@ void ap_worker() {
                 ack.type = uint8_t(PacketType::JoinAck);
                 ack.node_id = uint8_t(slot);
                 ack.net = g_ldn.net;
-                ::sendto(g_ldn.ap_sock, reinterpret_cast<const char*>(&ack), sizeof(ack), 0,
-                         reinterpret_cast<sockaddr*>(&from), from_len);
+                send_reply(ack);
                 char ipbuf[32]{};
-                inet_ntop(AF_INET, &from.sin_addr, ipbuf, sizeof(ipbuf));
-                log("ldn: LAN player '%s' (%s) joined slot %d", node.user_name, ipbuf, slot);
+                in_addr ia{};
+                ia.s_addr = peer_ip;
+                inet_ntop(AF_INET, &ia, ipbuf, sizeof(ipbuf));
+                log("ldn: %s player '%s' (%s) joined slot %d", via_lobby ? "Lobby" : "LAN", node.user_name, ipbuf, slot);
             }
-        } else if (pkt.type == uint8_t(PacketType::Leave)) {
-            const uint32_t peer_ip = from.sin_addr.s_addr;
+        } else if (in_pkt.type == uint8_t(PacketType::Leave)) {
             for (int i = 1; i < 8; ++i) {
                 if (g_ldn.net.nodes[i].is_connected && g_ldn.net.nodes[i].ipv4_address == peer_ip) {
                     g_ldn.net.nodes[i].is_connected = 0;
                     if (g_ldn.net.node_count > 1) g_ldn.net.node_count--;
                     g_ldn.node_changes[i] = 2;  // Disconnect
-                    log("ldn: LAN player slot %d disconnected", i);
+                    log("ldn: %s player slot %d disconnected", via_lobby ? "Lobby" : "LAN", i);
                     break;
                 }
             }
         }
+    };
+
+    while (g_ldn.ap_running.load()) {
+        // Drain any LDN packets arriving via Online Lobby Relay first.
+        if (lobby::active()) {
+            uint8_t src_slot = 0;
+            std::vector<uint8_t> ldata;
+            while (lobby::pop_ldn(src_slot, ldata, 0)) {
+                if (ldata.size() >= sizeof(LdnPacket)) {
+                    LdnPacket lp{};
+                    std::memcpy(&lp, ldata.data(), sizeof(lp));
+                    if (lp.magic == kPacketMagic) {
+                        sockaddr_in dummy{};
+                        handle_pkt(lp, lobby::slot_to_virtual_ip_be(src_slot), true, src_slot, dummy, sizeof(dummy));
+                    }
+                }
+            }
+        }
+        sockaddr_in from{};
+        socklen_t from_len = sizeof(from);
+        const int n = ::recvfrom(g_ldn.ap_sock, reinterpret_cast<char*>(&pkt), sizeof(pkt), 0,
+                                 reinterpret_cast<sockaddr*>(&from), &from_len);
+        if (n < 8 || pkt.magic != kPacketMagic) continue;
+        handle_pkt(pkt, from.sin_addr.s_addr, false, 0, from, from_len);
     }
 }
 
 void ldn_initialize(CPU& c) {
     ensure_wsa();
     std::lock_guard lk(g_ldn.mu);
-    g_ldn.local_ip = detect_local_ipv4();
+    if (lobby::active()) {
+        g_ldn.local_ip = lobby::status().virtual_ip_be;
+    } else {
+        g_ldn.local_ip = detect_local_ipv4();
+    }
     g_ldn.state = LdnState::Initialized;
     char ipbuf[32]{};
     in_addr a{};
@@ -321,7 +352,11 @@ void ldn_create_network(CPU& c) {
         g_ldn.net.node_count_max = 4;
     }
     if (c.x[1]) g_ldn.net.security_mode = ld<uint16_t>(c.x[1]);
-    g_ldn.local_ip = detect_local_ipv4();
+    if (lobby::active()) {
+        g_ldn.local_ip = lobby::status().virtual_ip_be;
+    } else {
+        g_ldn.local_ip = detect_local_ipv4();
+    }
     make_mac_from_ip(g_ldn.local_ip, g_ldn.net.bssid);
     std::snprintf(g_ldn.net.ssid, sizeof(g_ldn.net.ssid), "SuperstarsLAN");
     g_ldn.net.ssid_len = uint8_t(std::strlen(g_ldn.net.ssid));
@@ -428,6 +463,24 @@ void ldn_scan(CPU& c) {
         req.magic = kPacketMagic;
         req.type = uint8_t(PacketType::ScanReq);
 
+        // If connected to an Online Lobby room, query the room host (slot 0) via relay first.
+        if (lobby::active()) {
+            lobby::send_ldn(0, &req, sizeof(req));
+            uint8_t src_slot = 0;
+            std::vector<uint8_t> ldata;
+            if (lobby::pop_ldn(src_slot, ldata, 350) && ldata.size() >= sizeof(LdnPacket)) {
+                LdnPacket resp{};
+                std::memcpy(&resp, ldata.data(), sizeof(resp));
+                if (resp.magic == kPacketMagic && resp.type == uint8_t(PacketType::ScanResp)) {
+                    resp.net.nodes[0].ipv4_address = lobby::slot_to_virtual_ip_be(0);
+                    const uint8_t* raw = reinterpret_cast<const uint8_t*>(&resp.net);
+                    const uint64_t dst = out_buf + uint64_t(found) * sizeof(LdnNetworkInfo);
+                    for (size_t i = 0; i < sizeof(LdnNetworkInfo); ++i) st<uint8_t>(dst + i, raw[i]);
+                    ++found;
+                }
+            }
+        }
+
         sockaddr_in bcast{};
         bcast.sin_family = AF_INET;
         bcast.sin_port = htons(ldn_port());
@@ -435,11 +488,12 @@ void ldn_scan(CPU& c) {
         ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
                  reinterpret_cast<sockaddr*>(&bcast), sizeof(bcast));
 
-        if (const char* peer = std::getenv("NX_LDN_PEER"); peer && *peer) {
+        const std::string direct_ip = lobby::direct_peer();
+        if (!direct_ip.empty()) {
             sockaddr_in ucast{};
             ucast.sin_family = AF_INET;
             ucast.sin_port = htons(ldn_port());
-            if (inet_pton(AF_INET, peer, &ucast.sin_addr) == 1) {
+            if (inet_pton(AF_INET, direct_ip.c_str(), &ucast.sin_addr) == 1) {
                 ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
                          reinterpret_cast<sockaddr*>(&ucast), sizeof(ucast));
             }
@@ -497,6 +551,31 @@ void ldn_connect(CPU& c) {
         std::strncpy(req.user_name, "Player", 32);
     }
 
+    uint8_t vslot = 0;
+    if (lobby::active() && lobby::is_virtual_ip_be(target.nodes[0].ipv4_address, vslot)) {
+        lobby::send_ldn(vslot, &req, sizeof(req));
+        uint8_t src_slot = 0;
+        std::vector<uint8_t> ldata;
+        if (lobby::pop_ldn(src_slot, ldata, 1500) && ldata.size() >= sizeof(LdnPacket)) {
+            LdnPacket ack{};
+            std::memcpy(&ack, ldata.data(), sizeof(ack));
+            if (ack.magic == kPacketMagic && ack.type == uint8_t(PacketType::JoinAck)) {
+                std::lock_guard lk(g_ldn.mu);
+                g_ldn.net = ack.net;
+                g_ldn.host_ip = target.nodes[0].ipv4_address;
+                g_ldn.local_ip = lobby::status().virtual_ip_be;
+                g_ldn.local_node_id = ack.node_id;
+                g_ldn.state = LdnState::StationConnected;
+                log("ldn: connected to Online Lobby room as node %d", g_ldn.local_node_id);
+                c.x[0] = 0;
+                return;
+            }
+        }
+        log("ldn: Online Lobby connect timed out");
+        c.x[0] = (32u << 9) | 203u;
+        return;
+    }
+
     ensure_wsa();
     SockFd s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == kInvalidSock) {
@@ -546,18 +625,23 @@ void ldn_disconnect(CPU& c) {
         if (g_ldn.state == LdnState::StationConnected) g_ldn.state = LdnState::Station;
     }
     if (hip) {
-        SockFd s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        if (s != kInvalidSock) {
-            LdnPacket pkt{};
-            pkt.magic = kPacketMagic;
-            pkt.type = uint8_t(PacketType::Leave);
-            sockaddr_in dst{};
-            dst.sin_family = AF_INET;
-            dst.sin_port = htons(ldn_port());
-            dst.sin_addr.s_addr = hip;
-            ::sendto(s, reinterpret_cast<const char*>(&pkt), sizeof(pkt), 0,
-                     reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
-            close_sock(s);
+        LdnPacket pkt{};
+        pkt.magic = kPacketMagic;
+        pkt.type = uint8_t(PacketType::Leave);
+        uint8_t vslot = 0;
+        if (lobby::active() && lobby::is_virtual_ip_be(hip, vslot)) {
+            lobby::send_ldn(vslot, &pkt, sizeof(pkt));
+        } else {
+            SockFd s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            if (s != kInvalidSock) {
+                sockaddr_in dst{};
+                dst.sin_family = AF_INET;
+                dst.sin_port = htons(ldn_port());
+                dst.sin_addr.s_addr = hip;
+                ::sendto(s, reinterpret_cast<const char*>(&pkt), sizeof(pkt), 0,
+                         reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+                close_sock(s);
+            }
         }
     }
     c.x[0] = 0;
@@ -581,7 +665,8 @@ void ldn_get_network_info(CPU& c) {
 
 void ldn_get_ipv4(CPU& c) {
     std::lock_guard lk(g_ldn.mu);
-    if (!g_ldn.local_ip) g_ldn.local_ip = detect_local_ipv4();
+    if (lobby::active()) g_ldn.local_ip = lobby::status().virtual_ip_be;
+    else if (!g_ldn.local_ip) g_ldn.local_ip = detect_local_ipv4();
     if (c.x[0]) st<uint32_t>(c.x[0], g_ldn.local_ip);
     if (c.x[1]) st<uint32_t>(c.x[1], 0x00FFFFFFu);  // 255.255.255.0
     c.x[0] = 0;
@@ -591,6 +676,31 @@ void ldn_ok(CPU& c) { c.x[0] = 0; }
 void ldn_nop(CPU&) {}
 
 }  // namespace
+
+void ldn_ui_status(std::string& state, std::string& local_ip, uint16_t& port, int& players, int& max_players,
+                   std::string& peer) {
+    port = ldn_port();
+    peer = lobby::direct_peer();
+    std::lock_guard lk(g_ldn.mu);
+    if (lobby::active()) g_ldn.local_ip = lobby::status().virtual_ip_be;
+    else if (!g_ldn.local_ip) g_ldn.local_ip = detect_local_ipv4();
+    char ipbuf[32]{};
+    in_addr ia{};
+    ia.s_addr = g_ldn.local_ip;
+    if (inet_ntop(AF_INET, &ia, ipbuf, sizeof(ipbuf))) local_ip = ipbuf;
+    else local_ip = "127.0.0.1";
+    players = int(g_ldn.net.node_count);
+    max_players = int(g_ldn.net.node_count_max);
+    switch (g_ldn.state) {
+        case LdnState::AccessPointCreated: state = "Hosting"; break;
+        case LdnState::AccessPoint: state = "Opening room"; break;
+        case LdnState::StationConnected: state = "Connected"; break;
+        case LdnState::Station: state = "Scanning"; break;
+        case LdnState::Initialized: state = "Ready"; break;
+        case LdnState::Error: state = "Error"; break;
+        default: state = "Idle"; break;
+    }
+}
 
 NX_HLE("_ZN2nn3ldn10InitializeEv", ldn_initialize);
 NX_HLE("_ZN2nn3ldn8FinalizeEv", ldn_finalize);

@@ -259,6 +259,10 @@ VkShaderModule module_of(const ShaderInfo* s, const uint8_t* kinds = nullptr, ui
             } else log("ultrawide map depth test: expected one select, found %u", selects);
         }
         if (s->stage == ShaderStage::Vertex) clip_z_module(s, code);  // NX_CLIP_Z_PATCH (nvn_spirv_clip.cpp)
+        if (uw_fragcoord_x_on() && s->stage == ShaderStage::Vertex) {
+            std::vector<uint32_t> scaled;
+            if (patch_vs_query_size_x(code, scaled)) code.swap(scaled);
+        }
         if (uw_x > 0.0f && s->stage == ShaderStage::Vertex) {
             std::vector<uint32_t> scaled;
             if (patch_x_scale(code, scaled, uw_x, uw_x_offset)) code.swap(scaled);

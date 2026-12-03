@@ -15,6 +15,12 @@
 #include "imgui_internal.h"  // NavCursorVisible
 
 #include <nx/game.h>
+#include "lobby_client.h"
+
+namespace nx {
+void ldn_ui_status(std::string& state, std::string& local_ip, uint16_t& port, int& players, int& max_players,
+                   std::string& peer);
+}
 #include <nx/runtime.h>
 
 #include "overlay/option_rows.h"
@@ -1201,20 +1207,22 @@ void video(MenuContext& c, const Labels& l) {
             int internal_res, upscaler, fsr_sharpness, antialiasing, anisotropy, lod_bias, shadow_scale;
             bool low_vram;
         };
-        static constexpr GfxPreset kPresets[4] = {
+        static constexpr GfxPreset kPresets[5] = {
             // Low (Performance): 720p, FSR 125%, AA Off, AF 4x, MIP 0.0, Shadows 1x, Low VRAM On
             {1, 1, 75, 0, 4, 0, 1, true},
+            // Steam Deck (800p): 720p, NIS (Directional) 150%, FXAA, AF 8x, MIP 0.0, Shadows 1x, Low VRAM Off
+            {1, 2, 50, 1, 8, 0, 1, false},
             // Medium (Balanced): 1080p, FSR 150%, FXAA, AF 8x, MIP -0.5, Shadows 1x, Low VRAM Off
             {3, 1, 50, 1, 8, 1, 1, false},
-            // High (Crisp): Native, FSR 165%, SMAA, AF 16x, MIP -1.0, Shadows 2x, Low VRAM Off
-            // High (Crisp): Native, FSR 165%, SMAA, AF 16x, MIP 0.0 (Game default), Shadows 1x, Low VRAM Off
-            {6, 1, 35, 2, 16, 0, 1, false},
-            // Ultra (4K): 2160p, FSR 175%, SMAA, AF 16x, MIP 0.0 (Game default), Shadows 1x, Low VRAM Off
+            // High (Crisp): Native, NIS (Directional) 165%, SMAA, AF 16x, MIP 0.0, Shadows 1x, Low VRAM Off
+            {6, 2, 35, 2, 16, 0, 1, false},
+            // Ultra (4K): 2160p, FSR 175%, SMAA, AF 16x, MIP 0.0, Shadows 1x, Low VRAM Off
             {5, 1, 25, 2, 16, 0, 1, false},
         };
-        const char* preset_names[] = {"Low (Performance)", "Medium (Balanced)", "High (Crisp)", "Ultra (4K)", "Custom"};
-        int preset = 4;
-        for (int i = 0; i < 4; ++i) {
+        const char* preset_names[] = {"Low (Performance)", "Steam Deck (800p)", "Medium (Balanced)", "High (Crisp)",
+                                      "Ultra (4K)", "Custom"};
+        int preset = 5;
+        for (int i = 0; i < 5; ++i) {
             const GfxPreset& p = kPresets[i];
             if (s.internal_resolution == p.internal_res && s.upscaler == p.upscaler &&
                 s.fsr_sharpness == p.fsr_sharpness && s.antialiasing == p.antialiasing &&
@@ -1225,10 +1233,10 @@ void video(MenuContext& c, const Labels& l) {
             }
         }
         int chosen = preset;
-        if (rows::choice("Graphics preset", &chosen, preset_names, preset == 4 ? 5 : 4, 2,
-                         "Quick graphics quality profiles (Low, Medium, High, Ultra). You can customize every option "
-                         "individually below; changing any setting switches this to Custom.")) {
-            if (chosen >= 0 && chosen < 4) {
+        if (rows::choice("Graphics preset", &chosen, preset_names, preset == 5 ? 6 : 5, 3,
+                         "Quick graphics quality profiles (Low, Steam Deck 800p, Medium, High, Ultra). You can customize "
+                         "every option individually below; changing any setting switches this to Custom.")) {
+            if (chosen >= 0 && chosen < 5) {
                 const GfxPreset& p = kPresets[chosen];
                 s.internal_resolution = p.internal_res;
                 s.upscaler = p.upscaler;
@@ -1262,10 +1270,16 @@ void video(MenuContext& c, const Labels& l) {
                      "Internal rendering resolution. Applies live immediately — higher values look sharper with "
                      "4-tap supersampling on lower-res displays, at higher GPU cost."))
         s.internal_resolution = kInternalOrder[internal_ui], settings_changed(true);
-    const char* upscalers[] = {"Bilinear", "FSR 1"};
-    if (rows::choice(kCommon[lang][3], &s.upscaler, upscalers, 2, kDefaults.upscaler, translated_desc(desc::upscaler, lang))) settings_changed(true);
+    const char* upscalers[] = {"Bilinear", "FSR 1", "NIS (Directional)", "CAS Sharpening"};
+    if (rows::choice(kCommon[lang][3], &s.upscaler, upscalers, 4, kDefaults.upscaler,
+                     "Image scaling & sharpening (applies live):\n"
+                     "- Bilinear: plain stretch (4-tap supersampling when downsampling).\n"
+                     "- FSR 1: AMD EASU + RCAS edge-preserving upscaling (and RCAS at 1:1).\n"
+                     "- NIS (Directional): edge-adaptive bicubic + anti-ringing + RCAS (cleaner lines, no halos).\n"
+                     "- CAS Sharpening: pure Contrast Adaptive Sharpening at native 1:1 or bilinear upscale."))
+        settings_changed(true);
     rows::indent(1);
-    if (s.upscaler != 1) rows::disable_next();
+    if (s.upscaler == 0) rows::disable_next();
     int sharp = 200 - s.fsr_sharpness;  // shown as sharpness: 0 soft .. 200 sharp
     if (rows::integer(kCommon[lang][4], &sharp, 0, 200, 5, 200 - kDefaults.fsr_sharpness, "%d%%", translated_desc(desc::sharpness, lang)))
         s.fsr_sharpness = 200 - sharp, settings_changed(true);
@@ -2098,6 +2112,177 @@ void system_tab(MenuContext& c, const Labels& l) {
                                    : kDiscordDesc[lang];
     if (rows::toggle("Discord Rich Presence", &s.discord_rpc, kDefaults.discord_rpc, discord_desc))
         settings_changed(true);
+    if (std::strcmp(nx::game::kInfo.id, "mps") == 0) {
+        std::string ldn_state, ldn_ip, ldn_peer;
+        uint16_t ldn_port = 49152;
+        int ldn_players = 0, ldn_max = 0;
+        nx::ldn_ui_status(ldn_state, ldn_ip, ldn_port, ldn_players, ldn_max, ldn_peer);
+        const nx::lobby::LobbyStatus lob = nx::lobby::status();
+
+        rows::section("Online Lobby & LAN Multiplayer");
+
+        static char srv_buf[128] = "";
+        static bool srv_init = false;
+        if (!srv_init) {
+            std::snprintf(srv_buf, sizeof srv_buf, "%s:%u", lob.server_host.c_str(), unsigned(lob.server_port));
+            srv_init = true;
+        }
+        static char code_buf[16] = "";
+        static char direct_buf[64] = "";
+        static bool direct_init = false;
+        if (!direct_init) {
+            std::snprintf(direct_buf, sizeof direct_buf, "%s", ldn_peer.c_str());
+            direct_init = true;
+        }
+        static std::vector<nx::lobby::RoomEntry> public_rooms;
+        static bool rooms_loaded = false;
+
+        auto apply_server_buf = [&]() {
+            std::string raw(srv_buf);
+            while (!raw.empty() && raw.back() == ' ') raw.pop_back();
+            std::string h = raw;
+            uint16_t p = 49153;
+            auto colon = raw.rfind(':');
+            if (colon != std::string::npos) {
+                h = raw.substr(0, colon);
+                int pv = std::atoi(raw.substr(colon + 1).c_str());
+                if (pv > 0 && pv < 65536) p = uint16_t(pv);
+            }
+            nx::lobby::set_server(h, p);
+        };
+
+        auto active_player_name = [&]() -> std::string {
+            const std::string& pn = profiles::current().name;
+            return pn.empty() ? std::string("Player") : pn;
+        };
+
+        if (lob.in_room) {
+            char rstat[128];
+            std::snprintf(rstat, sizeof rstat, "Room %s (%s, %d/%d)", lob.room_code.c_str(),
+                          lob.is_host ? "Host" : "Guest", lob.players, lob.max_players);
+            if (rows::action("Online room", rstat,
+                             "Connected to Online Lobby Relay! Open Local Wireless inside the game to host or join.\n"
+                             "Click to copy the 6-character room code to clipboard.",
+                             true)) {
+                ImGui::SetClipboardText(lob.room_code.c_str());
+                ui::notify("Room code copied!");
+            }
+            if (rows::action("Leave Online room", "Disconnect",
+                             "Leaves the current Online Lobby room and returns to LAN mode.", true)) {
+                nx::lobby::leave_room();
+                ui::notify("Left Online room.");
+            }
+        } else {
+            ImGui::Spacing();
+            ImGui::Text("Lobby server");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(220.0f * c.scale);
+            const bool srv_enter = ImGui::InputText("##lobby_srv", srv_buf, sizeof srv_buf, ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::SameLine();
+            if (ImGui::Button("Apply##lobby_srv") || srv_enter) {
+                apply_server_buf();
+                ui::notify("Lobby server updated.");
+            }
+
+            if (rows::action("Create Public Room", "Host (up to 4)",
+                             "Creates a public room listed in the Room Browser. Then open Local Wireless -> Create Room in-game.",
+                             true)) {
+                apply_server_buf();
+                std::string err;
+                if (nx::lobby::create_room(active_player_name(), false, 4, err)) {
+                    const auto st = nx::lobby::status();
+                    ImGui::SetClipboardText(st.room_code.c_str());
+                    ui::notify("Public room created! Code copied.");
+                } else {
+                    ui::notify(err.c_str());
+                }
+            }
+            if (rows::action("Create Private Room", "Code only",
+                             "Creates a private room (hidden from browser; friends join with the 6-char code).",
+                             true)) {
+                apply_server_buf();
+                std::string err;
+                if (nx::lobby::create_room(active_player_name(), true, 4, err)) {
+                    const auto st = nx::lobby::status();
+                    ImGui::SetClipboardText(st.room_code.c_str());
+                    ui::notify("Private room created! Code copied.");
+                } else {
+                    ui::notify(err.c_str());
+                }
+            }
+
+            ImGui::Spacing();
+            ImGui::Text("Room code");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(130.0f * c.scale);
+            const bool code_enter = ImGui::InputText("##room_code", code_buf, sizeof code_buf,
+                                                     ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::SameLine();
+            if (ImGui::Button("Join Room##room_code") || code_enter) {
+                apply_server_buf();
+                std::string err;
+                if (nx::lobby::join_room(code_buf, active_player_name(), err)) {
+                    ui::notify("Joined room! Open Local Wireless -> Search in-game.");
+                } else {
+                    ui::notify(err.c_str());
+                }
+            }
+
+            if (rows::action("Refresh Public Rooms",
+                             rooms_loaded ? (std::to_string(public_rooms.size()) + " found").c_str() : "Browse",
+                             "Fetches open public rooms from the configured Lobby server.", true)) {
+                apply_server_buf();
+                std::string err;
+                if (nx::lobby::refresh_rooms(public_rooms, err)) {
+                    rooms_loaded = true;
+                    ui::notify(public_rooms.empty() ? "No public rooms open." : "Room list refreshed.");
+                } else {
+                    ui::notify(err.c_str());
+                }
+            }
+            for (const auto& rm : public_rooms) {
+                char rlabel[96], rval[48];
+                std::snprintf(rlabel, sizeof rlabel, "  [%s] %s", rm.code.c_str(), rm.host_name.c_str());
+                std::snprintf(rval, sizeof rval, "%d/%d  Join", rm.players, rm.max_players);
+                if (rows::action(rlabel, rval, "Click to join this public room.", true)) {
+                    std::string err;
+                    if (nx::lobby::join_room(rm.code, active_player_name(), err)) {
+                        ui::notify("Joined room! Open Local Wireless -> Search in-game.");
+                    } else {
+                        ui::notify(err.c_str());
+                    }
+                }
+            }
+        }
+
+        char status_val[96];
+        if (ldn_max > 0 && (ldn_state == "Hosting" || ldn_state == "Connected"))
+            std::snprintf(status_val, sizeof status_val, "%s (%d/%d players)", ldn_state.c_str(), ldn_players, ldn_max);
+        else
+            std::snprintf(status_val, sizeof status_val, "%s", ldn_state.c_str());
+        rows::action("Local Wireless status", status_val,
+                     "In-game nn::ldn state (works with Online Lobby Relay, LAN, Radmin VPN, ZeroTier or Tailscale).",
+                     true);
+        char addr_val[96];
+        std::snprintf(addr_val, sizeof addr_val, "%s:%u", ldn_ip.c_str(), unsigned(ldn_port));
+        if (rows::action("Local IP (click to copy)", addr_val,
+                         "Your active IPv4 address (10.114.0.x in Online Lobby, or your LAN/VPN IP). Click to copy.",
+                         true)) {
+            ImGui::SetClipboardText(ldn_ip.c_str());
+            ui::notify("IP copied to clipboard!");
+        }
+        ImGui::Spacing();
+        ImGui::Text("Direct Host IP (LAN/VPN)");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(170.0f * c.scale);
+        const bool dir_enter = ImGui::InputText("##direct_ip", direct_buf, sizeof direct_buf, ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if (ImGui::Button("Set##direct_ip") || dir_enter) {
+            nx::lobby::set_direct_peer(direct_buf);
+            ui::notify(direct_buf[0] ? "Direct Host IP set." : "Direct Host IP cleared.");
+        }
+        rows::section(l.system);
+    }
     {
         constexpr const char* kBgPauseText[13][2] = {
             {"Pause in background", "Automatically pauses the game and audio when the window loses focus or is minimized."},
