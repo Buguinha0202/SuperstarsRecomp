@@ -87,6 +87,11 @@ fetch https://github.com/astral-sh/python-build-standalone/releases/download/202
 rm -rf "$PYDIR" && mkdir -p "$PYDIR" && tar -xzf build/linux/src/python-3.12.16.tar.gz -C "$PYDIR" --strip-components=1
 PYTHONDONTWRITEBYTECODE=1 "$PYDIR/bin/python3" -m pip install -q --no-warn-script-location --no-compile \
     capstone==5.0.9 lz4==4.4.5 zstandard==0.25.0 fonttools==4.68.0
+for f in "$PYDIR/bin/"*; do
+    if [ -f "$f" ] && [ "$(head -c 2 "$f")" = "#!" ]; then
+        sed -i '1s|^#!.*python.*|#!/usr/bin/env python3|' "$f"
+    fi
+done
 rm -rf "$PYDIR/lib/python3.12/test" "$PYDIR/lib/python3.12/idlelib" "$PYDIR/lib/python3.12/tkinter" "$PYDIR/share"
 find "$PYDIR" -name __pycache__ -prune -exec rm -rf {} +
 find "$PYDIR" -type l | while read -r l; do t=$(readlink -f "$l"); rm "$l"; cp "$t" "$l"; done
