@@ -248,7 +248,7 @@ def recomplauncher_json(version, repo, bundled_python):
     exe = f"{GAME}.exe" if WIN else GAME
     if WIN:
         prepare_program = ["game-build/python/python.exe"] if bundled_python else ["python"]
-        prepare_args = ["-u", "game-build/setup_game.py", "setup",
+        prepare_args = ["-u", "{install}/game-build/setup_game.py", "setup",
                         "--input={input:game}", "--keys={input:keys}",
                         "--data-root", "{install}/data"]
         start_program = [exe]

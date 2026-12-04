@@ -36,7 +36,7 @@
     ],
     "args": [
       "-u",
-      "game-build/setup_game.py",
+      "{install}/game-build/setup_game.py",
       "setup",
       "--input={input:game}",
       "--keys={input:keys}",

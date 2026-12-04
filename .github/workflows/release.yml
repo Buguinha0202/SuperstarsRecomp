@@ -176,6 +176,7 @@ jobs:
           Native PC static recompilation of **Mario Party Superstars** (v1.0.0 / v1.1.0 / v1.1.1) powered by a Vulkan NVN backend, with built-in HD launcher, Online Lobby & Relay multiplayer, and full **RecompLauncher** support.
 
           ### What's New & Fixed in v$ver
+          - **RecompLauncher Easy Setup Fix (Windows):** Fixed `prepare` failing immediately with `can't open file '.../game-build/python/game-build/setup_game.py'` by passing `{install}/game-build/setup_game.py` instead of a relative path.
           - **Local Play, LAN & Online Lobby Multiplayer Fixed (`F1 → Online`):**
             - Fixed **Create Room** and **Join Room** crashes and timeouts in Local Play (exact `nn::ldn::NetworkInfo` struct layout, host byte-order IPv4/subnet mask, `GetNetworkInfo` overload separation, `GetSecurityParameter`, `GetNetworkConfig`, and `StateChangeEvent` kernel signaling when players join/leave).
             - Fixed room discovery (`nn::ldn::Scan` argument order, directed subnet broadcast + loopback discovery, and `session_id` deduplication so rooms appear cleanly once).
