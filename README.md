@@ -42,8 +42,8 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
   - **Anti-Aliasing & Filtering:** Working **FXAA** and **SMAA 1x** on `RGBA8_SRGB` targets, up to **16× anisotropic filtering**, and texture MIP sharpness.
   - **1-Click Graphics Presets:** `Low`, **`Steam Deck (800p)`**, `Medium`, `High (Crisp)`, `Ultra`, and `Custom`.
 - **Online Lobby & LAN Multiplayer (`F1 → Online`)**
-  - **Online Lobby & UDP Relay (`tools/lobby_server.py`):** Create **Public** (room browser) or **Private** (6-character room code) rooms with built-in virtual `10.114.0.x` UDP tunneling — works behind NAT/CGNAT without VPNs or port forwarding when connected to a lobby server.
-  - **LAN & Direct IP:** Zero-config automatic LAN broadcast, plus an editable **Direct Host IP** field right inside `F1 → Online` for Radmin VPN, ZeroTier, or Tailscale.
+  - **Built-In Public Online Lobby (`77.113.253.141:49153`):** Pre-configured out of the box! Create **Public** (room browser) or **Private** (6-character room code) rooms with built-in virtual `10.114.0.x` UDP tunneling — play with friends behind NAT/CGNAT with **no VPN or port forwarding required**.
+  - **LAN, Direct IP & Custom Relay:** Zero-config automatic LAN broadcast, an editable **Direct Host IP** field in `F1 → Online` for Radmin VPN / ZeroTier / Tailscale, or point `Lobby server` to your own `tools/lobby_server.py` instance.
 - **Linux & Steam Deck Native Support**
   - Official **AppImage** and portable **`.tar.gz`** releases with bundled SDL3.
   - Automatic **Steam Deck / Gamescope** `1280×800` fullscreen detection and dedicated **Steam Deck (800p)** preset.
@@ -80,13 +80,15 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
 
 ## Online Lobby & Hosting a Relay Server
 
-To host your own zero-dependency UDP Lobby & Relay server (for friends or a community) on any Linux VPS or local machine:
+The game comes pre-configured to use the official public **Online Lobby & UDP Relay** server (`77.113.253.141:49153`), so you can create or join rooms with a 6-character code right away under **`F1 → Online`** and then use **Local Play** inside the game (no VPN or port forwarding needed).
+
+If you prefer to host your own zero-dependency UDP Lobby & Relay server (for friends or a community) on any Linux VPS or local machine:
 
 ```bash
 python3 tools/lobby_server.py --host 0.0.0.0 --port 49153
 ```
 
-Open **UDP port `49153`** on your server firewall, enter `YOUR_SERVER_IP:49153` under **`F1 → Online → Online Lobby & LAN Multiplayer → Lobby server`**, and create or join rooms with a 6-character code — then use **Local Wireless** inside the game!
+Open **UDP port `49153`** on your server firewall, enter `YOUR_SERVER_IP:49153` under **`F1 → Online → Online Lobby & LAN Multiplayer → Lobby server`**, and create or join rooms with a 6-character code — then use **Local Wireless / Local Play** inside the game!
 
 ## Controls & Shortcuts
 

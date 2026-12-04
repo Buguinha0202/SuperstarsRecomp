@@ -118,7 +118,7 @@ struct State {
     std::condition_variable ldn_cv;
     std::condition_variable rpc_cv;
 
-    std::string srv_host = "127.0.0.1";
+    std::string srv_host = "77.113.253.141";
     uint16_t srv_port = kDefaultPort;
     bool srv_env_loaded = false;
     std::string direct_ip;
@@ -357,7 +357,7 @@ void set_server(const std::string& host, uint16_t port) {
     g_st.stop_worker();
     std::lock_guard lk(g_st.mu);
     g_st.srv_env_loaded = true;
-    g_st.srv_host = host.empty() ? "127.0.0.1" : host;
+    g_st.srv_host = host.empty() ? "77.113.253.141" : host;
     g_st.srv_port = port ? port : kDefaultPort;
     g_st.last_error.clear();
 }

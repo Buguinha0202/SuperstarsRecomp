@@ -40,6 +40,9 @@ PKT_UDP_RELAY = 0x11
 # Safe alphabet (no 0/O/1/I ambiguity)
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 PEER_TIMEOUT_SEC = 20.0
+MAX_PACKET_SIZE = 4096
+MAX_ROOMS_PER_IP = 3
+MAX_TOTAL_ROOMS = 256
 HEADER_FMT = "<IBBH"
 HEADER_SIZE = struct.calcsize(HEADER_FMT)  # 8 bytes
 
@@ -138,6 +141,13 @@ class LobbyServer:
                     stale.append(m.addr)
         for addr in stale:
             self.remove_addr(addr)
+        # Clean up any empty or hostless rooms
+        for code, room in list(self.rooms.items()):
+            if not room.members or 0 not in room.members:
+                for m in list(room.members.values()):
+                    self.addr_to_room.pop(m.addr, None)
+                self.rooms.pop(code, None)
+                self.log(f"room {code} cleaned up (empty/inactive)")
 
     def send_room_joined(self, addr, seq: int, status: int, slot: int, code: str, count: int, max_p: int):
         body = struct.pack("<BB8sBB", status, slot, pack_str(code, 8), count, max_p)
@@ -145,7 +155,7 @@ class LobbyServer:
         self.sock.sendto(hdr + body, addr)
 
     def handle_packet(self, data: bytes, addr, now: float):
-        if len(data) < HEADER_SIZE:
+        if len(data) < HEADER_SIZE or len(data) > MAX_PACKET_SIZE:
             return
         magic, ptype, flags, seq = struct.unpack_from(HEADER_FMT, data, 0)
         if magic != MAGIC:
@@ -159,6 +169,12 @@ class LobbyServer:
             host_name = clean_str(payload[1:33]) or "Host"
             is_priv = bool(flags & 1)
             self.remove_addr(addr)
+            host_ip = addr[0]
+            ip_rooms = sum(1 for r in self.rooms.values() if 0 in r.members and r.members[0].addr[0] == host_ip)
+            if ip_rooms >= MAX_ROOMS_PER_IP or len(self.rooms) >= MAX_TOTAL_ROOMS:
+                self.log(f"room creation rejected for {host_ip} (ip_rooms={ip_rooms}, total={len(self.rooms)})")
+                self.send_room_joined(addr, seq, 3, 0, "", 0, 0)
+                return
             code = self.gen_code()
             room = Room(code, host_name, is_priv, max_p, now)
             room.members[0] = Member(addr, 0, host_name, now)
