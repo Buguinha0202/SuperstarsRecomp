@@ -805,7 +805,4 @@ bool upgrade_button_font(const std::string& out_path) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-void set_thread_low_priority() { (void)::nice(5); }
-void set_thread_high_priority() { (void)::nice(-5); }
-
 }  // namespace nx::plat

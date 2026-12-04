@@ -307,6 +307,8 @@ void load_player_settings() {
     };
     for (size_t a = 0; a < overlay::kControlCount; ++a)
         s.keyboard_bindings[a] = keys[a], s.controller_bindings[a] = overlay::default_controller_binding(a, s.controller_preset);
+    const int hotkeys[overlay::kHotkeyCount] = {SDL_SCANCODE_F1, SDL_SCANCODE_F12, SDL_SCANCODE_F11, SDL_SCANCODE_TAB};
+    for (size_t h = 0; h < overlay::kHotkeyCount; ++h) s.hotkey_bindings[h] = hotkeys[h];
     bool found = overlay::load_settings(settings_path(), s);
     // Aspect-dependent resources and render targets are selected at startup. Keep explicit environment overrides
     // for developer tests, otherwise configure the same profiles as the Windows launcher.
