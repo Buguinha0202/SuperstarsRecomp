@@ -70,7 +70,7 @@ else()
     set(NX_GLSL_TOOL "${NX_GLSLANG}")
     set(NX_GLSL_ARGS -V --target-env vulkan1.0 -x -o)
 endif()
-foreach(shader astc_decode.comp hdr_present.vert hdr_present.frag framegen_flow.comp framegen.comp)
+foreach(shader astc_decode.comp hdr_present.vert hdr_present.frag framegen_flow.comp framegen.comp mv_flow.comp mv_upsample.comp temporal_resolve.comp)
     set(out "${NX_SHADER_OUT}/${shader}.inc")
     add_custom_command(OUTPUT "${out}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${NX_SHADER_OUT}"
@@ -322,6 +322,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/nvn/nvn_fsr.cpp
     runtime/src/nvn/nvn_fxaa.cpp
     runtime/src/nvn/nvn_framegen.cpp
+    runtime/src/nvn/nvn_temporal.cpp
     runtime/src/nvn/nvn_button_icons.cpp
     runtime/src/nvn/nvn_compare_twin.cpp
     runtime/src/nvn/nvn_pipeline_cache.cpp
@@ -367,6 +368,12 @@ set_source_files_properties(third_party/imgui/backends/imgui_impl_vulkan.cpp PRO
 # AMD FidelityFX FSR 1 (third_party/fsr1, MIT): its CPU-side constant setup (FsrEasuCon, FsrRcasCon).
 set_source_files_properties(runtime/src/nvn/nvn_fsr.cpp PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/third_party/fsr1")
+if(WIN32)
+    set(_temporal_defs "$<IF:$<BOOL:${MSVC}>,NX_HAVE_DLSS=1,NX_HAVE_DLSS_DYN=1>")
+    set_source_files_properties(runtime/src/nvn/nvn_temporal.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/third_party/dlss/include"
+        COMPILE_DEFINITIONS "${_temporal_defs}")
+endif()
 set_source_files_properties(runtime/src/overlay/overlay_vk.cpp PROPERTIES
     COMPILE_DEFINITIONS "IMGUI_IMPL_VULKAN_NO_PROTOTYPES")
 file(GLOB NX_GAME_SOURCES CONFIGURE_DEPENDS "${NX_GAME_DIR}/*.cpp")
@@ -491,7 +498,7 @@ else()
     if(MINGW)
         # LLVM-MinGW ships the XAudio2 2.9 import library under its SDK name. Its plain "xinput" is XInput 1.3 (the
         # DirectX 2010 redistributable, missing on a clean Windows); 1.4 ships with Windows 8 and later.
-        target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} xinput1_4 xaudio2_9 ole32 psapi shell32 uuid winhttp ws2_32 secur32 crypt32 bcrypt)
+        target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} xinput1_4 xaudio2_9 advapi32 ole32 psapi shell32 uuid winhttp ws2_32 secur32 crypt32 bcrypt)
         if(NX_GAME_LIBRARY)
             # The C++ runtime shared with the game code library (one copy: LongJmp is thrown here and caught there),
             # so libc++.dll and libunwind.dll go next to the program. The UCRT stays a system DLL.
@@ -527,6 +534,14 @@ else()
         add_custom_command(TARGET ${NX_GAME} POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/renhdrum/renhdrum.dll" "$<TARGET_FILE_DIR:${NX_GAME}>"
+            VERBATIM)
+        if(MSVC)
+            target_link_libraries(${NX_GAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dlss/lib/nvsdk_ngx_d.lib")
+        endif()
+        add_custom_command(TARGET ${NX_GAME} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dlss/bin/nvngx_dlss.dll"
+                "$<TARGET_FILE_DIR:${NX_GAME}>"
             VERBATIM)
         if(NX_GAME_LIBRARY AND NX_GAME STREQUAL "wonder")
             add_custom_command(TARGET ${NX_GAME} POST_BUILD

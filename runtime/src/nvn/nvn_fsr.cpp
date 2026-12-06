@@ -26,7 +26,7 @@ using namespace nx::vk;
 
 namespace {
 
-std::atomic<int> g_mode{1};            // 0 Bilinear, 1 FSR 1 (EASU+RCAS), 2 NIS (Directional+RCAS), 3 CAS Sharpening
+std::atomic<int> g_mode{1};            // 0 Bilinear, 1 FSR 1 (EASU+RCAS), 2 NIS (Directional+RCAS), 3 CAS Sharpening, 4 FSR 3.1, 5 DLSS/DLAA
 std::atomic<float> g_sharpness{0.25f};  // RCAS stops: 0 is the sharpest
 
 struct Pass {
@@ -57,6 +57,8 @@ int forced() {
         if (e[0] == '0') return 0;
         if (e[0] == '2') return 2;
         if (e[0] == '3') return 3;
+        if (e[0] == '4') return 4;
+        if (e[0] == '5') return 5;
         return 1;
     }();
     return f;
@@ -237,7 +239,7 @@ VkImageView source_view(GpuImage& src) {
 }  // namespace
 
 void set_upscaler(int mode, float sharpness) {
-    g_mode = std::clamp(mode, 0, 3);
+    g_mode = std::clamp(mode, 0, 5);
     g_sharpness = std::clamp(sharpness, 0.0f, 2.0f);
 }
 
@@ -247,8 +249,9 @@ static int active_mode() { return forced() >= 0 ? forced() : g_mode.load(); }
 
 bool fsr_active() { return active_mode() != 0; }
 
-bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D extent, const int32_t* crop) {
-    const int mode = active_mode();
+bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D extent, const int32_t* crop,
+                bool allow_temporal) {
+    int mode = active_mode();
     if (mode == 0 || !extent.width || !extent.height || !src.width || !src.height) return false;
     // Preserve source aspect ratio inside `extent` (pillarbox/letterbox on 21:9, 32:9, 16:10 displays; never stretch).
     VkExtent2D fit = extent;
@@ -273,6 +276,11 @@ bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D ext
     const uint32_t lh = src.logical_height ? src.logical_height : src.height;
     if (crop && crop[2] > 0 && crop[3] > 0 && (crop[0] || crop[1] || uint32_t(crop[2]) != lw || uint32_t(crop[3]) != lh))
         return false;
+    if (mode == 4 || mode == 5) {
+        if (allow_temporal && temporal_upscale_record(cb, mode, g_sharpness.load(), src, dst, extent, dx0, dy0, fit))
+            return true;
+        mode = 1;  // Fall back to spatial FSR 1 on FrameGen mid-frames or if temporal backend unavailable
+    }
     if (!init() || !ensure_size(fit)) return false;
     VkImageView view = source_view(src);
     if (!view) return false;
@@ -387,6 +395,7 @@ GpuImage* fsr_output() {
 }
 
 void fsr_release() {
+    temporal_release();
     if (!g_mid.image) return;
     p_vkDeviceWaitIdle(vk_device());
     drop_image(g_mid), drop_image(g_out);

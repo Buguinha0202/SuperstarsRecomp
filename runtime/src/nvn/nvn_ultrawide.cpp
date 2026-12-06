@@ -292,21 +292,45 @@ inline bool valid_plane0_normal(uint64_t vol) {
     return std::isfinite(len2) && len2 >= 0.90f && len2 <= 1.10f;
 }
 
-inline void relax_mps_vol(uint64_t vol, uint64_t lo, uint64_t hi) {
-    if (vol < lo || vol + 0xe8 > hi) return;
-    if (ld<uint32_t>(vol + 0xe0) == 6u && ld<uint32_t>(vol + 0xe4) == 0u && valid_plane0_normal(vol)) {
-        st<uint32_t>(vol + 0xe0, 0u);
-        static std::atomic<bool> logged_relax{false};
-        if (!logged_relax.exchange(true, std::memory_order_relaxed))
-            log("nvn: ultrawide: relaxed moving MPS camera ViewVolume %llx", (unsigned long long)vol);
+inline bool valid_all_6_planes(uint64_t vol) {
+    for (uint32_t i = 0; i < 6u; ++i) {
+        const float* pn = reinterpret_cast<const float*>(vol + 0x20 + uint64_t(i) * 0x20);
+        const float len2 = pn[0] * pn[0] + pn[1] * pn[1] + pn[2] * pn[2];
+        if (!std::isfinite(len2) || len2 < 0.90f || len2 > 1.10f) return false;
     }
+    return true;
+}
+
+void record_mps_reg_vol(uint64_t vol) {
+    thread_local uint64_t tl_last = 0;
+    if (vol == tl_last) return;
+    const uint32_t n_fast = g_mps_reg_count.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < n_fast; ++i) {
+        if (g_mps_reg_vols[i] == vol) {
+            tl_last = vol;
+            return;
+        }
+    }
+    std::lock_guard lk(g_mps_reg_lock);
+    const uint32_t n = g_mps_reg_count.load(std::memory_order_relaxed);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (g_mps_reg_vols[i] == vol) {
+            tl_last = vol;
+            return;
+        }
+    }
+    if (n < kMpsRegCap) {
+        g_mps_reg_vols[n] = vol;
+        g_mps_reg_count.store(n + 1, std::memory_order_release);
+    }
+    tl_last = vol;
 }
 
 inline bool is_mps_camera_with_vol_at(const uint32_t* p) {
     const uint32_t asp = p[0];
     if (asp != 0x3fe38e39u && asp != 0x3fe38e38u && asp != 0x3fe38e3au) return false;
     if (p[2] > 4u || p[3] != 0u || p[4] != 0u) return false;
-    if ((p[61] != 6u && p[61] != 0u) || p[62] != 0u) return false;
+    if ((p[61] != 6u && p[61] != 4u && p[61] != 0u) || p[62] != 0u) return false;
     auto as_f = [](uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; };
     const float near_z = as_f(p[-3]);
     const float far_z = as_f(p[-2]);
@@ -318,6 +342,29 @@ inline bool is_mps_camera_with_vol_at(const uint32_t* p) {
     const float nx = as_f(p[13]), ny = as_f(p[14]), nz = as_f(p[15]);
     const float len2 = nx * nx + ny * ny + nz * nz;
     return std::isfinite(len2) && len2 >= 0.90f && len2 <= 1.10f;
+}
+
+// nn::g3d::ViewVolume plane order (verified from SetFrustum/SetOrtho):
+//   0 (+0x20): Left, 1 (+0x40): Right, 2 (+0x60): Near, 3 (+0x80): Far, 4 (+0xa0): Top, 5 (+0xc0): Bottom.
+// Shift planes 2..5 into 0..3 and set num_planes = 4 (keeping m_flagAabb at +0xe4 == 0) so horizontal
+// Left/Right culling is removed for 21:9/32:9 while Near/Far/Top/Bottom culling stays active.
+// Validate the owning nn::bezel::Camera header (when check_cam_header=true) so freed/reused blocks are never touched.
+inline bool relax_mps_vol(uint64_t vol, uint64_t lo, uint64_t hi, bool check_cam_header) {
+    if (vol < lo + (check_cam_header ? 0x20ull : 0ull) || vol + 0xe8 > hi) return false;
+    if (ld<uint32_t>(vol + 0xe0) != 6u || ld<uint32_t>(vol + 0xe4) != 0u) return false;
+    if (check_cam_header) {
+        if (!is_mps_camera_with_vol_at(reinterpret_cast<const uint32_t*>(vol - 0x14))) return false;
+        if (!valid_plane0_normal(vol)) return false;
+    } else if (!valid_all_6_planes(vol)) {
+        return false;
+    }
+    std::memmove(reinterpret_cast<void*>(vol + 0x20), reinterpret_cast<const void*>(vol + 0x60), 4 * 0x20);
+    st<uint32_t>(vol + 0xe0, 4u);
+    static std::atomic<bool> logged_relax{false};
+    if (!logged_relax.exchange(true, std::memory_order_relaxed))
+        log("nvn: ultrawide: relaxed MPS camera ViewVolume %llx (6 -> 4 planes: Near/Far/Top/Bottom)",
+            (unsigned long long)vol);
+    return true;
 }
 
 uint32_t mps_vol_scan(bool throttled, uint32_t& seen6_out, double& ms_out) {
@@ -358,29 +405,8 @@ void uw_register_mps_view_volume(uint64_t vol) {
     if (!uw_on() || !is_mps_game() || !vol) return;
     const uint64_t lo = kHeapBase, hi = kHeapBase + heap_size();
     if (vol < lo || vol + 0xe8 > hi) return;
-    if (ld<uint32_t>(vol + 0xe0) == 6u && ld<uint32_t>(vol + 0xe4) == 0u) st<uint32_t>(vol + 0xe0, 0u);
-    thread_local uint64_t tl_last = 0;
-    if (vol == tl_last) return;
-    const uint32_t n_fast = g_mps_reg_count.load(std::memory_order_acquire);
-    for (uint32_t i = 0; i < n_fast; ++i) {
-        if (g_mps_reg_vols[i] == vol) {
-            tl_last = vol;
-            return;
-        }
-    }
-    std::lock_guard lk(g_mps_reg_lock);
-    const uint32_t n = g_mps_reg_count.load(std::memory_order_relaxed);
-    for (uint32_t i = 0; i < n; ++i) {
-        if (g_mps_reg_vols[i] == vol) {
-            tl_last = vol;
-            return;
-        }
-    }
-    if (n < kMpsRegCap) {
-        g_mps_reg_vols[n] = vol;
-        g_mps_reg_count.store(n + 1, std::memory_order_release);
-    }
-    tl_last = vol;
+    relax_mps_vol(vol, lo, hi, false);
+    record_mps_reg_vol(vol);
 }
 
 void uw_relax_mps_frustums() {
@@ -394,22 +420,22 @@ void uw_relax_mps_frustums() {
                 uint32_t seen6 = 0;
                 double scan_ms = 0.0;
                 const uint32_t count = mps_vol_scan(logged > 0, seen6, scan_ms);
-                if (count > 0 && logged < 3) {
+                if (count > 0 && logged < 6) {
                     ++logged;
                     const uint32_t reg_n = g_mps_reg_count.load(std::memory_order_acquire);
                     log("nvn: ultrawide: MPS ViewVolume scan %.1f ms, found %u cameras (%u active6, %u reg)",
                         scan_ms, count, seen6, reg_n);
                 }
-                plat::sleep_ns(500'000'000ll);
+                plat::sleep_ns(count > 100 ? 1'000'000'000ll : 500'000'000ll);
             }
         }).detach();
     });
     const uint64_t lo = kHeapBase, hi = kHeapBase + heap_size();
     const uint32_t reg_n = g_mps_reg_count.load(std::memory_order_acquire);
-    for (uint32_t i = 0; i < reg_n; ++i) relax_mps_vol(g_mps_reg_vols[i], lo, hi);
+    for (uint32_t i = 0; i < reg_n; ++i) relax_mps_vol(g_mps_reg_vols[i], lo, hi, false);
     const MpsVolSnap& snap = g_mps_snaps[g_mps_snap_idx.load(std::memory_order_acquire)];
     const uint32_t n = snap.count.load(std::memory_order_acquire);
-    for (uint32_t i = 0; i < n; ++i) relax_mps_vol(snap.vols[i], lo, hi);
+    for (uint32_t i = 0; i < n; ++i) relax_mps_vol(snap.vols[i], lo, hi, true);
 }
 
 bool g_uw_wide = false;
@@ -559,6 +585,115 @@ bool patch_x_scale(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, 
         out.insert(out.end(), w, w + n.len);
     }
     if (!returns) return false;
+    out[3] = bound;
+    return true;
+}
+
+bool patch_fs_uv_crop_x(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, float scale, uint32_t binding_mask) {
+    if (in.size() < 5 || !(scale > 0.0f) || binding_mask == 0) return false;
+    struct Inst { size_t at; uint32_t op, len; };
+    std::vector<Inst> insts;
+    insts.reserve(in.size() / 3);
+    for (size_t i = 5; i < in.size();) {
+        const uint32_t len = in[i] >> 16;
+        if (!len || i + len > in.size()) return false;
+        insts.push_back({i, in[i] & 0xffff, len});
+        i += len;
+    }
+
+    constexpr uint32_t OpUndef = 1, OpConstantComposite = 44, OpSpecConstantComposite = 51;
+    constexpr uint32_t OpCopyObject = 83, OpSampledImage = 86, OpImage = 100;
+    constexpr uint32_t OpImageSampleImplicitLod = 87, OpImageSampleExplicitLod = 88;
+    constexpr uint32_t OpImageSampleDrefImplicitLod = 89, OpImageSampleDrefExplicitLod = 90;
+    constexpr uint32_t OpInBoundsAccessChain = 66, OpPtrAccessChain = 67;
+    constexpr uint32_t OpKill = 252, OpUnreachable = 255, OpBranch = 249, OpBranchConditional = 250, OpSwitch = 251, OpReturnValue = 254;
+
+    uint32_t bound = in[3], f32 = 0;
+    size_t first_function = in.size();
+    std::unordered_set<uint32_t> vec_types;
+    std::unordered_map<uint32_t, uint32_t> var_binding, var_set, img_binding, result_type;
+
+    for (const Inst& n : insts) {
+        const uint32_t* w = &in[n.at];
+        if (n.op == OpFunction && first_function == in.size()) first_function = n.at;
+        if (n.op == OpDecorate && n.len >= 4) {
+            if (w[2] == DecorationBinding) var_binding[w[1]] = w[3];
+            else if (w[2] == DecorationDescriptorSet) var_set[w[1]] = w[3];
+        } else if (n.op == OpTypeFloat && n.len == 3 && w[2] == 32) {
+            f32 = w[1];
+        } else if (n.op == OpTypeVector && n.len == 4 && f32 && w[2] == f32 && w[3] >= 2 && w[3] <= 4) {
+            vec_types.insert(w[1]);
+        } else if (n.at < first_function) {
+            if ((n.op == OpConstantComposite || n.op == OpSpecConstantComposite || n.op == OpUndef) &&
+                n.len >= 3 && vec_types.count(w[1])) {
+                result_type[w[2]] = w[1];
+            }
+        } else {
+            if (n.op != OpFunction && n.op != OpFunctionEnd && n.op != OpStore &&
+                n.op != OpReturn && n.op != OpReturnValue && n.op != OpKill && n.op != OpUnreachable &&
+                n.op != OpBranch && n.op != OpBranchConditional && n.op != OpSwitch &&
+                n.len >= 3 && vec_types.count(w[1])) {
+                result_type[w[2]] = w[1];
+            }
+            if ((n.op == OpLoad || n.op == OpAccessChain || n.op == OpInBoundsAccessChain ||
+                 n.op == OpPtrAccessChain || n.op == OpCopyObject || n.op == OpSampledImage || n.op == OpImage) &&
+                n.len >= 4) {
+                auto vb = var_binding.find(w[3]);
+                auto vs_it = var_set.find(w[3]);
+                if (vb != var_binding.end() && (vs_it == var_set.end() || vs_it->second == 2)) {
+                    img_binding[w[2]] = vb->second;
+                } else {
+                    auto ib = img_binding.find(w[3]);
+                    if (ib != img_binding.end()) img_binding[w[2]] = ib->second;
+                }
+            }
+        }
+    }
+
+    if (!f32 || first_function == in.size()) return false;
+
+    const float offset = 0.5f * (1.0f - scale);
+    uint32_t scale_bits = 0, offset_bits = 0;
+    std::memcpy(&scale_bits, &scale, sizeof scale_bits);
+    std::memcpy(&offset_bits, &offset, sizeof offset_bits);
+    const uint32_t scale_const = bound++, offset_const = bound++;
+
+    out.assign(in.begin(), in.begin() + 5);
+    out.reserve(in.size() + 64);
+    uint32_t patched = 0;
+    for (const Inst& n : insts) {
+        const uint32_t* w = &in[n.at];
+        if (n.at == first_function) {
+            out.insert(out.end(), {
+                (4u << 16) | OpConstant, f32, scale_const, scale_bits,
+                (4u << 16) | OpConstant, f32, offset_const, offset_bits,
+            });
+        }
+        if ((n.op == OpImageSampleImplicitLod || n.op == OpImageSampleExplicitLod ||
+             n.op == OpImageSampleDrefImplicitLod || n.op == OpImageSampleDrefExplicitLod) && n.len >= 5) {
+            const uint32_t img = w[3], coord = w[4];
+            auto ib = img_binding.find(img);
+            auto rt = result_type.find(coord);
+            if (ib != img_binding.end() && ib->second < 32 && (binding_mask & (1u << ib->second)) != 0 &&
+                rt != result_type.end()) {
+                const uint32_t coord_type = rt->second;
+                const uint32_t u = bound++, m = bound++, u_crop = bound++, new_coord = bound++;
+                out.insert(out.end(), {
+                    (5u << 16) | OpCompositeExtract, f32, u, coord, 0,
+                    (5u << 16) | OpFMul, f32, m, u, scale_const,
+                    (5u << 16) | OpFAdd, f32, u_crop, m, offset_const,
+                    (6u << 16) | OpCompositeInsert, coord_type, new_coord, u_crop, coord, 0,
+                });
+                const size_t base = out.size();
+                out.insert(out.end(), w, w + n.len);
+                out[base + 4] = new_coord;
+                patched++;
+                continue;
+            }
+        }
+        out.insert(out.end(), w, w + n.len);
+    }
+    if (!patched) return false;
     out[3] = bound;
     return true;
 }

@@ -111,6 +111,7 @@ bool has_extension(const std::vector<VkExtensionProperties>& list, const char* n
 }
 
 void* g_gipa = nullptr;  // vkGetInstanceProcAddr, for surfaces made later (make_surface)
+void* g_gdpa = nullptr;  // vkGetDeviceProcAddr, for FSR 3.1 / DLSS NGX
 bool make_surface();
 
 bool init() {
@@ -139,6 +140,11 @@ bool init() {
     // HDR output (nvn_hdr.cpp) asks the surface for scRGB: the colour spaces beyond sRGB come with this extension.
     if (hdr_wanted() && has_extension(iext, "VK_EXT_swapchain_colorspace"))
         exts.push_back("VK_EXT_swapchain_colorspace"), g_colorspace_ext = true;
+    // Required by NVIDIA DLSS NGX / AMD FSR 3.1 when present.
+    if (has_extension(iext, "VK_KHR_get_physical_device_properties2"))
+        exts.push_back("VK_KHR_get_physical_device_properties2");
+    if (has_extension(iext, "VK_KHR_external_memory_capabilities"))
+        exts.push_back("VK_KHR_external_memory_capabilities");
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = nx::game::kInfo.title;
     app.apiVersion = VK_API_VERSION_1_3;
@@ -146,6 +152,7 @@ bool init() {
     ici.enabledExtensionCount = uint32_t(exts.size());
     ici.ppEnabledExtensionNames = exts.data();
     if (!check(p_create_instance(&ici, nullptr, &g_instance), "vkCreateInstance")) return false;
+    g_gdpa = reinterpret_cast<void*>(gipa(g_instance, "vkGetDeviceProcAddr"));
     for (size_t k = 0; k < g_entry_count; k++)
         if (auto p = gipa(g_instance, g_entries[k].name)) *g_entries[k].pfn = p;
     p_enum_physical = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(gipa(g_instance, "vkEnumeratePhysicalDevices"));
@@ -280,14 +287,22 @@ bool init() {
             tail = gpl_link;
         }
     }
-    // Of 1.1 and 1.2, only what the translated shaders and samplers use (they are valid only with it enabled):
-    // shaderDrawParameters, for the BaseInstance/BaseVertex the shaders take the instance and vertex ids relative to;
-    // samplerMirrorClampToEdge, for NVN's mirror-clamp wrap modes (nvn_sampler.cpp).
+    // Optional extensions used by NVIDIA DLSS (NGX) and AMD FSR 3.1 when exposed by the driver.
+    for (const char* ext : {"VK_NVX_binary_import", "VK_NVX_image_view_handle", "VK_KHR_push_descriptor",
+                            "VK_KHR_buffer_device_address"}) {
+        if (has_extension(dext, ext)) dexts.push_back(ext);
+    }
+    // Of 1.1 and 1.2, only what the translated shaders, samplers, and temporal upscalers use:
+    // shaderDrawParameters, samplerMirrorClampToEdge, plus float16/16bit storage/BDA for DLSS/FSR3 when supported.
     VkBool32 mirror_clamp = f12.samplerMirrorClampToEdge, draw_params = f11.shaderDrawParameters;
+    VkBool32 shader_f16 = f12.shaderFloat16, bda = f12.bufferDeviceAddress, s16 = f11.storageBuffer16BitAccess;
     f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, f12.pNext};
     f12.samplerMirrorClampToEdge = mirror_clamp;
+    f12.shaderFloat16 = shader_f16;
+    f12.bufferDeviceAddress = bda;
     f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, f11.pNext};
     f11.shaderDrawParameters = draw_params;
+    f11.storageBuffer16BitAccess = s16;
     log("nvn/vk: samplerMirrorClampToEdge %u, shaderDrawParameters %u", mirror_clamp, draw_params);
     g_depth_clip_control = fclip.depthClipControl;
     g_features = features.features;
@@ -586,6 +601,7 @@ std::recursive_mutex& gpu_lock() { return g_gpu; }
 VkDevice vk_device() { return g_device; }
 VkInstance vk_instance() { return g_instance; }
 void* vk_gipa() { return g_gipa; }
+void* vk_gdpa() { return g_gdpa; }
 VkPhysicalDevice vk_physical() { return g_physical; }
 VkQueue vk_queue() { return g_queue; }
 uint32_t vk_queue_family() { return g_family; }
@@ -1106,7 +1122,7 @@ void present_framegen_mid() {
     dst.image = g_sc_images[index];
     dst.format = g_sc_format;
     const int32_t* crop = g_fg_has_crop ? g_fg_crop : nullptr;
-    const bool mid_upscaled = fsr_record(cb, *mid, dst, g_sc_extent, crop);
+    const bool mid_upscaled = fsr_record(cb, *mid, dst, g_sc_extent, crop, false);
     if (!mid_upscaled) {
         transition(cb, *mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         transition(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);

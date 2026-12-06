@@ -373,6 +373,7 @@ uint64_t trim_reusable_image_cache() {
 }
 
 uint64_t reclaim_reusable_images_now() {
+    temporal_set_depth(nullptr);
     if (async_gpu()) {
         retire_through(g_submitted);
         free_retired_images(frame_completed());

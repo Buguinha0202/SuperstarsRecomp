@@ -1,0 +1,120 @@
+#version 450
+// Pass 1 of Dense Optical-Flow Motion Vectors (for FSR 3.1.4 & DLSS/DLAA).
+// 4x4 exhaustive block matching at 1/4 resolution -> rgba16f (mv_x, mv_y, clean_err, zero_err).
+// Sign convention: mv = prev_px - curr_px in render-resolution pixels (standard for DLSS and FSR 2/3).
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_prev;
+layout(set = 0, binding = 1) uniform sampler2D u_curr;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D u_flow;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint flow_w;
+    uint flow_h;
+} pc;
+
+float block_sad(vec2 center_uv, vec2 mv_uv, vec2 inv_size) {
+    float err = 0.0;
+    for (int y = 0; y < 4; ++y) {
+        float dy = (float(y) - 1.5) * inv_size.y;
+        for (int x = 0; x < 4; ++x) {
+            float dx = (float(x) - 1.5) * inv_size.x;
+            vec2 uv = center_uv + vec2(dx, dy);
+            vec3 c0 = textureLod(u_prev, clamp(uv + mv_uv, vec2(0.0), vec2(1.0)), 0.0).rgb;
+            vec3 c1 = textureLod(u_curr, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).rgb;
+            vec3 d = abs(c0 - c1);
+            err += d.r * 0.30 + d.g * 0.59 + d.b * 0.11;
+        }
+    }
+    return err * (1.0 / 16.0);
+}
+
+void main() {
+    uvec2 tid = gl_GlobalInvocationID.xy;
+    if (tid.x >= pc.flow_w || tid.y >= pc.flow_h) return;
+
+    vec2 inv_size = 1.0 / vec2(float(pc.width), float(pc.height));
+    vec2 center_uv = (vec2(tid) * 4.0 + 2.0) * inv_size;
+
+    float zero_err = block_sad(center_uv, vec2(0.0), inv_size);
+    if (zero_err < 0.006) {
+        imageStore(u_flow, ivec2(tid), vec4(0.0, 0.0, zero_err, zero_err));
+        return;
+    }
+
+    float res_scale = float(pc.height) / 1080.0;
+    vec2 best_mv_px = vec2(0.0);
+    float best_err = zero_err;
+
+    // Level 1 (Coarse): 5x5 grid, step 6 px -> +-12 px at 1080p.
+    float step1 = 6.0 * res_scale;
+    for (int oy = -2; oy <= 2; ++oy) {
+        for (int ox = -2; ox <= 2; ++ox) {
+            if (ox == 0 && oy == 0) continue;
+            vec2 cand_px = vec2(float(ox), float(oy)) * step1;
+            float e = block_sad(center_uv, cand_px * inv_size, inv_size);
+            float reg = length(vec2(float(ox), float(oy))) * 0.004;
+            if (e + reg < best_err) {
+                best_err = e + reg;
+                best_mv_px = cand_px;
+            }
+        }
+    }
+
+    // Level 2 (Medium): 3x3 step 2 px.
+    vec2 c2 = best_mv_px;
+    float step2 = 2.0 * res_scale;
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            if (ox == 0 && oy == 0) continue;
+            vec2 cand_px = c2 + vec2(float(ox), float(oy)) * step2;
+            float e = block_sad(center_uv, cand_px * inv_size, inv_size);
+            float reg = length(cand_px) * (0.0004 / max(res_scale, 0.5));
+            if (e + reg < best_err) {
+                best_err = e + reg;
+                best_mv_px = cand_px;
+            }
+        }
+    }
+
+    // Level 3 (Fine): 3x3 step 1 px.
+    vec2 c3 = best_mv_px;
+    float step3 = 1.0 * res_scale;
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            if (ox == 0 && oy == 0) continue;
+            vec2 cand_px = c3 + vec2(float(ox), float(oy)) * step3;
+            float e = block_sad(center_uv, cand_px * inv_size, inv_size);
+            float reg = length(cand_px) * (0.0003 / max(res_scale, 0.5));
+            if (e + reg < best_err) {
+                best_err = e + reg;
+                best_mv_px = cand_px;
+            }
+        }
+    }
+
+    // Level 4 (Subpixel): 3x3 step 0.5 px for smooth temporal AA locking.
+    vec2 c4 = best_mv_px;
+    float step4 = 0.5 * res_scale;
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            if (ox == 0 && oy == 0) continue;
+            vec2 cand_px = c4 + vec2(float(ox), float(oy)) * step4;
+            float e = block_sad(center_uv, cand_px * inv_size, inv_size);
+            float reg = length(cand_px) * (0.0002 / max(res_scale, 0.5));
+            if (e + reg < best_err) {
+                best_err = e + reg;
+                best_mv_px = cand_px;
+            }
+        }
+    }
+
+    float clean_err = block_sad(center_uv, best_mv_px * inv_size, inv_size);
+    if (clean_err >= zero_err * 0.90) {
+        best_mv_px = vec2(0.0);
+        clean_err = zero_err;
+    }
+    imageStore(u_flow, ivec2(tid), vec4(best_mv_px, clean_err, zero_err));
+}

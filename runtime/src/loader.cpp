@@ -347,9 +347,9 @@ void call(CPU& c, uint64_t t) {
                 if (vol) nvn::uw_register_mps_view_volume(vol);
                 static std::atomic<bool> logged_wrap{false};
                 if (!logged_wrap.exchange(true, std::memory_order_relaxed))
-                    log("nvn: ultrawide: frustum wrapper triggered at %llx", (unsigned long long)t);
-                c.x[0] = 1;
-                return;
+                    log("nvn: ultrawide: frustum wrapper triggered at %llx (vol %llx -> 4 planes)",
+                        (unsigned long long)t, (unsigned long long)vol);
+                break;
             }
         }
         if (g_uw_cull_job && t == g_uw_cull_job) {
@@ -357,7 +357,7 @@ void call(CPU& c, uint64_t t) {
             const uint64_t ctx = a0 ? ld<uint64_t>(a0 + 0x28) : 0;
             const uint64_t vol = ctx ? ld<uint64_t>(ctx) : 0;
             if (is_guest_vol(vol) && ld<int32_t>(vol + 0xe0) == 6) {
-                st<int32_t>(vol + 0xe0, 0);
+                nvn::uw_register_mps_view_volume(vol);
                 static std::atomic<bool> logged_job{false};
                 if (!logged_job.exchange(true, std::memory_order_relaxed))
                     log("nvn: ultrawide: frustum job relaxed ViewVolume %llx", (unsigned long long)vol);
@@ -365,7 +365,7 @@ void call(CPU& c, uint64_t t) {
         } else if (g_uw_cull_effect_lr && c.x[30] == g_uw_cull_effect_lr) {
             const uint64_t vol = c.x[19];
             if (is_guest_vol(vol) && ld<int32_t>(vol + 0xe0) == 6) {
-                st<int32_t>(vol + 0xe0, 0);
+                nvn::uw_register_mps_view_volume(vol);
                 static std::atomic<bool> logged_fx{false};
                 if (!logged_fx.exchange(true, std::memory_order_relaxed))
                     log("nvn: ultrawide: frustum effect relaxed ViewVolume %llx", (unsigned long long)vol);

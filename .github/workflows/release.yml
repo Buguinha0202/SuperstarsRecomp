@@ -176,15 +176,11 @@ jobs:
           Native PC static recompilation of **Mario Party Superstars** (v1.0.0 / v1.1.0 / v1.1.1) powered by a Vulkan NVN backend, with built-in HD launcher, Online Lobby & Relay multiplayer, and full **RecompLauncher** support.
 
           ### What's New in v$ver
-          - **Online Multiplayer Ready Out of the Box (Public Servers, Zero Setup):** Online play is **already working** with built-in public **Online Lobby & UDP Relay** servers pre-configured — **no VPN, no port forwarding, and no prior configuration required**! Just choose **Online Play** in-game (or open **`F1 → Online`**) to join/create **Public** or **Private** rooms with a 6-character code, or use LAN / Direct IP / custom servers.
-          - **Ultrawide (`21:9` / `32:9`) Preview:** Unlocked in the Launcher and `F1 → Display` with Hor+ scaling, fixed water rendering, pure black borders, and zero edge pop-in *(note: moving-camera scenes may still drop to ~40 FPS on older CPUs — full 60 FPS optimization is coming in `v0.5.0` Official)*.
+          - **Online Multiplayer Ready Out of the Box (Public Servers, Zero Setup):** Online play works out of the box with built-in public **Online Lobby & UDP Relay** servers pre-configured — **no VPN, no port forwarding, and no prior configuration required**! Choose **Online Play** in-game (or open **`F1 → Online`**) to join/create **Public** or **Private** rooms with a 6-character code, or use LAN / Direct IP / custom servers.
+          - **NVIDIA DLSS / DLAA & Native FSR 3 / Temporal AA:** Added **DLSS / DLAA (RTX)** powered by NVIDIA NGX (`nvngx_dlss.dll`) and a **native Vulkan Compute FSR 3 / Temporal AA** upscaler that runs on all GPUs (Windows & Linux / Steam Deck) with zero external dependencies, alongside **6 updated Graphics Presets** (`Low`, `Steam Deck`, `Medium`, `High (Native AA)`, `RTX Quality (DLAA)`, `Ultra (4K)`).
+          - **Ultrawide (`21:9` / `32:9`) Experimental:** Unlocked in the Launcher and `F1 → Display` with Hor+ scaling, fixed water rendering, pure black borders, fixed minigame practice PiP framing, zero edge pop-in, and an experimental stability confirmation dialog in the Launcher.
           - **Graphics & Minigame Fixes:** Fixed Daisy's dress rendering, fixed *Bowser's Big Blast / Detona Bowser* (`nro_hsmg428` NVN Advanced Blend), resolved Issues #2/#3/#4, added Fast-Forward 2.0, and verified all 105 minigame NROs.
-          - **Faster & Safer Launcher / Auto-Updater:** Parallel `BCrypt` SHA-256 file verification, fixed update loop/restart flow, and optional shader pre-compilation (OFF by default, cancellable with `Esc`).
-
-          ### Coming in v0.5.0 Official (in a few hours)
-          - **Ultrawide at Locked 60 FPS:** Eliminating the remaining frustum-culling CPU overhead while keeping zero edge pop-in.
-          - **DLSS / DLAA & FSR 2 / FSR 3 (Native AA):** Next-gen temporal upscaling & anti-aliasing.
-          - **Final Release Polish.**
+          - **Faster & Safer Launcher / Auto-Updater & Linux/Steam Deck Fixes:** Parallel `BCrypt` SHA-256 file verification, fixed update loop/restart flow, optional shader pre-compilation (OFF by default, cancellable with `Esc`), and fixed Linux/Steam Deck CI build & `nstool` bundling.
 
           ### Core Features
           - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames (**v1.0.0, v1.1.0, and v1.1.1**).
@@ -266,7 +262,7 @@ jobs:
             "https://codeberg.org/Software_arch/Ryubing/archive/${RYUBING_REV}.tar.gz"
           tar -xzf /tmp/deps/ryubing.tar.gz -C private/third_party/ryubing --strip-components=1
           curl -fsSL --retry 3 -o /tmp/deps/nstool.zip \
-            "https://github.com/jakcron/nstool/releases/download/${NSTOOL_TAG}/nstool-${NSTOOL_TAG}-linux_x64.zip" || true
+            "https://github.com/jakcron/nstool/releases/download/${NSTOOL_TAG}/nstool-${NSTOOL_TAG}-ubuntu_x86_64.zip" || true
           if [ -f /tmp/deps/nstool.zip ]; then
             mkdir -p /tmp/deps/nstool
             unzip -q /tmp/deps/nstool.zip -d /tmp/deps/nstool || true

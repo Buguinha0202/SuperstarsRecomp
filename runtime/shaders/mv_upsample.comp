@@ -1,0 +1,43 @@
+#version 450
+// Pass 2 of Dense Optical-Flow Motion Vectors (for FSR 3.1.4 & DLSS/DLAA).
+// 3x3 spatial + error-weighted bilateral upsample from 1/4-res rgba16f u_flow -> full render-res rg16f u_mv.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_flow;
+layout(set = 0, binding = 1, rg16f) uniform writeonly image2D u_mv;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint flow_w;
+    uint flow_h;
+} pc;
+
+void main() {
+    uvec2 tid = gl_GlobalInvocationID.xy;
+    if (tid.x >= pc.width || tid.y >= pc.height) return;
+
+    vec2 fpos = (vec2(tid) + 0.5) * 0.25 - 0.5;
+    ivec2 base = ivec2(round(fpos));
+    base = clamp(base, ivec2(0), ivec2(int(pc.flow_w) - 1, int(pc.flow_h) - 1));
+
+    vec2 sum_mv = vec2(0.0);
+    float sum_w = 0.0;
+    vec4 center_f = texelFetch(u_flow, base, 0);
+
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            ivec2 fc = clamp(base + ivec2(ox, oy), ivec2(0), ivec2(int(pc.flow_w) - 1, int(pc.flow_h) - 1));
+            vec4 f = texelFetch(u_flow, fc, 0);
+            float dist2 = float(ox * ox + oy * oy);
+            float conf = exp(-f.z * 24.0) * exp(-dist2 * 0.55);
+            sum_mv += f.xy * conf;
+            sum_w += conf;
+        }
+    }
+
+    vec2 mv = sum_w > 1e-5 ? (sum_mv / sum_w) : center_f.xy;
+    // Reject unreliable occluded blocks to zero so disocclusion relies on fresh color samples.
+    if (center_f.z > 0.16) mv = vec2(0.0);
+    imageStore(u_mv, ivec2(tid), vec4(mv, 0.0, 0.0));
+}

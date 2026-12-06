@@ -523,7 +523,7 @@ def main():
         shutil.rmtree(folder)
     exe = f"{GAME}.exe" if WIN else GAME
     required = [exe] + (["renhdrum.dll"] if WIN else [])
-    optional = ["libc++.dll", "libunwind.dll", "libwinpthread-1.dll"] if WIN else []
+    optional = ["libc++.dll", "libunwind.dll", "libwinpthread-1.dll", "nvngx_dlss.dll"] if WIN else []
     for f in required:
         if not os.path.isfile(os.path.join(a.build, f)):
             raise SystemExit(f"{a.build}: no {f} (a build with NX_GAME_LIBRARY=ON)")

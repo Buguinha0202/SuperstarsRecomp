@@ -1,0 +1,131 @@
+#version 450
+// Native Vulkan Temporal Upscaler + Native AA (YCoCg Variance Clamping + 5-Tap Catmull-Rom Reprojection + CAS Sharpening).
+// Works cleanly on all Vulkan GPUs (NVIDIA, AMD, Intel, Apple) with zero external DLLs or driver crashes.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_curr;
+layout(set = 0, binding = 1) uniform sampler2D u_hist;
+layout(set = 0, binding = 2) uniform sampler2D u_mv;
+layout(set = 0, binding = 3, rgba8) uniform writeonly image2D u_out;
+
+layout(push_constant) uniform Push {
+    uint src_w;
+    uint src_h;
+    uint dst_w;
+    uint dst_h;
+    float sharpness;
+    uint reset;
+    float pad0;
+    float pad1;
+} pc;
+
+vec3 rgb_to_ycocg(vec3 c) {
+    float co = c.r - c.b;
+    float t  = c.b + co * 0.5;
+    float cg = c.g - t;
+    float y  = t + cg * 0.5;
+    return vec3(y, co, cg);
+}
+
+vec3 ycocg_to_rgb(vec3 ycc) {
+    float t = ycc.x - ycc.z * 0.5;
+    float g = ycc.z + t;
+    float b = t - ycc.y * 0.5;
+    float r = b + ycc.y;
+    return clamp(vec3(r, g, b), 0.0, 1.0);
+}
+
+// 5-tap optimized Catmull-Rom bicubic history sampling to keep reprojected history sharp.
+vec3 sample_history_catmull_rom(vec2 uv, vec2 tex_size) {
+    vec2 inv_size = 1.0 / tex_size;
+    vec2 pos = uv * tex_size;
+    vec2 tc = floor(pos - 0.5) + 0.5;
+    vec2 f = pos - tc;
+    vec2 f2 = f * f;
+    vec2 f3 = f2 * f;
+
+    vec2 w0 = f2 - 0.5 * (f3 + f);
+    vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+    vec2 w3 = 0.5 * (f3 - f2);
+    vec2 w2 = 1.0 - w0 - w1 - w3;
+
+    vec2 w12 = w1 + w2;
+    vec2 offset12 = w2 / max(w12, vec2(1e-4));
+
+    vec2 tc0  = (tc - 1.0) * inv_size;
+    vec2 tc3  = (tc + 2.0) * inv_size;
+    vec2 tc12 = (tc + offset12) * inv_size;
+
+    vec3 result = vec3(0.0);
+    result += textureLod(u_hist, clamp(vec2(tc12.x, tc0.y),  vec2(0.0), vec2(1.0)), 0.0).rgb * (w12.x * w0.y);
+    result += textureLod(u_hist, clamp(vec2(tc0.x,  tc12.y), vec2(0.0), vec2(1.0)), 0.0).rgb * (w0.x  * w12.y);
+    result += textureLod(u_hist, clamp(vec2(tc12.x, tc12.y), vec2(0.0), vec2(1.0)), 0.0).rgb * (w12.x * w12.y);
+    result += textureLod(u_hist, clamp(vec2(tc3.x,  tc12.y), vec2(0.0), vec2(1.0)), 0.0).rgb * (w3.x  * w12.y);
+    result += textureLod(u_hist, clamp(vec2(tc12.x, tc3.y),  vec2(0.0), vec2(1.0)), 0.0).rgb * (w12.x * w3.y);
+
+    float w_sum = (w12.x * w0.y) + (w0.x * w12.y) + (w12.x * w12.y) + (w3.x * w12.y) + (w12.x * w3.y);
+    return clamp(result / max(w_sum, 1e-4), 0.0, 1.0);
+}
+
+void main() {
+    uvec2 tid = gl_GlobalInvocationID.xy;
+    if (tid.x >= pc.dst_w || tid.y >= pc.dst_h) return;
+
+    vec2 src_size = vec2(float(pc.src_w), float(pc.src_h));
+    vec2 dst_size = vec2(float(pc.dst_w), float(pc.dst_h));
+    vec2 inv_src = 1.0 / src_size;
+    vec2 uv = (vec2(tid) + 0.5) / dst_size;
+
+    // Sample current neighborhood (3x3) in YCoCg for variance clipping + local contrast sharpening.
+    vec3 curr = textureLod(u_curr, uv, 0.0).rgb;
+    vec3 m1 = vec3(0.0);
+    vec3 m2 = vec3(0.0);
+    vec3 min_rgb = curr;
+    vec3 max_rgb = curr;
+    vec3 card_sum = vec3(0.0);
+
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            vec2 suv = clamp(uv + vec2(float(ox), float(oy)) * inv_src, vec2(0.0), vec2(1.0));
+            vec3 c = textureLod(u_curr, suv, 0.0).rgb;
+            min_rgb = min(min_rgb, c);
+            max_rgb = max(max_rgb, c);
+            if ((abs(ox) + abs(oy)) == 1) card_sum += c;
+            vec3 ycc = rgb_to_ycocg(c);
+            m1 += ycc;
+            m2 += ycc * ycc;
+        }
+    }
+
+    vec3 mean = m1 * (1.0 / 9.0);
+    vec3 variance = max(m2 * (1.0 / 9.0) - mean * mean, vec3(0.0));
+    vec3 sigma = sqrt(variance);
+    vec3 aabb_min = mean - 1.25 * sigma;
+    vec3 aabb_max = mean + 1.25 * sigma;
+
+    // Gentle contrast-adaptive sharpening before temporal accumulation keeps edges crisp even when upscaling.
+    vec3 sharp_curr = curr;
+    if (pc.sharpness > 0.01) {
+        vec3 avg_card = card_sum * 0.25;
+        float strength = clamp(pc.sharpness, 0.0, 1.0) * 0.45;
+        sharp_curr = clamp(curr + (curr - avg_card) * strength, min_rgb, max_rgb);
+    }
+
+    vec3 out_rgb = sharp_curr;
+    if (pc.reset == 0u) {
+        vec2 mv_px = textureLod(u_mv, uv, 0.0).xy;
+        vec2 prev_uv = uv + mv_px * inv_src;
+        if (prev_uv.x >= 0.0 && prev_uv.x <= 1.0 && prev_uv.y >= 0.0 && prev_uv.y <= 1.0) {
+            vec3 hist_rgb = sample_history_catmull_rom(prev_uv, dst_size);
+            vec3 hist_ycc = rgb_to_ycocg(hist_rgb);
+            hist_ycc = clamp(hist_ycc, aabb_min, aabb_max);
+            vec3 clamped_hist = ycocg_to_rgb(hist_ycc);
+
+            float mv_mag = length(mv_px);
+            float alpha = mix(0.12, 0.28, clamp(mv_mag * 0.15, 0.0, 1.0));
+            out_rgb = mix(clamped_hist, sharp_curr, alpha);
+        }
+    }
+
+    imageStore(u_out, ivec2(tid), vec4(clamp(out_rgb, 0.0, 1.0), 1.0));
+}

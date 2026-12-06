@@ -81,6 +81,8 @@ struct PipelineKey {
     uint32_t alpha_to_coverage = 0;  // BindMultisampleState (G7)
     float uw_x = 0;
     float uw_x_offset = 0;
+    float uw_uv_crop_x = 0;
+    uint32_t uw_uv_crop_mask = 0;
 };
 // `may_skip`: the caller can draw this in the next frame instead (nvn_pipeline_async.h). A pipeline not compiled yet
 // is then compiled on a worker and VK_NULL_HANDLE returned meanwhile; otherwise it is compiled here, as before.

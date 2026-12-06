@@ -571,11 +571,21 @@ struct State {
     bool mps_focus_home = true;
     int mps_home_focus_idx = 0;
     bool mps_open_profiles = false;
+    bool mps_uw_warn_open = false;
     std::string mps_active_profile;
     std::atomic<bool> want_precompile{false};
     bool precompile_after_job = false;
 };
 State* g = nullptr;
+
+void request_play() {
+    if (!g) return;
+    if (is_mps() && overlay::aspect_ratio() != 0) {
+        g->mps_uw_warn_open = true;
+    } else {
+        g->play = true;
+    }
+}
 
 struct MpsTex {
     uint64_t id = 0;
@@ -833,7 +843,7 @@ void page_play() {
                  " with your current settings.")
               : "Your game files aren't ready yet. Open Game files to choose your folder.";
     if (rows::action(lt(LtPlay), ready ? lt(LtStart) : lt(LtSetUpFirst), play_desc.c_str(), true, ready))
-        g->play = true;
+        request_play();
     if (!ready && rows::action(lt(LtSetUpGameFiles), "",
                                is_mps() ? "Select your Mario Party Superstars data or RomFS folder."
                                         : "Pick your ExeFS and RomFS folders and set the game up."))
@@ -2128,6 +2138,86 @@ void low_vram_warning_dialog(float w, float h, float k) {
     ImGui::PopStyleVar(3);
 }
 
+void ultrawide_warning_dialog(float w, float h, float k) {
+    if (g->mps_uw_warn_open) {
+        ImGui::OpenPopup("##ultrawide_warning");
+        g->mps_uw_warn_open = false;
+    }
+
+    const bool pt_br = overlay::menu_language() == 13;
+    const char* title = pt_br ? "Ultrawide Experimental (Instavel)" : "Experimental Ultrawide Warning";
+    const char* body = pt_br
+                           ? "O suporte a Ultrawide (21:9 / 32:9) ainda esta em desenvolvimento e pode ser instavel "
+                             "(quedas de FPS, falhas visuais ou bugs ocasionais).\n\n"
+                             "Deseja continuar com o Ultrawide mesmo assim?\n\n"
+                             "Se encontrar problemas, envie seu relato e o arquivo nx.log no GitHub:\n"
+                             "github.com/Buguinha0202/SuperstarsRecomp/issues"
+                           : "Ultrawide support (21:9 / 32:9) is still experimental and may be unstable "
+                             "(frame drops, visual glitches, or occasional bugs).\n\n"
+                             "Do you want to continue in Ultrawide anyway?\n\n"
+                             "Please report any bugs (with your nx.log) on GitHub:\n"
+                             "github.com/Buguinha0202/SuperstarsRecomp/issues";
+    const char* btn_continue = pt_br ? "Continuar mesmo assim" : "Continue anyway";
+    const char* btn_16_9 = pt_br ? "Usar 16:9 e jogar" : "Switch to 16:9 & Play";
+    const char* btn_cancel = pt_br ? "Cancelar" : "Cancel";
+
+    const ui::Theme& th = ui::theme();
+    ImGui::SetNextWindowPos({w * 0.5f, h * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(w * 0.85f, 680 * k), 0}, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {28 * k, 24 * k});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8 * k);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(th.card));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(th.warn));
+    const bool open = ImGui::BeginPopupModal(
+        "##ultrawide_warning", nullptr,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    if (open) {
+        ImGui::PushFont(ui::title());
+        ImGui::SetWindowFontScale(0.62f);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.warn));
+        ImGui::TextUnformatted(title);
+        ImGui::PopStyleColor();
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::PopFont();
+        ImGui::Dummy({0, 8 * k});
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text));
+        ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - 28 * k);
+        ImGui::TextUnformatted(body);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::Dummy({0, 18 * k});
+
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.accent));
+        if (ImGui::Button(btn_continue, {0, 44 * k})) {
+            ImGui::CloseCurrentPopup();
+            g->play = true;
+        }
+        ImGui::PopStyleColor(3);
+
+        ImGui::SameLine(0, 12 * k);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.panel));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.card));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.panel));
+        if (ImGui::Button(btn_16_9, {0, 44 * k})) {
+            overlay::set_aspect_ratio(0);
+            ImGui::CloseCurrentPopup();
+            g->play = true;
+        }
+        ImGui::SameLine(0, 12 * k);
+        if (ImGui::Button(btn_cancel, {0, 44 * k}) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor(3);
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
+
 struct LangWarningText {
     const char* title;
     const char* body_fmt;
@@ -2727,7 +2817,7 @@ void mps_screen(float w, float h) {
         bool foc = false;
         if (mps_hero_button("play", ready ? "PLAY" : "SET UP FILES", ready ? "Start" : "Required", IconStar, btn_w,
                             68 * k, k, true, want_focus && g->mps_home_focus_idx == 0, foc)) {
-            if (ready) g->play = true;
+            if (ready) request_play();
             else g->mps_view = 1, g->browse = 0, rows::focus_first();
         }
         if (foc) g->mps_home_focus_idx = 0;
@@ -2877,6 +2967,7 @@ void mps_screen(float w, float h) {
     g->mps_open_profiles = false;
     profile_dialog(open_prof);
     low_vram_warning_dialog(w, h, k);
+    ultrawide_warning_dialog(w, h, k);
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
@@ -2891,7 +2982,7 @@ void mps_screen(float w, float h) {
         if (g->browse) browse_close();
         else g->mps_view = 0, g->mps_focus_home = true;
     }
-    if (ready && ((pressed & plat::kPlus) || ImGui::IsKeyPressed(ImGuiKey_F5, false))) g->play = true;
+    if (ready && ((pressed & plat::kPlus) || ImGui::IsKeyPressed(ImGuiKey_F5, false))) request_play();
 }
 
 void screen(float w, float h) {
@@ -3125,6 +3216,7 @@ void screen(float w, float h) {
                               {pl.plus, lt(LtPlayHint)}};
     ui::hints(dl, w * 0.5f, h - margin * 0.7f, 34 * k, hints, 5);
     low_vram_warning_dialog(w, h, k);
+    ultrawide_warning_dialog(w, h, k);
     if (!is_mps()) unsupported_language_warning_dialog(w, h, k);
     ImGui::End();
     ImGui::PopStyleColor();
@@ -3152,7 +3244,7 @@ void screen(float w, float h) {
         log("launcher: page %s", kPageNames[g->page.load()]);
     }
     if (!busy && g->status.ready == Ready::Yes && ((pressed & plat::kPlus) || ImGui::IsKeyPressed(ImGuiKey_F5, false)))
-        g->play = true;  // +: play
+        request_play();  // +: play
 }
 
 bool wanted(const std::vector<std::string>& args, bool& config_mode) {

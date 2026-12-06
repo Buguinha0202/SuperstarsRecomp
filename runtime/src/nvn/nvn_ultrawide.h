@@ -41,5 +41,8 @@ bool patch_fragcoord_x_scale(const std::vector<uint32_t>& in, std::vector<uint32
 // (= render_scale * uw_factor() for widened render targets), so Bloom/post-process UVs stay aligned across the full
 // ultrawide width instead of sampling only [0 .. 1/uw_factor].
 bool patch_vs_query_size_x(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);
+// Center-crops horizontal texture UVs (u' = u * scale + 0.5 * (1 - scale)) for fragment image samples on
+// descriptor set 2 bindings selected by `binding_mask` (bit b = binding b).
+bool patch_fs_uv_crop_x(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, float scale, uint32_t binding_mask);
 
 }  // namespace nx::nvn

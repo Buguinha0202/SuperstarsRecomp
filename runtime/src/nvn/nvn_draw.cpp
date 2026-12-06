@@ -499,6 +499,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     GpuImage* primary_target = tt.color_count && tt.colors[0] ? image_of(tt.colors[0])
                                                              : (tt.depth ? image_of(tt.depth) : nullptr);
     g_uw_wide = primary_target && primary_target->uw;
+    if (g_state.depth.depth_write && tt.depth && primary_target && tt.color_count > 0 && primary_target->width >= 1280) {
+        if (GpuImage* dimg = image_of(tt.depth);
+            dimg && dimg->width == primary_target->width && dimg->height == primary_target->height &&
+            (dimg->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+            temporal_set_depth(dimg);
+        }
+    }
     const float target_scale = primary_target ? primary_target->render_scale : 1.0f;
     vertex_read_barrier(cb, vs);  // G4
     bool need_break = gathered & kNeedBreak;
@@ -748,6 +755,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     }
     if (g_uw_wide && ui_pick && uw_vs_scaled(vs)) {
         bool samples_wide = false;
+        bool samples_non_wide_2d = false;
         bool samples_hud_layer = false;
         bool samples_powerup_candidate = false;
         bool samples_powerup_icon = false;
@@ -756,6 +764,9 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         for (const ResolvedTexture& r : g_textures.resolved) {
             GpuImage* sampled = r.image;
             samples_wide |= sampled && sampled->uw;
+            if (sampled && !sampled->uw && sampled->view_type == VK_IMAGE_VIEW_TYPE_2D &&
+                sampled->logical_width >= 16 && sampled->logical_height >= 16)
+                samples_non_wide_2d = true;
             if (mps_game || count > 6) continue;
             // Wonder composites its HUD from this fixed-size layer. It is screen-anchored at 16:9
             // coordinates, so the usual centered safe-area squeeze moves it away from the real edge.
@@ -769,6 +780,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             samples_stock_shadow |= sampled && source && sampled->logical_width == 29 &&
                                     sampled->logical_height == 29 && source->format == 0x01;
         }
+        if (mps_game && !samples_wide && !g_state.depth.depth_test && !g_state.depth.depth_write &&
+            primary_target && primary_target->logical_width >= 1280 && count >= 4) {
+            uw_ui_vertex_shader(vs);
+        }
         if (!mps_game && samples_wide && vs && fs &&
             ((vs->hash == "42ea61385aa6a70c" && fs->hash == "5bbd5392666b3406") ||
              (vs->hash == "1b11e4e08801f8aa" && fs->hash == "5da5be9b589e4a70"))) {
@@ -777,6 +792,20 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             if (f && std::fabs(f[19]) > 100.0f) samples_wide = false;
         }
         const bool mps_wide_3d = mps_game && samples_wide && (g_state.depth.depth_test || g_state.depth.depth_write);
+        const bool mps_ui_pip = mps_game && samples_wide &&
+                                !g_state.depth.depth_test && !g_state.depth.depth_write &&
+                                g_state.color.blend_enable[0] != 0 && count >= 4 &&
+                                primary_target && primary_target->logical_width >= 1280 &&
+                                (uw_is_ui_vertex_shader(vs) || samples_non_wide_2d);
+        if (mps_ui_pip && vs) {
+            static std::set<std::string> seen_ui_pip;
+            const std::string key_log = vs->hash + ":" + (fs ? fs->hash : "-");
+            if (seen_ui_pip.size() < 15 && seen_ui_pip.insert(key_log).second) {
+                log("nvn: uw mps-ui-pip: vs=%s fs=%s count=%u ui_vs=%u mask=%u",
+                    vs->hash.c_str(), fs ? fs->hash.c_str() : "-", count,
+                    unsigned(uw_is_ui_vertex_shader(vs)), unsigned(samples_non_wide_2d));
+            }
+        }
         if (mps_wide_3d && vs) {
             static std::set<std::string> seen_wide_3d;
             const std::string key_log = vs->hash + ":" + (fs ? fs->hash : "-");
@@ -800,8 +829,22 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     sources.c_str());
             }
         }
-        if (!samples_wide || mps_wide_3d) {
+        if (!samples_wide || mps_wide_3d || mps_ui_pip) {
             key.uw_x = 1.0f / uw_factor();
+            if (mps_ui_pip) {
+                uint32_t wide_fs_bindings = 0;
+                for (size_t k = 0; k < g_textures.bindings.size() && k < g_textures.resolved.size(); k++) {
+                    auto [stage, binding] = g_textures.bindings[k];
+                    const GpuImage* img = g_textures.resolved[k].image;
+                    if (stage && stage->stage == ShaderStage::Fragment && binding && img && img->uw && binding->binding < 32) {
+                        wide_fs_bindings |= (1u << binding->binding);
+                    }
+                }
+                if (wide_fs_bindings != 0) {
+                    key.uw_uv_crop_x = 1.0f / uw_factor();
+                    key.uw_uv_crop_mask = wide_fs_bindings;
+                }
+            }
             if (!mps_game) {
                 static const bool powerup_test = std::getenv("NX_UW_POWERUP_TEST") &&
                                                  std::string(std::getenv("NX_UW_POWERUP_TEST")) == "1";

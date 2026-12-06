@@ -62,16 +62,26 @@ VkDevice vk_device();
 VkInstance vk_instance();     // for the overlay (overlay/overlay_vk.cpp)
 uint32_t vk_queue_family();
 void* vk_gipa();              // the loader's vkGetInstanceProcAddr
+void* vk_gdpa();              // vkGetDeviceProcAddr
 VkQueue vk_queue();
-// nvn_fsr.cpp: spatial upscaling & adaptive sharpening of the presented image (0 Bilinear, 1 FSR 1, 2 NIS, 3 CAS).
+// nvn_fsr.cpp: spatial upscaling & adaptive sharpening of the presented image (0 Bilinear, 1 FSR 1, 2 NIS, 3 CAS,
+// 4 FSR 3.1 Native AA/Upscale, 5 NVIDIA DLSS/DLAA).
 void set_fsr(bool on, float sharpness_stops);
 void set_upscaler(int mode, float sharpness_stops);
 bool fsr_active();
 // Upscales `src` into swapchain image `dst` (left in TRANSFER_DST_OPTIMAL) when FSR is on and `src` is smaller than
 // `extent`; false otherwise (the caller blits).
-bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D extent, const int32_t* crop);
+bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D extent, const int32_t* crop,
+                bool allow_temporal = true);
 GpuImage* fsr_output();  // the last upscaled image, for frame dumps with NX_DUMP_FSR=1 (else null)
 void fsr_release();      // the swapchain goes away
+// nvn_temporal.cpp: Temporal upscaling & Native AA (AMD FSR 3.1.4 + NVIDIA DLSS / DLAA).
+void temporal_set_depth(GpuImage* depth);
+bool temporal_upscale_record(VkCommandBuffer cb, int mode, float sharpness_stops, GpuImage& src, GpuImage& dst,
+                             VkExtent2D extent, int32_t dx0, int32_t dy0, VkExtent2D fit);
+void temporal_release();
+bool temporal_dlss_available();
+bool temporal_fsr3_available();
 // nvn_fxaa.cpp: Post-process anti-aliasing on the presented image (0 Off, 1 FXAA, 2 SMAA; NX_AA / NX_FXAA).
 void set_fxaa(bool on);
 void set_aa_mode(int mode);

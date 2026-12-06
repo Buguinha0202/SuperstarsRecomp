@@ -1265,28 +1265,30 @@ void video(MenuContext& c, const Labels& l) {
     if (!c.host.can_always_on_top) rows::disable_next();
     if (rows::toggle(l.topmost, &s.always_on_top, kDefaults.always_on_top, translated_desc(desc::topmost, lang))) settings_changed(true);
     rows::section(kCommon[lang][1]);
-    // Graphics Presets (Low / Medium / High / Ultra / Custom): 1-click quality profiles while keeping every setting tunable.
+    // Graphics Presets (Low / Steam Deck / Medium / High / RTX Quality / Ultra / Custom): 1-click quality profiles.
     {
         struct GfxPreset {
             int internal_res, upscaler, fsr_sharpness, antialiasing, anisotropy, lod_bias, shadow_scale;
             bool low_vram;
         };
-        static constexpr GfxPreset kPresets[5] = {
-            // Low (Performance): 720p, FSR 125%, AA Off, AF 4x, MIP 0.0, Shadows 1x, Low VRAM On
+        static constexpr GfxPreset kPresets[6] = {
+            // Low (Performance): 720p, FSR 1 125%, AA Off, AF 4x, MIP 0.0, Shadows 1x, Low VRAM On
             {1, 1, 75, 0, 4, 0, 1, true},
-            // Steam Deck (800p): 720p, NIS (Directional) 150%, FXAA, AF 8x, MIP 0.0, Shadows 1x, Low VRAM Off
-            {1, 2, 50, 1, 8, 0, 1, false},
-            // Medium (Balanced): 1080p, FSR 150%, FXAA, AF 8x, MIP -0.5, Shadows 1x, Low VRAM Off
-            {3, 1, 50, 1, 8, 1, 1, false},
-            // High (Crisp): Native, NIS (Directional) 165%, FXAA, AF 16x, MIP 0.0, Shadows 1x, Low VRAM Off
-            {6, 2, 35, 1, 16, 0, 1, false},
-            // Ultra (4K): 2160p, FSR 175%, SMAA, AF 16x, MIP 0.0, Shadows 1x, Low VRAM Off
-            {5, 1, 25, 2, 16, 0, 1, false},
+            // Steam Deck (800p): 720p, FSR 3 / Temporal AA 140%, AA Off, AF 8x, MIP 0.0, Shadows 1x, Low VRAM Off
+            {1, 4, 60, 0, 8, 0, 1, false},
+            // Medium (Balanced): 1080p, FSR 3 / Temporal AA 150%, AA Off, AF 8x, MIP -0.5, Shadows 1x, Low VRAM Off
+            {3, 4, 50, 0, 8, 1, 1, false},
+            // High (Native AA): Native, FSR 3 / Temporal AA 160%, AA Off, AF 16x, MIP 0.0, Shadows 2x, Low VRAM Off
+            {6, 4, 40, 0, 16, 0, 2, false},
+            // RTX Quality (DLAA): Native, DLSS / DLAA 160%, AA Off, AF 16x, MIP 0.0, Shadows 2x, Low VRAM Off
+            {6, 5, 40, 0, 16, 0, 2, false},
+            // Ultra (4K): 2160p, DLSS / DLAA (fallback Temporal AA / 4-tap SS) 175%, AA Off, AF 16x, MIP -0.5, Shadows 2x
+            {5, 5, 25, 0, 16, 1, 2, false},
         };
-        const char* preset_names[] = {"Low (Performance)", "Steam Deck (800p)", "Medium (Balanced)", "High (Crisp)",
-                                      "Ultra (4K)", "Custom"};
-        int preset = 5;
-        for (int i = 0; i < 5; ++i) {
+        const char* preset_names[] = {"Low (Performance)", "Steam Deck (800p)", "Medium (Balanced)", "High (Native AA)",
+                                      "RTX Quality (DLAA)", "Ultra (4K)", "Custom"};
+        int preset = 6;
+        for (int i = 0; i < 6; ++i) {
             const GfxPreset& p = kPresets[i];
             if (s.internal_resolution == p.internal_res && s.upscaler == p.upscaler &&
                 s.fsr_sharpness == p.fsr_sharpness && s.antialiasing == p.antialiasing &&
@@ -1297,10 +1299,10 @@ void video(MenuContext& c, const Labels& l) {
             }
         }
         int chosen = preset;
-        if (rows::choice("Graphics preset", &chosen, preset_names, preset == 5 ? 6 : 5, 3,
-                         "Quick graphics quality profiles (Low, Steam Deck 800p, Medium, High, Ultra). You can customize "
-                         "every option individually below; changing any setting switches this to Custom.")) {
-            if (chosen >= 0 && chosen < 5) {
+        if (rows::choice("Graphics preset", &chosen, preset_names, preset == 6 ? 7 : 6, 3,
+                         "Quick graphics quality profiles (Low, Steam Deck 800p, Medium, High, RTX Quality, Ultra). "
+                         "Includes FSR 3 / Temporal AA and NVIDIA DLSS / DLAA. Changing any option below switches this to Custom.")) {
+            if (chosen >= 0 && chosen < 6) {
                 const GfxPreset& p = kPresets[chosen];
                 s.internal_resolution = p.internal_res;
                 s.upscaler = p.upscaler;
@@ -1334,13 +1336,16 @@ void video(MenuContext& c, const Labels& l) {
                      "Internal rendering resolution. Applies live immediately — higher values look sharper with "
                      "4-tap supersampling on lower-res displays, at higher GPU cost."))
         s.internal_resolution = kInternalOrder[internal_ui], settings_changed(true);
-    const char* upscalers[] = {"Bilinear", "FSR 1", "NIS (Directional)", "CAS Sharpening"};
-    if (rows::choice(kCommon[lang][3], &s.upscaler, upscalers, 4, kDefaults.upscaler,
+    const char* upscalers[] = {"Bilinear", "FSR 1", "NIS (Directional)", "CAS Sharpening",
+                               "FSR 3 / Temporal AA", "DLSS / DLAA (RTX)"};
+    if (rows::choice(kCommon[lang][3], &s.upscaler, upscalers, 6, kDefaults.upscaler,
                      "Image scaling & sharpening (applies live):\n"
                      "- Bilinear: plain stretch (4-tap supersampling when downsampling).\n"
                      "- FSR 1: AMD EASU + RCAS edge-preserving upscaling (and RCAS at 1:1).\n"
                      "- NIS (Directional): edge-adaptive bicubic + anti-ringing + RCAS (cleaner lines, no halos).\n"
-                     "- CAS Sharpening: pure Contrast Adaptive Sharpening at native 1:1 or bilinear upscale."))
+                     "- CAS Sharpening: pure Contrast Adaptive Sharpening at native 1:1 or bilinear upscale.\n"
+                     "- FSR 3 / Temporal AA: Temporal upscaling / Native AA (Catmull-Rom + YCoCg variance clipping + optical-flow motion vectors, all GPUs).\n"
+                     "- DLSS / DLAA (RTX): NVIDIA DLSS Super Resolution / DLAA with GPU optical-flow motion vectors (RTX GPUs; falls back to Temporal AA on other GPUs)."))
         settings_changed(true);
     rows::indent(1);
     if (s.upscaler == 0) rows::disable_next();

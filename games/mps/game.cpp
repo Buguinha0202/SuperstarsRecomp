@@ -277,9 +277,8 @@ void mps_header_telop_ctor(CPU& c) {
 }
 
 void mps_set_view_frustum_culling_mode(CPU& c) {
-    if (nvn::uw_on()) {
-        c.x[1] = 0u;  // ViewFrustumCullingMode_None: avoid popping objects at 21:9/32:9 edges
-    }
+    // Keep native culling mode active so Near/Far/Top/Bottom culling preserves 60 FPS in ultrawide;
+    // Left/Right horizontal planes are removed in ViewVolume (6 -> 4 planes) in nvn_ultrawide.cpp.
     if (const uint64_t real_fn =
             find_symbol("_ZN3bex5Model25SetViewFrustumCullingModeEN2nn5bezel22ViewFrustumCullingModeE")) {
         call(c, real_fn);

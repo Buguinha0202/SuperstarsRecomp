@@ -214,7 +214,8 @@ VkShaderStageFlags stage_bit(ShaderStage s) {
 std::map<std::tuple<const ShaderInfo*, std::string, uint32_t, std::string>, VkShaderModule> g_modules;  // module_of
 
 VkShaderModule module_of(const ShaderInfo* s, const uint8_t* kinds = nullptr, uint32_t unwritten = 0,
-                         float uw_x = 0.0f, float uw_x_offset = 0.0f) {
+                         float uw_x = 0.0f, float uw_x_offset = 0.0f,
+                         float uw_uv_crop_x = 0.0f, uint32_t uw_uv_crop_mask = 0) {
     auto& cache = g_modules;
     // The integer-vertex-input patch (skinned models' bone indices; without it Metal refuses every character's
     // pipeline, DEBUG.md #25/#26). NX_INT_ATTRIBS=0 turns it off.
@@ -222,11 +223,17 @@ VkShaderModule module_of(const ShaderInfo* s, const uint8_t* kinds = nullptr, ui
     static const bool off = int_env && int_env[0] == '0';
     std::string k = kinds && !off ? std::string(reinterpret_cast<const char*>(kinds), 16) : std::string(16, '\0');
     const bool uw_frag_x = s->stage == ShaderStage::Fragment && uw_fragcoord_x_on();
+    const bool uw_crop = s->stage == ShaderStage::Fragment && uw_uv_crop_x > 0.0f && uw_uv_crop_mask != 0;
     std::string variant = int_texture_key(s);
     variant.push_back(uw_x > 0.0f ? '\1' : uw_frag_x ? '\2' : '\0');
     if (uw_x > 0.0f) {
         variant.append(reinterpret_cast<const char*>(&uw_x), sizeof uw_x);
         variant.append(reinterpret_cast<const char*>(&uw_x_offset), sizeof uw_x_offset);
+    }
+    variant.push_back(uw_crop ? '\1' : '\0');
+    if (uw_crop) {
+        variant.append(reinterpret_cast<const char*>(&uw_uv_crop_x), sizeof uw_uv_crop_x);
+        variant.append(reinterpret_cast<const char*>(&uw_uv_crop_mask), sizeof uw_uv_crop_mask);
     }
     auto& m = cache[{s, k, unwritten, variant}];
     if (!m) {
@@ -271,6 +278,10 @@ VkShaderModule module_of(const ShaderInfo* s, const uint8_t* kinds = nullptr, ui
         if (uw_frag_x) {
             std::vector<uint32_t> scaled;
             if (patch_fragcoord_x_scale(code, scaled)) code.swap(scaled);
+        }
+        if (uw_crop) {
+            std::vector<uint32_t> cropped;
+            if (patch_fs_uv_crop_x(code, cropped, uw_uv_crop_x, uw_uv_crop_mask)) code.swap(cropped);
         }
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = code.size() * 4;
@@ -673,7 +684,8 @@ std::shared_ptr<PipelineBuild> make_build(const PipelineKey& key, const ProgramL
         st.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         st.stage = VkShaderStageFlagBits(stage_bit(s->stage));
         st.module = module_of(s, s == key.vs ? int_kinds : nullptr, s == key.fs ? unwritten : 0,
-                              s == key.vs ? key.uw_x : 0.0f, s == key.vs ? key.uw_x_offset : 0.0f);
+                              s == key.vs ? key.uw_x : 0.0f, s == key.vs ? key.uw_x_offset : 0.0f,
+                              s == key.fs ? key.uw_uv_crop_x : 0.0f, s == key.fs ? key.uw_uv_crop_mask : 0u);
         st.pName = "main";
         // The module's identity for the GPL library keys: the same SPIR-V and patches give the same key, whichever
         // ShaderInfo (the game's or the startup catalog's) it came from.
@@ -685,8 +697,13 @@ std::shared_ptr<PipelineBuild> make_build(const PipelineKey& key, const ProgramL
         if (s == key.vs) {
             id.append(reinterpret_cast<const char*>(&key.uw_x), sizeof key.uw_x);
             id.append(reinterpret_cast<const char*>(&key.uw_x_offset), sizeof key.uw_x_offset);
-        } else if (uw_fragcoord_x_on()) {
-            id.push_back('\x01');
+        } else {
+            if (uw_fragcoord_x_on()) id.push_back('\x01');
+            if (key.uw_uv_crop_x > 0.0f && key.uw_uv_crop_mask != 0) {
+                id.push_back('\x02');
+                id.append(reinterpret_cast<const char*>(&key.uw_uv_crop_x), sizeof key.uw_uv_crop_x);
+                id.append(reinterpret_cast<const char*>(&key.uw_uv_crop_mask), sizeof key.uw_uv_crop_mask);
+            }
         }
     }
 
