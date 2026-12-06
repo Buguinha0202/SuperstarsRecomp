@@ -27,6 +27,11 @@ PKT_JOIN_ROOM = 0x02
 PKT_LEAVE_ROOM = 0x03
 PKT_LIST_ROOMS = 0x04
 PKT_KEEPALIVE = 0x05
+PKT_SET_LDN_INFO = 0x06
+PKT_SCAN_PUBLIC = 0x07
+PKT_PEER_LAN = 0x08
+PKT_SCAN_PUBLIC_RESP = 0x87
+PKT_PEER_LIST = 0x88
 
 # Server -> Client
 PKT_ROOM_JOINED = 0x81
@@ -57,17 +62,19 @@ def pack_str(text: str, size: int) -> bytes:
 
 
 class Member:
-    __slots__ = ("addr", "slot", "name", "last_seen")
+    __slots__ = ("addr", "slot", "name", "last_seen", "lan_ip_be", "lan_port_be")
 
     def __init__(self, addr, slot: int, name: str, now: float):
         self.addr = addr
         self.slot = slot
         self.name = name
         self.last_seen = now
+        self.lan_ip_be = 0
+        self.lan_port_be = 0
 
 
 class Room:
-    __slots__ = ("code", "host_name", "is_private", "max_players", "members", "created_at")
+    __slots__ = ("code", "host_name", "is_private", "max_players", "members", "created_at", "ldn_info")
 
     def __init__(self, code: str, host_name: str, is_private: bool, max_players: int, now: float):
         self.code = code
@@ -76,6 +83,7 @@ class Room:
         self.max_players = max(2, min(4, max_players))
         self.members: dict[int, Member] = {}  # slot (0..3) -> Member
         self.created_at = now
+        self.ldn_info: bytes = b""
 
     def player_count(self) -> int:
         return len(self.members)
@@ -132,6 +140,29 @@ class LobbyServer:
             self.log(f"room {code} closed (host left)")
         elif member:
             self.log(f"room {code}: '{member.name}' (slot {slot}) left ({room.player_count()}/{room.max_players})")
+            self.broadcast_peer_list(room)
+
+    def broadcast_peer_list(self, room: Room, only_addr=None):
+        entries = []
+        for s, m in room.members.items():
+            try:
+                pub_ip_bytes = socket.inet_aton(m.addr[0])
+            except OSError:
+                pub_ip_bytes = b"\x00\x00\x00\x00"
+            entries.append(
+                struct.pack("<B", s)
+                + pub_ip_bytes
+                + struct.pack("!H", m.addr[1])
+                + struct.pack("<IH", m.lan_ip_be, m.lan_port_be)
+            )
+        body = struct.pack("<B", len(entries)) + b"".join(entries)
+        hdr = struct.pack(HEADER_FMT, MAGIC, PKT_PEER_LIST, 0, 0)
+        pkt = hdr + body
+        if only_addr is not None:
+            self.sock.sendto(pkt, only_addr)
+        else:
+            for m in room.members.values():
+                self.sock.sendto(pkt, m.addr)
 
     def sweep_timeouts(self, now: float):
         stale = []
@@ -209,6 +240,7 @@ class LobbyServer:
             self.addr_to_room[addr] = (code, slot)
             self.log(f"room {code}: '{player_name}' joined slot {slot} ({room.player_count()}/{room.max_players})")
             self.send_room_joined(addr, seq, 0, slot, code, room.player_count(), room.max_players)
+            self.broadcast_peer_list(room)
 
         elif ptype == PKT_LEAVE_ROOM:
             self.remove_addr(addr)
@@ -222,6 +254,37 @@ class LobbyServer:
             hdr = struct.pack(HEADER_FMT, MAGIC, PKT_ROOM_LIST, 0, seq)
             self.sock.sendto(hdr + b"".join(parts), addr)
 
+        elif ptype == PKT_SET_LDN_INFO:
+            info = self.addr_to_room.get(addr)
+            if not info or info[1] != 0 or len(payload) < 1152:
+                return
+            room = self.rooms.get(info[0])
+            if not room:
+                return
+            room.members[0].last_seen = now
+            room.ldn_info = payload[:1152]
+
+        elif ptype == PKT_SCAN_PUBLIC:
+            public_rooms = [r for r in self.rooms.values() if not r.is_private and len(r.ldn_info) == 1152][:24]
+            for r in public_rooms:
+                hdr = struct.pack(HEADER_FMT, MAGIC, PKT_SCAN_PUBLIC_RESP, 0, seq)
+                body = pack_str(r.code, 8) + r.ldn_info
+                self.sock.sendto(hdr + body, addr)
+
+        elif ptype == PKT_PEER_LAN:
+            info = self.addr_to_room.get(addr)
+            if not info or len(payload) < 6:
+                return
+            room = self.rooms.get(info[0])
+            if not room or info[1] not in room.members:
+                return
+            lan_ip_be, lan_port_be = struct.unpack_from("<IH", payload, 0)
+            m = room.members[info[1]]
+            m.last_seen = now
+            m.lan_ip_be = lan_ip_be
+            m.lan_port_be = lan_port_be
+            self.broadcast_peer_list(room)
+
         elif ptype == PKT_KEEPALIVE:
             info = self.addr_to_room.get(addr)
             if not info or info[0] not in self.rooms:
@@ -234,6 +297,8 @@ class LobbyServer:
                 m.last_seen = now
             hdr = struct.pack(HEADER_FMT, MAGIC, PKT_KEEPALIVE_ACK, 0, seq)
             self.sock.sendto(hdr + struct.pack("<BB", room.player_count(), room.max_players), addr)
+            if len(room.members) > 1:
+                self.broadcast_peer_list(room, only_addr=addr)
 
         elif ptype == PKT_LDN_RELAY:
             info = self.addr_to_room.get(addr)

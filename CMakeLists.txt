@@ -499,6 +499,11 @@ else()
             add_custom_command(TARGET ${NX_GAME} POST_BUILD
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${NX_MINGW_BIN}/libc++.dll" "${NX_MINGW_BIN}/libunwind.dll"
                         "$<TARGET_FILE_DIR:${NX_GAME}>")
+            if(EXISTS "${NX_MINGW_BIN}/libwinpthread-1.dll")
+                add_custom_command(TARGET ${NX_GAME} POST_BUILD
+                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${NX_MINGW_BIN}/libwinpthread-1.dll"
+                            "$<TARGET_FILE_DIR:${NX_GAME}>")
+            endif()
         else()
             # libc++ and libunwind linked in: without it wonder.exe needs libc++.dll and libunwind.dll next to it, which
             # nothing copies there (the portable pack copies the MSVC runtime). The UCRT stays a system DLL.

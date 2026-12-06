@@ -708,7 +708,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
         }
     }
-    if (g_uw_wide && !g_state.depth.depth_test && vs && fs && t.color_count && t.colors[0]) {
+    if (!mps_game && g_uw_wide && !g_state.depth.depth_test && vs && fs && t.color_count && t.colors[0]) {
         GpuImage* target = primary_target;
         const Range& u = g_state.uniforms[0][0];
         const float* f = u.address && u.size >= 96 ? reinterpret_cast<const float*>(guest_bytes(u.address)) : nullptr;
@@ -756,7 +756,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         for (const ResolvedTexture& r : g_textures.resolved) {
             GpuImage* sampled = r.image;
             samples_wide |= sampled && sampled->uw;
-            if (count > 6) continue;
+            if (mps_game || count > 6) continue;
             // Wonder composites its HUD from this fixed-size layer. It is screen-anchored at 16:9
             // coordinates, so the usual centered safe-area squeeze moves it away from the real edge.
             Texture* source = r.object;
@@ -769,38 +769,64 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             samples_stock_shadow |= sampled && source && sampled->logical_width == 29 &&
                                     sampled->logical_height == 29 && source->format == 0x01;
         }
-        if (samples_wide && vs && fs &&
+        if (!mps_game && samples_wide && vs && fs &&
             ((vs->hash == "42ea61385aa6a70c" && fs->hash == "5bbd5392666b3406") ||
              (vs->hash == "1b11e4e08801f8aa" && fs->hash == "5da5be9b589e4a70"))) {
             const Range& u = g_state.uniforms[0][0];
             const float* f = u.address && u.size >= 96 ? reinterpret_cast<const float*>(guest_bytes(u.address)) : nullptr;
             if (f && std::fabs(f[19]) > 100.0f) samples_wide = false;
         }
-        if (!samples_wide) {
-            key.uw_x = 1.0f / uw_factor();
-            static const bool powerup_test = std::getenv("NX_UW_POWERUP_TEST") &&
-                                             std::string(std::getenv("NX_UW_POWERUP_TEST")) == "1";
-            bool stock_content = false;
-            if (powerup_test && vs && fs && t.color_count && t.colors[0]) {
-                GpuImage* target = primary_target;
-                const Range& u = g_state.uniforms[0][0];
-                const float* f = u.address && u.size >= 96 ? reinterpret_cast<const float*>(guest_bytes(u.address)) : nullptr;
-                if (target && target->logical_width == 1920 && target->logical_height == 1080 && f) {
-                    // The stock icon and key label have distinct shaders; their transform positions identify the
-                    // fixed stock slot without moving unrelated 80x80 pictures or text in other UI layouts.
-                    if (samples_powerup_icon && vs->hash == "42ea61385aa6a70c" && fs->hash == "5bbd5392666b3406")
-                        stock_content = std::fabs(f[19] + 864.0f) < 128.0f && std::fabs(f[23] - 223.0f) < 128.0f;
-                    if ((vs->hash == "a106c763cf05f818" || vs->hash == "2fc962d8d063c1c9") &&
-                        (fs->hash == "46841c209865a1c0" || fs->hash == "49add6de02fe8180"))
-                        stock_content = std::fabs(f[3] + 836.412f) < 128.0f && std::fabs(f[7] - 413.192f) < 128.0f;
+        const bool mps_wide_3d = mps_game && samples_wide && (g_state.depth.depth_test || g_state.depth.depth_write);
+        if (mps_wide_3d && vs) {
+            static std::set<std::string> seen_wide_3d;
+            const std::string key_log = vs->hash + ":" + (fs ? fs->hash : "-");
+            if (seen_wide_3d.size() < 30 && seen_wide_3d.insert(key_log).second) {
+                std::string sources;
+                for (const ResolvedTexture& r : g_textures.resolved) {
+                    GpuImage* sampled = r.image;
+                    Texture* source = r.object;
+                    if (!sampled || !source) continue;
+                    char item[64];
+                    std::snprintf(item, sizeof item, "%ux%u/f%x%s ", sampled->logical_width, sampled->logical_height,
+                                  source->format, sampled->uw ? "W" : "");
+                    sources += item;
+                    if (sources.size() >= 200) break;
                 }
+                log("nvn: uw wide-3d: vs=%s fs=%s count=%u dt=%u dw=%u target=%ux%u sources=%s",
+                    vs->hash.c_str(), fs ? fs->hash.c_str() : "-", count,
+                    unsigned(g_state.depth.depth_test), unsigned(g_state.depth.depth_write),
+                    primary_target ? primary_target->logical_width : 0u,
+                    primary_target ? primary_target->logical_height : 0u,
+                    sources.c_str());
             }
-            if (samples_hud_layer || (powerup_test && vs && fs &&
-                ((samples_powerup_candidate &&
-                  ((vs->hash == "42ea61385aa6a70c" && fs->hash == "5bbd5392666b3406") ||
-                   (vs->hash == "6a4179388f4b1b2e" && fs->hash == "846e8143e854b162"))) ||
-                 (samples_stock_shadow && vs->hash == "d0c055be04d18268" && fs->hash == "8886bf302ad2c2aa"))) || stock_content) {
-                anchor_hud_left = true;
+        }
+        if (!samples_wide || mps_wide_3d) {
+            key.uw_x = 1.0f / uw_factor();
+            if (!mps_game) {
+                static const bool powerup_test = std::getenv("NX_UW_POWERUP_TEST") &&
+                                                 std::string(std::getenv("NX_UW_POWERUP_TEST")) == "1";
+                bool stock_content = false;
+                if (powerup_test && vs && fs && t.color_count && t.colors[0]) {
+                    GpuImage* target = primary_target;
+                    const Range& u = g_state.uniforms[0][0];
+                    const float* f = u.address && u.size >= 96 ? reinterpret_cast<const float*>(guest_bytes(u.address)) : nullptr;
+                    if (target && target->logical_width == 1920 && target->logical_height == 1080 && f) {
+                        // The stock icon and key label have distinct shaders; their transform positions identify the
+                        // fixed stock slot without moving unrelated 80x80 pictures or text in other UI layouts.
+                        if (samples_powerup_icon && vs->hash == "42ea61385aa6a70c" && fs->hash == "5bbd5392666b3406")
+                            stock_content = std::fabs(f[19] + 864.0f) < 128.0f && std::fabs(f[23] - 223.0f) < 128.0f;
+                        if ((vs->hash == "a106c763cf05f818" || vs->hash == "2fc962d8d063c1c9") &&
+                            (fs->hash == "46841c209865a1c0" || fs->hash == "49add6de02fe8180"))
+                            stock_content = std::fabs(f[3] + 836.412f) < 128.0f && std::fabs(f[7] - 413.192f) < 128.0f;
+                    }
+                }
+                if (samples_hud_layer || (powerup_test && vs && fs &&
+                    ((samples_powerup_candidate &&
+                      ((vs->hash == "42ea61385aa6a70c" && fs->hash == "5bbd5392666b3406") ||
+                       (vs->hash == "6a4179388f4b1b2e" && fs->hash == "846e8143e854b162"))) ||
+                     (samples_stock_shadow && vs->hash == "d0c055be04d18268" && fs->hash == "8886bf302ad2c2aa"))) || stock_content) {
+                    anchor_hud_left = true;
+                }
             }
         }
     }
@@ -1095,13 +1121,17 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             g_state.scissor[0] >= 1100 && g_state.scissor[0] <= 1200 &&
             g_state.scissor[2] >= 500 && g_state.scissor[2] <= 530 &&
             g_state.scissor[3] >= 30 && g_state.scissor[3] <= 65;
-        const float sx = (uw_vp && !settings_text) ? (scale * uw_factor()) : scale;
+        const bool mps_ui_scissor = mps_game && uw_vp && key.uw_x > 0.0f && !g_state.depth.depth_test &&
+            (!g_state.has_viewport || g_state.viewport[2] == int32_t(viewport_image->logical_width)) &&
+            (g_state.scissor[0] > 0 || g_state.scissor[0] + g_state.scissor[2] < int32_t(viewport_image->logical_width));
+        const float sx = (uw_vp && !settings_text && !mps_ui_scissor) ? (scale * uw_factor()) : scale;
         int32_t x = int32_t(std::lround(double(g_state.scissor[0]) * double(sx)));
         int32_t x1 = int32_t(std::lround(double(g_state.scissor[0] + g_state.scissor[2]) * double(sx)));
         int32_t y = int32_t(std::lround(double(g_state.scissor[1]) * double(scale)));
         int32_t y1 = int32_t(std::lround(double(g_state.scissor[1] + g_state.scissor[3]) * double(scale)));
-        if (settings_text) {
-            const int32_t off = int32_t(std::lround((uw_factor() - 1.0f) * 960.0f * scale));
+        if (settings_text || mps_ui_scissor) {
+            const float logical_half_w = settings_text ? 960.0f : (0.5f * float(viewport_image->logical_width));
+            const int32_t off = int32_t(std::lround((uw_factor() - 1.0f) * logical_half_w * scale));
             x += off;
             x1 += off;
         }

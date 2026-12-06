@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Extract all unique Maxwell shader stages from Mario Party Superstars RomFS (.nx.bea) and ExeFS."""
+"""Extract all unique Maxwell shader stages and program catalog from Mario Party Superstars RomFS (.nx.bea)."""
+import argparse
+import concurrent.futures
 import glob
 import hashlib
 import os
-import re
 import struct
 import sys
 import zstandard
@@ -11,6 +12,8 @@ import zstandard
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, REPO)
 from tools.maxwell import containers
+
+CATALOG_MAGIC = b"WONSHD01"
 
 
 def iter_bea_files(bea_path, dctx):
@@ -67,9 +70,97 @@ def open_any_containers(data, label):
     return results
 
 
+def _scan_bea_programs(bea_info):
+    rel_bp, bp = bea_info
+    dctx = zstandard.ZstdDecompressor()
+    progs = []
+    for name, dec in iter_bea_files(bp, dctx):
+        label = f"{rel_bp}/{name}"
+        for root, blob in open_any_containers(dec, label):
+            for node in containers.walk(root):
+                for _, program_stages in node.programs:
+                    sigs = []
+                    for st in program_stages:
+                        if st.problems:
+                            continue
+                        sid = {"vertex": 1, "pixel": 2, "compute": 3}.get(st.kind)
+                        if sid is None:
+                            continue
+                        ctrl = blob[st.ctrl_off:st.ctrl_off + st.ctrl_size]
+                        shared = struct.unpack_from("<I", ctrl, 0x754)[0] if len(ctrl) >= 0x758 else 0
+                        local = (
+                            struct.unpack_from("<3I", ctrl, 0x748)
+                            if st.kind == "compute" and len(ctrl) >= 0x754
+                            else (1, 1, 1)
+                        )
+                        sigs.append((st.hash, sid, shared, *local))
+                    if sigs:
+                        progs.append(sigs)
+    return progs
+
+
+def write_program_catalog(romfs, output_path, workers=None):
+    """Write deterministic WONSHD01 shader_programs.bin from all .nx.bea containers in RomFS."""
+    beas = sorted(glob.glob(os.path.join(glob.escape(romfs), "**", "*.bea"), recursive=True))
+    items = [(os.path.relpath(bp, romfs).replace("\\", "/"), bp) for bp in beas]
+    total = len(items)
+    stages = []
+    stage_index = {}
+    programs = set()
+    max_workers = workers or min(8, max(1, (os.cpu_count() or 2) - 1))
+
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for done, progs in enumerate(pool.map(_scan_bea_programs, items), 1):
+            for sigs in progs:
+                refs = []
+                for sig in sigs:
+                    idx = stage_index.get(sig)
+                    if idx is None:
+                        idx = len(stages)
+                        stage_index[sig] = idx
+                        stages.append(sig)
+                    refs.append(idx)
+                if refs:
+                    programs.add(tuple(refs))
+            if done % 20 == 0 or done == total:
+                frac = done / max(1, total)
+                print(f"progress {frac:.3f} Scanning shader catalog ({done}/{total} archives)", flush=True)
+
+    ordered_programs = sorted(programs)
+    tmp = output_path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(CATALOG_MAGIC)
+        f.write(struct.pack("<II", len(ordered_programs), len(stages)))
+        for digest, stage, shared, x, y, z in stages:
+            f.write(bytes.fromhex(digest))
+            f.write(struct.pack("<B5xIIII", stage, shared, x, y, z))
+        for refs in ordered_programs:
+            f.write(struct.pack("<I", len(refs)))
+            f.write(struct.pack("<%dI" % len(refs), *refs))
+    os.replace(tmp, output_path)
+    print(
+        f"Shader program catalog: {len(ordered_programs)} programs, {len(stages)} stage variants, "
+        f"{os.path.getsize(output_path) >> 10} KiB -> {output_path}",
+        flush=True,
+    )
+
+
 def main():
-    romfs = os.path.abspath(sys.argv[1])
-    out_root = os.path.abspath(sys.argv[2])
+    ap = argparse.ArgumentParser(description="Extract Maxwell shaders and/or shader_programs.bin for MPS.")
+    ap.add_argument("--catalog-only", action="store_true", help="Only build shader_programs.bin from RomFS")
+    ap.add_argument("--catalog", help="Optional output path for shader_programs.bin during full extraction")
+    ap.add_argument("romfs", help="Path to extracted MPS RomFS")
+    ap.add_argument("output", help="Output folder (or shader_programs.bin path when --catalog-only is set)")
+    args = ap.parse_args()
+
+    romfs = os.path.abspath(args.romfs)
+    out_arg = os.path.abspath(args.output)
+    if args.catalog_only:
+        write_program_catalog(romfs, out_arg)
+        return
+
+    out_root = out_arg
     os.makedirs(out_root, exist_ok=True)
     dctx = zstandard.ZstdDecompressor()
 
@@ -81,7 +172,7 @@ def main():
     rows = []
     total_stages = 0
     bad_stages = 0
-    beas = sorted(glob.glob(os.path.join(romfs, "**", "*.bea"), recursive=True))
+    beas = sorted(glob.glob(os.path.join(glob.escape(romfs), "**", "*.bea"), recursive=True))
     print(f"Scanning {len(beas)} .bea archives...", flush=True)
 
     for bp in beas:
@@ -117,6 +208,8 @@ def main():
         mf.writelines(rows)
 
     print(f"RomFS done: {total_stages} stages ({bad_stages} skipped), {len(seen_code)} unique code blocks -> {out_dir}", flush=True)
+    catalog_out = os.path.abspath(args.catalog) if args.catalog else os.path.join(out_root, "shader_programs.bin")
+    write_program_catalog(romfs, catalog_out)
 
 
 if __name__ == "__main__":

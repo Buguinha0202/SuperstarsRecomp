@@ -171,12 +171,13 @@ void section(const char* title) {
 }
 
 bool toggle(const char* label, bool* v, bool def, const char* desc) {
-    static constexpr const char* values[13][2] = {
+    static constexpr const char* values[14][2] = {
         {"Off", "On"}, {"Disattivato", "Attivato"}, {"Aus", "Ein"}, {"Désactivé", "Activé"},
         {"Desactivado", "Activado"}, {"끔", "켬"}, {"オフ", "オン"}, {"إيقاف", "تشغيل"},
         {"Выкл.", "Вкл."}, {"Kapalı", "Açık"}, {"Uit", "Aan"}, {"关闭", "开启"}, {"關閉", "開啟"},
+        {"Desligado", "Ligado"},
     };
-    const int language = std::clamp(overlay::menu_language(), 0, 12);
+    const int language = std::clamp(overlay::menu_language(), 0, 13);
     if (!row(label, values[language][*v ? 1 : 0], *v != def, desc)) return false;  // (any step flips it)
     *v = !*v;
     return true;

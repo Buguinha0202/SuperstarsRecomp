@@ -461,6 +461,20 @@ void render_submit() {
         o.peak = 0, o.sum_sq = 0, o.silent = o.dropped = o.underruns = 0;
     }
     if (!device) return;
+    static int16_t ff_pcm[kFrame * 6]{};
+    static int ff_pos = 0;
+    const int16_t* out_pcm = pcm;
+    if (plat::fast_forward()) {
+        for (int f = 0; f < kFrame && ff_pos < kFrame; f += 4) {
+            std::memcpy(ff_pcm + ff_pos * ch, pcm + f * ch, size_t(ch) * sizeof(int16_t));
+            ff_pos++;
+        }
+        if (ff_pos < kFrame) return;
+        ff_pos = 0;
+        out_pcm = ff_pcm;
+    } else {
+        ff_pos = 0;
+    }
     uint32_t queued = plat::audio_queued();
     if (queued + o.held.size() >= kMaxQueued || o.free.empty()) {  // the device fell behind: keep latency bounded
         o.dropped++;
@@ -470,7 +484,7 @@ void render_submit() {
     int k = o.free.back();
     o.free.pop_back();
     const size_t bytes = size_t(count) * sizeof(int16_t);
-    std::memcpy(o.blocks[k], pcm, bytes);
+    std::memcpy(o.blocks[k], out_pcm, bytes);
     o.held.push_back(k);
     if (o.priming && o.held.size() < kPrime) return;
     o.priming = false;

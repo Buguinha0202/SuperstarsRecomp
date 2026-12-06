@@ -316,6 +316,7 @@ void set_frame_gen(bool on) {
 }
 
 bool frame_gen_active() {
+    if (plat::fast_forward()) return false;
     const int f = forced_mode();
     return f >= 0 ? (f != 0) : g_enabled.load(std::memory_order_relaxed);
 }

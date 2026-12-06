@@ -25,6 +25,8 @@ extern bool g_uw_wide;
 // A guest viewport/scissor span on a widened target: x and width scaled by k, kept inside `extent_w`.
 void uw_span(int32_t& x, int32_t& w, uint32_t extent_w);
 void uw_cameras(uint64_t present);     // camera aspect patch (called at each present)
+void uw_register_mps_view_volume(uint64_t vol);
+void uw_relax_mps_frustums();
 void uw_scan(uint64_t present);        // NX_UW_SCAN debug
 void uw_ui_vertex_shader(const ShaderInfo* vs);  // learned: drew into a UI layer target
 bool uw_is_ui_vertex_shader(const ShaderInfo* vs);

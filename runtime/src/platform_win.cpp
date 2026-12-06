@@ -37,6 +37,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include <xaudio2.h>
 #include <xinput.h>
 #include <SDL3/SDL.h>
+#include "lobby_client.h"
 
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -46,6 +47,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include <nx/runtime.h>
 
 #include "kernel.h"
+#include "nvn/nvn_shader_prepare.h"
 #include "nvn/nvn_vk.h"
 #include "overlay/overlay.h"
 #include "pc_menu_win.h"
@@ -408,10 +410,12 @@ static overlay::Settings to_overlay(const PcMenuState& s) {
     o.language = s.language, o.theme = s.theme, o.game_language = s.game_language, o.memory_limit_gb = s.memory_limit_gb;
     o.player_devices = s.player_devices, o.pad_bindings = s.pad_bindings, o.pad_custom_mask = s.pad_custom_mask, o.pad_presets = s.pad_presets;
     o.keyboard_separate = s.keyboard_separate;
-    o.controller_preset = s.controller_preset, o.button_icons = s.button_icons, o.muted = s.muted,
+    o.controller_preset = s.controller_preset, o.button_icons = s.button_icons, o.online_mode = s.online_mode,
+        o.muted = s.muted,
         o.mute_in_background = s.mute_in_background, o.pause_in_background = s.pause_in_background,
         o.ignore_pad_in_background = s.ignore_pad_in_background, o.fullscreen = s.fullscreen;
-    o.always_on_top = s.always_on_top, o.metrics_enabled = s.metrics_enabled, o.low_vram_profile = s.low_vram_profile, o.discord_rpc = s.discord_rpc;
+    std::snprintf(o.private_ip, sizeof o.private_ip, "%s", s.private_ip[0] ? s.private_ip : "127.0.0.1");
+    o.always_on_top = s.always_on_top, o.metrics_enabled = s.metrics_enabled, o.low_vram_profile = s.low_vram_profile, o.shader_precompile = s.shader_precompile, o.discord_rpc = s.discord_rpc;
     o.metric_fps = s.metric_fps, o.metric_one_percent_low = s.metric_one_percent_low;
     o.metric_game_speed = s.metric_game_speed, o.metric_frametime_graph = s.metric_frametime_graph;
     o.overlay_position = s.overlay_position, o.controller_custom_mask = s.controller_custom_mask;
@@ -439,10 +443,12 @@ static PcMenuState from_overlay(const overlay::Settings& o) {
     s.language = o.language, s.theme = o.theme, s.game_language = o.game_language, s.memory_limit_gb = o.memory_limit_gb;
     s.player_devices = o.player_devices, s.pad_bindings = o.pad_bindings, s.pad_custom_mask = o.pad_custom_mask, s.pad_presets = o.pad_presets;
     s.keyboard_separate = o.keyboard_separate;
-    s.controller_preset = o.controller_preset, s.button_icons = o.button_icons, s.muted = o.muted,
+    s.controller_preset = o.controller_preset, s.button_icons = o.button_icons, s.online_mode = o.online_mode,
+        s.muted = o.muted,
         s.mute_in_background = o.mute_in_background, s.pause_in_background = o.pause_in_background,
         s.ignore_pad_in_background = o.ignore_pad_in_background, s.fullscreen = o.fullscreen;
-    s.always_on_top = o.always_on_top, s.metrics_enabled = o.metrics_enabled, s.low_vram_profile = o.low_vram_profile, s.discord_rpc = o.discord_rpc;
+    std::snprintf(s.private_ip, sizeof s.private_ip, "%s", o.private_ip[0] ? o.private_ip : "127.0.0.1");
+    s.always_on_top = o.always_on_top, s.metrics_enabled = o.metrics_enabled, s.low_vram_profile = o.low_vram_profile, s.shader_precompile = o.shader_precompile, s.discord_rpc = o.discord_rpc;
     s.metric_fps = o.metric_fps, s.metric_one_percent_low = o.metric_one_percent_low;
     s.metric_game_speed = o.metric_game_speed, s.metric_frametime_graph = o.metric_frametime_graph;
     s.overlay_position = o.overlay_position, s.controller_custom_mask = o.controller_custom_mask;
@@ -568,9 +574,12 @@ static void save_pc_settings() {
          << "\ngame_language_version=2"
          << "\nmemory_limit_gb=" << g_pc_settings.memory_limit_gb
          << "\nlow_vram_profile=" << g_pc_settings.low_vram_profile
+         << "\nshader_precompile=" << g_pc_settings.shader_precompile
          << "\ndiscord_rpc=" << g_pc_settings.discord_rpc
          << "\ncontroller_preset=" << g_pc_settings.controller_preset
          << "\nbutton_icons=" << g_pc_settings.button_icons
+         << "\nonline_mode=" << g_pc_settings.online_mode
+         << "\nprivate_ip=" << (g_pc_settings.private_ip[0] ? g_pc_settings.private_ip : "127.0.0.1")
          << "\nmetrics_enabled=" << g_pc_settings.metrics_enabled << "\nmetric_fps=" << g_pc_settings.metric_fps
          << "\nmetric_one_percent_low=" << g_pc_settings.metric_one_percent_low
          << "\nmetric_game_speed=" << g_pc_settings.metric_game_speed
@@ -625,6 +634,28 @@ static void ensure_dpi_aware() {
     (void)done;
 }
 
+static void apply_aspect_env(const PcMenuState& state) {
+    const int ratio = std::clamp(state.aspect_ratio, 0, 2);
+    const int disp_w = state.fullscreen ? GetSystemMetrics(SM_CXSCREEN) : state.width;
+    const int disp_h = state.fullscreen ? GetSystemMetrics(SM_CYSCREEN) : state.height;
+    const double target_aspect = ratio == 1 ? (64.0 / 27.0) : ratio == 2 ? (32.0 / 9.0) : (16.0 / 9.0);
+    const double disp_aspect = disp_h > 0 ? double(disp_w) / double(disp_h) : 0.0;
+    char uw_res[32];
+    if (ratio && disp_w > 0 && disp_h > 0 && std::fabs(disp_aspect - target_aspect) / target_aspect <= 0.10)
+        std::snprintf(uw_res, sizeof uw_res, "%dx%d", disp_w, disp_h);
+    else
+        std::snprintf(uw_res, sizeof uw_res, "%s", ratio == 1 ? "2560x1080" : ratio == 2 ? "3840x1080" : "0");
+    _putenv_s("NX_ASPECT_PROFILE", ratio == 1 ? "21:9" : ratio == 2 ? "32:9" : "16:9");
+    _putenv_s("NX_ULTRAWIDE", ratio ? uw_res : "0");
+    _putenv_s("NX_RESOLUTION", ratio ? uw_res : "1920x1080");
+    const bool is_mps = nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0;
+    const char* flags[] = {"NX_TERRAIN_MOD_ASPECT_TEST", "NX_UW_POWERUP_TEST", "NX_UW_FLOWER_TEST",
+        "NX_UW_MAP_ALIGN_TEST", "NX_UW_MAP_COMPOSITE_TEST", "NX_UW_MAP_CARD_TEST",
+        "NX_UW_MAP_MARKERS_TEST", "NX_UW_MAP_DETAIL_TEST", "NX_UW_SETTINGS_SCISSOR_TEST"};
+    for (const char* flag : flags) _putenv_s(flag, (!is_mps && ratio) ? "1" : "0");
+    _putenv_s("NX_UW_FLOWER_ALT_TEST", "0");
+}
+
 static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenuState& state) {
     ensure_dpi_aware();
     std::ifstream file(ini_path);
@@ -650,7 +681,7 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
             state.ignore_pad_in_background = value != 0;
         else if (std::sscanf(line.c_str(), "fullscreen=%d", &value) == 1) state.fullscreen = value != 0;
         else if (std::sscanf(line.c_str(), "always_on_top=%d", &value) == 1) state.always_on_top = value != 0;
-        else if (std::sscanf(line.c_str(), "language=%d", &value) == 1) state.language = std::clamp(value, 0, 12);
+        else if (std::sscanf(line.c_str(), "language=%d", &value) == 1) state.language = std::clamp(value, 0, 13);
         else if (std::sscanf(line.c_str(), "theme=%d", &value) == 1) state.theme = std::clamp(value, 0, 4);
         else if (std::sscanf(line.c_str(), "game_language=%d", &value) == 1)
             state.game_language = std::clamp(value, 0, 17);
@@ -723,6 +754,15 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
             state.hdr_highlight_saturation = std::clamp(value, 0, 300);
         else if (std::sscanf(line.c_str(), "frame_gen=%d", &value) == 1)
             state.frame_gen = value != 0;
+        else if (std::sscanf(line.c_str(), "shader_precompile=%d", &value) == 1)
+            state.shader_precompile = value != 0;
+        else if (std::sscanf(line.c_str(), "online_mode=%d", &value) == 1)
+            state.online_mode = std::clamp(value, 0, 1);
+        else if (std::strncmp(line.c_str(), "private_ip=", 11) == 0) {
+            std::string ip = line.substr(11);
+            while (!ip.empty() && (ip.back() == '\r' || ip.back() == '\n' || ip.back() == ' ')) ip.pop_back();
+            std::snprintf(state.private_ip, sizeof state.private_ip, "%s", ip.empty() ? "127.0.0.1" : ip.c_str());
+        }
         else if (std::sscanf(line.c_str(), "frame_cap=%d", &value) == 1)
             state.frame_cap = value == 30 || value == 60 || value == 90 || value == 120 || value == 144 ||
                                       value == 240
@@ -757,9 +797,7 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
     if (game_language_version < 2 && (state.game_language == 8 || state.game_language == 10))
         state.game_language = 0;
     if (nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0) {
-        // Mario Party Superstars uses Bezel Engine 16:9 SDR rendering with fixed-texel PCF shadows.
-        // Experimental ultrawide remains available via NX_ULTRAWIDE=21:9 / 32:9.
-        state.aspect_ratio = 0;
+        // Mario Party Superstars uses Bezel Engine SDR rendering with fixed-texel PCF shadows.
         state.hdr = 0;
         state.shadow_scale = 1;
     }
@@ -771,22 +809,7 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
             state.height = std::max(360, ratio == 1 ? state.width * 27 / 64 :
                                           ratio == 2 ? state.width * 9 / 32 :
                                                        state.width * 9 / 16);
-        const int disp_w = state.fullscreen ? GetSystemMetrics(SM_CXSCREEN) : state.width;
-        const int disp_h = state.fullscreen ? GetSystemMetrics(SM_CYSCREEN) : state.height;
-        const double disp_aspect = disp_h > 0 ? double(disp_w) / double(disp_h) : 0.0;
-        char uw_res[32];
-        if (ratio && disp_w > 0 && disp_h > 0 && std::fabs(disp_aspect - target_aspect) / target_aspect <= 0.10)
-            std::snprintf(uw_res, sizeof uw_res, "%dx%d", disp_w, disp_h);
-        else
-            std::snprintf(uw_res, sizeof uw_res, "%s", ratio == 1 ? "2560x1080" : ratio == 2 ? "3840x1080" : "0");
-        _putenv_s("NX_ASPECT_PROFILE", ratio == 1 ? "21:9" : ratio == 2 ? "32:9" : "16:9");
-        _putenv_s("NX_ULTRAWIDE", ratio ? uw_res : "0");
-        _putenv_s("NX_RESOLUTION", ratio ? uw_res : "1920x1080");
-        const char* flags[] = {"NX_TERRAIN_MOD_ASPECT_TEST", "NX_UW_POWERUP_TEST", "NX_UW_FLOWER_TEST",
-            "NX_UW_MAP_ALIGN_TEST", "NX_UW_MAP_COMPOSITE_TEST", "NX_UW_MAP_CARD_TEST",
-            "NX_UW_MAP_MARKERS_TEST", "NX_UW_MAP_DETAIL_TEST", "NX_UW_SETTINGS_SCISSOR_TEST"};
-        for (const char* flag : flags) _putenv_s(flag, ratio ? "1" : "0");
-        _putenv_s("NX_UW_FLOWER_ALT_TEST", "0");
+        apply_aspect_env(state);
     }
     return true;
 }
@@ -796,11 +819,14 @@ static void apply_loaded_pc_settings(const PcMenuState& state) {
     nx::set_internal_resolution_preset(state.internal_resolution);
     nx::set_audio_output(state.audio_mode, state.stereo_separation);
     nx::set_game_language(state.game_language);
+    nx::lobby::set_private_mode(state.online_mode == 1);
+    nx::lobby::set_direct_peer(state.online_mode == 1 ? (state.private_ip[0] ? state.private_ip : "127.0.0.1") : "");
     apply_input_bindings(state);
     g_pause_in_background.store(state.pause_in_background, std::memory_order_relaxed);
     g_ignore_pad_in_background.store(state.ignore_pad_in_background, std::memory_order_relaxed);
     set_memory_limit_gb(state.memory_limit_gb);
     _putenv_s("NX_LOW_VRAM_PROFILE", state.low_vram_profile ? "1" : "0");
+    nx::nvn::set_shader_precompile_enabled(state.shader_precompile);
     nx::nvn::set_upscaler(state.upscaler, float(state.fsr_sharpness) / 100.0f);
     nx::nvn::set_aa_mode(state.antialiasing);
     nx::nvn::set_anisotropy(state.anisotropy);
@@ -1053,6 +1079,8 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     const bool size_changed = state.width != g_pc_settings.width || state.height != g_pc_settings.height;
     const bool topmost_changed = state.always_on_top != g_pc_settings.always_on_top;
     g_pc_settings = state;
+    g_pc_settings.aspect_ratio = std::clamp(g_pc_settings.aspect_ratio, 0, 2);
+    apply_aspect_env(g_pc_settings);
     g_pc_settings.width = std::clamp(g_pc_settings.width, 640, 7680);
     g_pc_settings.height = std::clamp(g_pc_settings.height, 360, 4320);
     g_pc_settings.volume = std::clamp(g_pc_settings.volume, 0, 200);
@@ -1060,7 +1088,7 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     g_pc_settings.stereo_separation = std::clamp(g_pc_settings.stereo_separation, 0, 100);
     g_pc_settings.internal_resolution = std::clamp(g_pc_settings.internal_resolution, 0, 9);
     nx::set_internal_resolution_preset(g_pc_settings.internal_resolution);
-    g_pc_settings.language = std::clamp(g_pc_settings.language, 0, 12);
+    g_pc_settings.language = std::clamp(g_pc_settings.language, 0, 13);
     g_pc_settings.game_language = std::clamp(g_pc_settings.game_language, 0, 17);
     g_pc_settings.memory_limit_gb = std::clamp(g_pc_settings.memory_limit_gb, 2, 32);
     g_pc_settings.controller_preset = std::clamp(g_pc_settings.controller_preset, 0, 1);
@@ -1074,6 +1102,7 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     apply_metrics_settings(g_pc_settings);
     set_memory_limit_gb(g_pc_settings.memory_limit_gb);
     _putenv_s("NX_LOW_VRAM_PROFILE", g_pc_settings.low_vram_profile ? "1" : "0");
+    nx::nvn::set_shader_precompile_enabled(g_pc_settings.shader_precompile);
     nx::nvn::set_upscaler(g_pc_settings.upscaler, float(g_pc_settings.fsr_sharpness) / 100.0f);
     nx::nvn::set_aa_mode(g_pc_settings.antialiasing);
     nx::nvn::set_anisotropy(g_pc_settings.anisotropy);

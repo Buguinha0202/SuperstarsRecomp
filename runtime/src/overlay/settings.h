@@ -42,9 +42,11 @@ struct Settings {
     std::array<int, 4> pad_presets{{1, 1, 1, 1}};
     bool keyboard_separate = false;  // keyboard is player 1 and controllers start at player 2
     int controller_preset = 1;  // 1 Nintendo positions (the default, as on the Switch: A on the right), 0 Xbox / DualSense
-    int button_icons = 0;       // 0 Auto, 1 Nintendo, 2 Xbox, 3 PlayStation (applies after a restart)
+    int button_icons = 0;
+    int online_mode = 0;        // 0: Public (default server), 1: Private (custom/local IP)
+    char private_ip[64] = "127.0.0.1";       // 0 Auto, 1 Nintendo, 2 Xbox, 3 PlayStation (applies after a restart)
     bool muted = false, mute_in_background = false, pause_in_background = false, ignore_pad_in_background = false, fullscreen = false, always_on_top = false;
-    bool metrics_enabled = false, low_vram_profile = false;
+    bool metrics_enabled = false, low_vram_profile = false, shader_precompile = false;
     bool discord_rpc = true;
     bool metric_fps = true, metric_one_percent_low = true, metric_game_speed = true, metric_frametime_graph = true;
     int overlay_position = 0;  // top left, top right, bottom left, bottom right

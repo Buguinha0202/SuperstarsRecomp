@@ -18,6 +18,7 @@
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
+#include <nx/game.h>
 #include "map_proxy_debug.h"
 
 #include "nvn_pipeline.h"
@@ -35,7 +36,7 @@ namespace {
 // Pipeline recipes are portable within this runtime version and GPU family. They contain shader hashes and the
 // pointer-free part of PipelineKey; Vulkan's own pipeline cache separately stores the driver's compiled data.
 constexpr char kPipelineKeysMagic[8] = {'W', 'O', 'N', 'P', 'I', 'P', '0', '1'};
-constexpr uint32_t kPipelineKeysVersion = 1;
+constexpr uint32_t kPipelineKeysVersion = 2;
 constexpr uint64_t kMaxPipelineRecords = 100000;
 struct PipelineKeysHeader {
     char magic[8]{};
@@ -601,7 +602,10 @@ RasterDepthState raster_depth_state(const PipelineKey& key) {
     // EQUAL after a depth pre-pass (the colour pass does not write depth) needs both passes to compute bit-identical
     // depth; two translated shaders compiled separately by Metal do not, and Wonder's whole course colour pass was
     // discarded (only the sky showed). LESS_OR_EQUAL keeps what EQUAL keeps for opaque geometry after a pre-pass.
-    if (key.depth.depth_func == 3 && !key.depth.depth_write) r.depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL;
+    // On MPS (Bezel Engine Reverse-Z), switching EQUAL to LESS_OR_EQUAL lets occluded back/inner geometry draw through!
+    if (key.depth.depth_func == 3 && !key.depth.depth_write &&
+        (!nx::game::kInfo.id || std::strcmp(nx::game::kInfo.id, "mps") != 0))
+        r.depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL;
     r.stencil_test = has_depth && key.depth.stencil_test;
     for (int f = 0; f < 2; f++) {
         r.faces[f].failOp = vk_stencil_op(key.depth.stencil_fail[f]);
@@ -755,6 +759,53 @@ std::shared_ptr<PipelineBuild> make_build(const PipelineKey& key, const ProgramL
     ds.front = rd.faces[0], ds.back = rd.faces[1];
 
     auto& att = build->att;
+    auto& cb = build->cb;
+    const auto& adv_caps = vk_advanced_blend();
+    static const bool force_adv_fallback = std::getenv("NX_ADV_BLEND_FALLBACK") != nullptr;
+    bool any_adv = false;
+    uint32_t adv_ref_idx = 0;
+    for (uint32_t k = 0; k < key.color_count; k++) {
+        if (key.color.blend_enable[k] && key.blend[k].adv_mode != 0) {
+            if (!any_adv) adv_ref_idx = k;
+            any_adv = true;
+        }
+    }
+    bool use_ext = any_adv && !force_adv_fallback && adv_caps.supported &&
+                   key.color_count <= adv_caps.max_attachments;
+    if (use_ext) {
+        const BlendTarget& ref = key.blend[adv_ref_idx];
+        const bool ref_enable = key.color.blend_enable[adv_ref_idx] != 0;
+        for (uint32_t k = 0; k < key.color_count; k++) {
+            const BlendTarget& bk = key.blend[k];
+            const bool en = key.color.blend_enable[k] != 0;
+            if (!adv_caps.independent_blend &&
+                (en != ref_enable || bk.adv_mode != ref.adv_mode || bk.adv_overlap != ref.adv_overlap ||
+                 bk.adv_premult_src != ref.adv_premult_src)) {
+                use_ext = false;
+                break;
+            }
+            if (en) {
+                if (!bk.adv_mode) {
+                    use_ext = false;
+                    break;
+                }
+                VkBlendOp op{};
+                bool khr = false;
+                if (!vk_advanced_blend_op(bk.adv_mode, op, &khr) || (!adv_caps.all_ops && !khr)) {
+                    use_ext = false;
+                    break;
+                }
+            }
+        }
+    }
+    if (use_ext) {
+        const BlendTarget& ref = key.blend[adv_ref_idx];
+        build->cb_adv.srcPremultiplied = (ref.adv_premult_src || !adv_caps.non_premult_src) ? VK_TRUE : VK_FALSE;
+        build->cb_adv.dstPremultiplied = VK_TRUE;
+        build->cb_adv.blendOverlap = adv_caps.correlated_overlap ? vk_advanced_blend_overlap(ref.adv_overlap)
+                                                                 : VK_BLEND_OVERLAP_UNCORRELATED_EXT;
+        cb.pNext = &build->cb_adv;
+    }
     for (uint32_t k = 0; k < key.color_count; k++) {
         const BlendTarget& b = key.blend[k];
         // An R11G11B10F target's destination alpha is 1 on Maxwell; the RGBA16F image holds what the shader wrote.
@@ -767,16 +818,120 @@ std::shared_ptr<PipelineBuild> make_build(const PipelineKey& key, const ProgramL
                    : v == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE  ? VK_BLEND_FACTOR_ZERO  // min(As, 1 - 1)
                                                               : v;
         };
-        att[k].blendEnable = key.color.blend_enable[k] ? VK_TRUE : VK_FALSE;
-        att[k].srcColorBlendFactor = factor(b.src_rgb);
-        att[k].dstColorBlendFactor = factor(b.dst_rgb);
-        att[k].colorBlendOp = vk_blend_op(b.eq_rgb);
-        att[k].srcAlphaBlendFactor = factor(b.src_a);
-        att[k].dstAlphaBlendFactor = factor(b.dst_a);
-        att[k].alphaBlendOp = vk_blend_op(b.eq_a);
+        const bool blend_on = key.color.blend_enable[k] != 0;
+        att[k].blendEnable = blend_on ? VK_TRUE : VK_FALSE;
+        if (blend_on && b.adv_mode != 0) {
+            if (use_ext) {
+                VkBlendOp op = VK_BLEND_OP_ADD;
+                vk_advanced_blend_op(b.adv_mode, op);
+                att[k].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                att[k].dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+                att[k].colorBlendOp = op;
+                att[k].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                att[k].dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                att[k].alphaBlendOp = op;
+            } else {
+                const VkBlendFactor src_rgb_f =
+                    b.adv_premult_src ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
+                VkBlendFactor src_rgb = src_rgb_f, dst_rgb = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                VkBlendFactor src_a = VK_BLEND_FACTOR_ONE, dst_a = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                VkBlendOp op_rgb = VK_BLEND_OP_ADD, op_a = VK_BLEND_OP_ADD;
+                switch (b.adv_mode) {
+                    case 0x05:  // ZERO
+                        src_rgb = dst_rgb = VK_BLEND_FACTOR_ZERO;
+                        src_a = dst_a = VK_BLEND_FACTOR_ZERO;
+                        break;
+                    case 0x06:  // SRC
+                        src_rgb = src_rgb_f, dst_rgb = VK_BLEND_FACTOR_ZERO;
+                        src_a = VK_BLEND_FACTOR_ONE, dst_a = VK_BLEND_FACTOR_ZERO;
+                        break;
+                    case 0x07:  // DST
+                        src_rgb = VK_BLEND_FACTOR_ZERO, dst_rgb = VK_BLEND_FACTOR_ONE;
+                        src_a = VK_BLEND_FACTOR_ZERO, dst_a = VK_BLEND_FACTOR_ONE;
+                        break;
+                    case 0x08:  // SRC_OVER
+                        break;
+                    case 0x09:  // DST_OVER
+                        src_rgb = ufloat ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+                        dst_rgb = VK_BLEND_FACTOR_ONE;
+                        src_a = src_rgb, dst_a = VK_BLEND_FACTOR_ONE;
+                        break;
+                    case 0x0A:  // SRC_IN
+                        src_rgb = ufloat ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_DST_ALPHA;
+                        dst_rgb = VK_BLEND_FACTOR_ZERO;
+                        src_a = src_rgb, dst_a = VK_BLEND_FACTOR_ZERO;
+                        break;
+                    case 0x0B:  // DST_IN
+                        src_rgb = VK_BLEND_FACTOR_ZERO, dst_rgb = VK_BLEND_FACTOR_SRC_ALPHA;
+                        src_a = VK_BLEND_FACTOR_ZERO, dst_a = VK_BLEND_FACTOR_SRC_ALPHA;
+                        break;
+                    case 0x0C:  // SRC_OUT
+                        src_rgb = ufloat ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+                        dst_rgb = VK_BLEND_FACTOR_ZERO;
+                        src_a = src_rgb, dst_a = VK_BLEND_FACTOR_ZERO;
+                        break;
+                    case 0x0D:  // DST_OUT
+                        src_rgb = VK_BLEND_FACTOR_ZERO, dst_rgb = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                        src_a = VK_BLEND_FACTOR_ZERO, dst_a = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                        break;
+                    case 0x0E:  // SRC_ATOP
+                        src_rgb = ufloat ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_DST_ALPHA;
+                        src_a = src_rgb;
+                        break;
+                    case 0x0F:  // DST_ATOP
+                        src_rgb = ufloat ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+                        dst_rgb = VK_BLEND_FACTOR_SRC_ALPHA;
+                        src_a = src_rgb, dst_a = VK_BLEND_FACTOR_SRC_ALPHA;
+                        break;
+                    case 0x10:  // XOR
+                        src_rgb = ufloat ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+                        src_a = src_rgb;
+                        break;
+                    case 0x11: case 0x12: case 0x13: case 0x26:  // PLUS*, LINEARDODGE
+                        src_rgb = src_rgb_f, dst_rgb = VK_BLEND_FACTOR_ONE;
+                        src_a = VK_BLEND_FACTOR_ONE, dst_a = VK_BLEND_FACTOR_ONE;
+                        break;
+                    case 0x1F: case 0x20:  // MINUS, MINUS_CLAMPED
+                        src_rgb = src_rgb_f, dst_rgb = VK_BLEND_FACTOR_ONE;
+                        src_a = VK_BLEND_FACTOR_ONE, dst_a = VK_BLEND_FACTOR_ONE;
+                        op_rgb = op_a = VK_BLEND_OP_REVERSE_SUBTRACT;
+                        break;
+                    case 0x15:  // MULTIPLY
+                        src_rgb = VK_BLEND_FACTOR_DST_COLOR;
+                        break;
+                    case 0x16:  // SCREEN
+                        src_rgb = src_rgb_f, dst_rgb = VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+                        break;
+                    case 0x18:  // DARKEN
+                        src_rgb = dst_rgb = VK_BLEND_FACTOR_ONE;
+                        src_a = dst_a = VK_BLEND_FACTOR_ONE;
+                        op_rgb = op_a = VK_BLEND_OP_MIN;
+                        break;
+                    case 0x19:  // LIGHTEN
+                        src_rgb = dst_rgb = VK_BLEND_FACTOR_ONE;
+                        src_a = dst_a = VK_BLEND_FACTOR_ONE;
+                        op_rgb = op_a = VK_BLEND_OP_MAX;
+                        break;
+                    default:
+                        break;
+                }
+                att[k].srcColorBlendFactor = src_rgb;
+                att[k].dstColorBlendFactor = dst_rgb;
+                att[k].colorBlendOp = op_rgb;
+                att[k].srcAlphaBlendFactor = src_a;
+                att[k].dstAlphaBlendFactor = dst_a;
+                att[k].alphaBlendOp = op_a;
+            }
+        } else {
+            att[k].srcColorBlendFactor = factor(b.src_rgb);
+            att[k].dstColorBlendFactor = factor(b.dst_rgb);
+            att[k].colorBlendOp = vk_blend_op(b.eq_rgb);
+            att[k].srcAlphaBlendFactor = factor(b.src_a);
+            att[k].dstAlphaBlendFactor = factor(b.dst_a);
+            att[k].alphaBlendOp = vk_blend_op(b.eq_a);
+        }
         att[k].colorWriteMask = key.mask.mask[k] & 0xF;
     }
-    auto& cb = build->cb;
     cb.attachmentCount = key.color_count;
     cb.pAttachments = att;
 
@@ -900,6 +1055,13 @@ void library_keys(const PipelineBuild& b, const ProgramLayout& layout, std::stri
     std::string& o = keys[kFragmentOutput];
     add_bytes(o, b.ci.renderPass);
     add_bytes(o, b.cb.attachmentCount);
+    const uint32_t has_adv = b.cb.pNext != nullptr ? 1u : 0u;
+    add_bytes(o, has_adv);
+    if (has_adv) {
+        add_bytes(o, b.cb_adv.srcPremultiplied);
+        add_bytes(o, b.cb_adv.dstPremultiplied);
+        add_bytes(o, b.cb_adv.blendOverlap);
+    }
     o.append(reinterpret_cast<const char*>(b.att), b.cb.attachmentCount * sizeof b.att[0]);
     add_bytes(o, b.ms.alphaToCoverageEnable);
     add_bytes(o, b.ms.rasterizationSamples);

@@ -1319,14 +1319,28 @@ void sock_poll(CPU& c) {
         }
         if (nfds == 0) net::g_active_poll[0] = '\0';
     }
+    const intptr_t wake_fd = lobby::active() ? lobby::udp_wakeup_fd() : intptr_t(-1);
+    const bool has_wake = (wake_fd != intptr_t(-1));
+    if (has_wake) {
+        pollfd wpfd{};
+#if defined(_WIN32)
+        wpfd.fd = SOCKET(wake_fd);
+        wpfd.events = POLLRDNORM;
+#else
+        wpfd.fd = int(wake_fd);
+        wpfd.events = POLLIN;
+#endif
+        wpfd.revents = 0;
+        host_fds.push_back(wpfd);
+    }
 #if defined(_WIN32)
     int wait_ms = (timeout_ms < 0) ? -1 : timeout_ms;
-    if (lobby::active() && (wait_ms < 0 || wait_ms > 10)) wait_ms = 10;
-    const int ready = nfds ? WSAPoll(host_fds.data(), ULONG(nfds), wait_ms) : 0;
+    if (lobby::active() && !has_wake && (wait_ms < 0 || wait_ms > 10)) wait_ms = 10;
+    const int ready = !host_fds.empty() ? WSAPoll(host_fds.data(), ULONG(host_fds.size()), wait_ms) : 0;
 #else
     int wait_ms = timeout_ms;
-    if (lobby::active() && (wait_ms < 0 || wait_ms > 10)) wait_ms = 10;
-    const int ready = nfds ? ::poll(host_fds.data(), nfds, wait_ms) : 0;
+    if (lobby::active() && !has_wake && (wait_ms < 0 || wait_ms > 10)) wait_ms = 10;
+    const int ready = !host_fds.empty() ? ::poll(host_fds.data(), host_fds.size(), wait_ms) : 0;
 #endif
     static int poll_logs = 0;
     if (ready != 0 && poll_logs < 60) {
@@ -1341,6 +1355,10 @@ void sock_poll(CPU& c) {
         c.x[0] = uint64_t(int64_t(net::capture_host_error()));
         return;
     }
+    if (has_wake && host_fds.back().revents != 0) {
+        lobby::drain_udp_wakeup();
+    }
+    int total_ready = 0;
     for (size_t i = 0; i < nfds; ++i) {
         int16_t rev = 0;
 #if defined(_WIN32)
@@ -1353,9 +1371,21 @@ void sock_poll(CPU& c) {
 #else
         rev = host_fds[i].revents;
 #endif
+        if (lobby::active()) {
+            const uint64_t p = fds_ptr + i * 8;
+            const int32_t fd = ld<int32_t>(p + 0);
+            const int16_t ev = ld<int16_t>(p + 4);
+            std::lock_guard lk(net::g_net_mu);
+            auto it = net::g_fds.find(fd);
+            if (it != net::g_fds.end() && (ev & 0x0001) && it->second.bound_port_be != 0 &&
+                lobby::has_udp_for_port(it->second.bound_port_be)) {
+                rev |= 0x0001;
+            }
+        }
         st<int16_t>(fds_ptr + i * 8 + 6, rev);
+        if (rev != 0) ++total_ready;
     }
-    c.x[0] = uint64_t(int64_t(ready));
+    c.x[0] = uint64_t(total_ready);
 }
 
 void sock_eventfd(CPU& c) {

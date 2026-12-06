@@ -11,6 +11,8 @@
 #include <nx/gamelib.h>
 #include <nx/runtime.h>
 #include "discord_rpc.h"
+#include "lobby_client.h"
+#include "nvn/nvn_ultrawide.h"
 #include "overlay/overlay.h"
 
 namespace nx {
@@ -234,6 +236,88 @@ void mps_drs_set_lowest_limit(CPU& c) {
     mps_force_drs_off(c.x[0], uint32_t(c.x[1]));
 }
 
+void mps_check_version_over(CPU& c) {
+    c.x[0] = 1;
+}
+
+void mps_set_menu_net_type(CPU& c) {
+    // hs::GameWork::SetMenuNetType(this=x0, GW_NET_TYPE type=w1): 0=Offline, 1=Local, 2=Online
+    if (uint32_t(c.x[1]) == 2u) {
+        c.x[1] = 1u;
+    }
+    if (const uint64_t real_fn = find_symbol("_ZN2hs8GameWork14SetMenuNetTypeENS_11GW_NET_TYPEE")) {
+        call(c, real_fn);
+    }
+}
+
+void mps_hsmn00_push_state(CPU& c) {
+    // hsmn00::SequenceHsmn00::PushState(this=x0, STATE_MAIN state=w1): 2=Offline, 3=Local, 4=Online
+    const uint32_t st = uint32_t(c.x[1]);
+    if (st == 4u) {
+        overlay::set_online_mode(0);
+        c.x[1] = 3u;
+        log("mps: Online Play selected -> redirecting to Local lobby UI (Public Server)");
+    } else if (st == 3u) {
+        overlay::set_online_mode(1);
+        log("mps: Local Play selected -> using Local / Private LAN mode");
+    }
+    if (const uint64_t real_fn = find_symbol("_ZN6hsmn0014SequenceHsmn009PushStateENS_10STATE_MAINE")) {
+        call(c, real_fn);
+    }
+}
+
+void mps_header_telop_ctor(CPU& c) {
+    // hsmn00::UIMenuHeaderTelop(this=x0, TYPE type=w1): 0=Local Play, 1=Online Play
+    if (uint32_t(c.x[1]) == 0u && !lobby::private_mode()) {
+        c.x[1] = 1u;
+    }
+    if (const uint64_t real_fn = find_symbol("_ZN6hsmn0017UIMenuHeaderTelopC1ENS0_4TYPEE")) {
+        call(c, real_fn);
+    }
+}
+
+void mps_set_view_frustum_culling_mode(CPU& c) {
+    if (nvn::uw_on()) {
+        c.x[1] = 0u;  // ViewFrustumCullingMode_None: avoid popping objects at 21:9/32:9 edges
+    }
+    if (const uint64_t real_fn =
+            find_symbol("_ZN3bex5Model25SetViewFrustumCullingModeEN2nn5bezel22ViewFrustumCullingModeE")) {
+        call(c, real_fn);
+    }
+}
+
+void mps_cam_set_proj_perspective(CPU& c) {
+    const uint64_t cam = c.x[0];
+    if (const uint64_t real_fn = find_symbol("_ZN2nn5bezel6Camera28SetProjectionPerspectiveFovyEffff")) {
+        call(c, real_fn);
+    }
+    if (nvn::uw_on() && cam) {
+        nvn::uw_register_mps_view_volume(cam + 0x290);
+    }
+}
+
+void mps_bex_cam_set_perspective(CPU& c) {
+    const uint64_t bex_cam = c.x[0];
+    if (const uint64_t real_fn = find_symbol("_ZN3bex6Camera14SetPerspectiveEffff")) {
+        call(c, real_fn);
+    }
+    if (nvn::uw_on() && bex_cam) {
+        if (const uint64_t cam = ld<uint64_t>(bex_cam + 0x18)) {
+            nvn::uw_register_mps_view_volume(cam + 0x290);
+        }
+    }
+}
+
+void mps_cam_calc_transform(CPU& c) {
+    const uint64_t cam = c.x[0];
+    if (const uint64_t real_fn = find_symbol("_ZN2nn5bezel6Camera18CalculateTransformEv")) {
+        call(c, real_fn);
+    }
+    if (nvn::uw_on() && cam) {
+        nvn::uw_register_mps_view_volume(cam + 0x290);
+    }
+}
+
 }  // namespace
 
 NX_HLE("__cxa_throw", mps_cxa_throw);
@@ -312,6 +396,18 @@ NX_HLE("_ZN2nn5swkbd34GetRequiredTextCheckWorkBufferSizeEv", mps_swkbd_bufsize);
 // Disable Bezel Dynamic Resolution Scaling on PC (boards/minigames import these from main)
 NX_HLE("_ZN2nn5bezel14GraphicsSystem27SetDynamicResolutionEnabledENS0_23RenderingResolutionTypeEb", mps_drs_set_enabled);
 NX_HLE("_ZN2nn5bezel14GraphicsSystem31SetDynamicResolutionLowestLimitENS0_23RenderingResolutionTypeEf", mps_drs_set_lowest_limit);
+
+// Route in-game Online Play -> Local Wireless lobby UI backed by the Public Server,
+// and Local Play -> the same UI backed by Local LAN / Private IP.
+NX_HLE("_ZN2hs2ut16CheckVersionOverEPKc", mps_check_version_over);
+NX_HLE("_ZN2hs8GameWork14SetMenuNetTypeENS_11GW_NET_TYPEE", mps_set_menu_net_type);
+NX_HLE("_ZN6hsmn0014SequenceHsmn009PushStateENS_10STATE_MAINE", mps_hsmn00_push_state);
+NX_HLE("_ZN6hsmn0017UIMenuHeaderTelopC1ENS0_4TYPEE", mps_header_telop_ctor);
+NX_HLE("_ZN6hsmn0017UIMenuHeaderTelopC2ENS0_4TYPEE", mps_header_telop_ctor);
+NX_HLE("_ZN3bex5Model25SetViewFrustumCullingModeEN2nn5bezel22ViewFrustumCullingModeE", mps_set_view_frustum_culling_mode);
+NX_HLE("_ZN2nn5bezel6Camera28SetProjectionPerspectiveFovyEffff", mps_cam_set_proj_perspective);
+NX_HLE("_ZN3bex6Camera14SetPerspectiveEffff", mps_bex_cam_set_perspective);
+NX_HLE("_ZN2nn5bezel6Camera18CalculateTransformEv", mps_cam_calc_transform);
 
 namespace game {
 

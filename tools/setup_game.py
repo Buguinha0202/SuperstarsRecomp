@@ -522,7 +522,8 @@ class Setup:
         shutil.rmtree(work, ignore_errors=True)
         maxwell = os.path.join(TOOLS, "maxwell")
         say(at, "Extracting shaders from Mario Party Superstars")
-        self.run([self.py, os.path.join(maxwell, "extract_mps_shaders.py"), self.romfs, work],
+        self.run([self.py, os.path.join(maxwell, "extract_mps_shaders.py"), self.romfs, work,
+                  "--catalog", os.path.join(self.data, "shader_programs.bin")],
                  at, share * 0.28, "Extracting shaders from RomFS")
         main_bin = os.path.join(self.data, "analysis", "main.bin")
         if os.path.isfile(main_bin):

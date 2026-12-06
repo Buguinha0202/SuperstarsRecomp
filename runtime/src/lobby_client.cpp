@@ -54,6 +54,13 @@ enum : uint8_t {
     kKeepaliveAck = 0x85,
     kLdnRelay = 0x10,
     kUdpRelay = 0x11,
+    kP2pPing = 0x12,
+    kP2pPong = 0x13,
+    kSetLdnInfo = 0x06,
+    kScanPublic = 0x07,
+    kPeerLan = 0x08,
+    kScanPublicResp = 0x87,
+    kPeerList = 0x88,
 };
 
 #pragma pack(push, 1)
@@ -113,6 +120,16 @@ struct UdpItem {
     std::vector<uint8_t> data;
 };
 
+struct PeerEndpoint {
+    bool present = false;
+    sockaddr_in pub_addr{};
+    sockaddr_in lan_addr{};
+    bool direct_ok = false;
+    bool logged_direct = false;
+    sockaddr_in direct_addr{};
+    std::chrono::steady_clock::time_point last_pong{};
+};
+
 struct State {
     std::mutex mu;
     std::condition_variable ldn_cv;
@@ -122,6 +139,7 @@ struct State {
     uint16_t srv_port = kDefaultPort;
     bool srv_env_loaded = false;
     std::string direct_ip;
+    bool private_mode = false;
 
     bool in_room = false;
     bool is_host = false;
@@ -134,6 +152,10 @@ struct State {
 
     SockFd sock = kBadSock;
     sockaddr_in srv_addr{};
+    SockFd wake_sock = kBadSock;
+    sockaddr_in wake_addr{};
+    uint32_t my_pub_ip_be = 0;
+    PeerEndpoint peers[4]{};
     std::atomic<bool> worker_run{false};
     std::thread worker;
     uint16_t next_seq = 1;
@@ -144,6 +166,11 @@ struct State {
     uint8_t rpc_reply_flags = 0;
     std::vector<uint8_t> rpc_reply_body;
     bool rpc_ready = false;
+
+    // PKT_SCAN_PUBLIC replies: one datagram per room, same seq.
+    bool scan_collecting = false;
+    uint16_t scan_seq = 0;
+    std::vector<std::vector<uint8_t>> scan_bodies;
 
     std::deque<LdnItem> ldn_inbox;
     std::unordered_map<uint16_t, std::deque<UdpItem>> udp_inbox;  // keyed by dst_port_be
@@ -167,26 +194,125 @@ struct State {
 
     void stop_worker() {
         worker_run.store(false);
-        SockFd s = kBadSock;
+        SockFd s = kBadSock, w = kBadSock;
         {
             std::lock_guard lk(mu);
             s = sock;
             sock = kBadSock;
+            w = wake_sock;
+            wake_sock = kBadSock;
+            for (auto& p : peers) p = PeerEndpoint{};
         }
         close_sock(s);
+        close_sock(w);
         if (worker.joinable()) worker.join();
+    }
+
+    void signal_udp_wakeup_locked() {
+        if (wake_sock != kBadSock) {
+            const char b = '!';
+            ::sendto(wake_sock, &b, 1, 0, reinterpret_cast<const sockaddr*>(&wake_addr), sizeof(wake_addr));
+        }
     }
 };
 
 State g_st;
 
+uint32_t detect_lan_ipv4_be() {
+    SockFd s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == kBadSock) return 0;
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(53);
+    inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
+    uint32_t ip = 0;
+    if (::connect(s, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) == 0) {
+        sockaddr_in loc{};
+        socklen_t len = sizeof(loc);
+        if (::getsockname(s, reinterpret_cast<sockaddr*>(&loc), &len) == 0) ip = loc.sin_addr.s_addr;
+    }
+    close_sock(s);
+    return ip;
+}
+
+void send_lan_endpoint() {
+    SockFd s = kBadSock;
+    sockaddr_in srv{};
+    uint16_t seq = 0;
+    {
+        std::lock_guard lk(g_st.mu);
+        if (!g_st.in_room || g_st.sock == kBadSock) return;
+        s = g_st.sock;
+        srv = g_st.srv_addr;
+        seq = g_st.next_seq++;
+    }
+    sockaddr_in loc{};
+    socklen_t len = sizeof(loc);
+    if (::getsockname(s, reinterpret_cast<sockaddr*>(&loc), &len) != 0 || loc.sin_port == 0) return;
+    const uint32_t lan_ip = detect_lan_ipv4_be();
+    uint8_t pkt[sizeof(Header) + 6]{};
+    Header h{kMagic, kPeerLan, 0, seq};
+    std::memcpy(pkt, &h, sizeof(h));
+    std::memcpy(pkt + sizeof(h), &lan_ip, 4);
+    std::memcpy(pkt + sizeof(h) + 4, &loc.sin_port, 2);
+    ::sendto(s, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+             reinterpret_cast<const sockaddr*>(&srv), sizeof(srv));
+}
+
+void send_p2p_pings() {
+    SockFd s = kBadSock;
+    int my_slot = 0;
+    uint32_t my_pub_ip = 0;
+    PeerEndpoint snap[4]{};
+    {
+        std::lock_guard lk(g_st.mu);
+        if (!g_st.in_room || g_st.sock == kBadSock) return;
+        s = g_st.sock;
+        my_slot = g_st.slot;
+        my_pub_ip = g_st.my_pub_ip_be;
+        for (int i = 0; i < 4; ++i) snap[i] = g_st.peers[i];
+    }
+    uint8_t pkt[sizeof(Header) + 1]{};
+    Header h{kMagic, kP2pPing, 0, 0};
+    std::memcpy(pkt, &h, sizeof(h));
+    pkt[sizeof(h)] = uint8_t(my_slot);
+    for (int i = 0; i < 4; ++i) {
+        if (i == my_slot || !snap[i].present) continue;
+        if (snap[i].direct_ok) {
+            ::sendto(s, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                     reinterpret_cast<const sockaddr*>(&snap[i].direct_addr), sizeof(sockaddr_in));
+            continue;
+        }
+        if (snap[i].pub_addr.sin_addr.s_addr != 0 && snap[i].pub_addr.sin_port != 0) {
+            ::sendto(s, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                     reinterpret_cast<const sockaddr*>(&snap[i].pub_addr), sizeof(sockaddr_in));
+        }
+        if (snap[i].lan_addr.sin_port != 0) {
+            if (snap[i].lan_addr.sin_addr.s_addr != 0) {
+                ::sendto(s, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                         reinterpret_cast<const sockaddr*>(&snap[i].lan_addr), sizeof(sockaddr_in));
+            }
+            if (my_pub_ip != 0 && snap[i].pub_addr.sin_addr.s_addr == my_pub_ip) {
+                sockaddr_in lo{};
+                lo.sin_family = AF_INET;
+                lo.sin_port = snap[i].lan_addr.sin_port;
+                inet_pton(AF_INET, "127.0.0.1", &lo.sin_addr);
+                ::sendto(s, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                         reinterpret_cast<const sockaddr*>(&lo), sizeof(lo));
+            }
+        }
+    }
+}
+
 void worker_loop() {
     std::vector<uint8_t> buf(65536);
     auto last_ka = std::chrono::steady_clock::now();
+    auto last_p2p = std::chrono::steady_clock::now();
     while (g_st.worker_run.load()) {
         SockFd s = kBadSock;
         sockaddr_in srv{};
         bool send_ka = false;
+        bool do_p2p = false;
         std::string code_copy;
         uint16_t ka_seq = 0;
         {
@@ -200,6 +326,10 @@ void worker_loop() {
                 code_copy = g_st.room_code;
                 ka_seq = g_st.next_seq++;
             }
+            if (g_st.in_room && now - last_p2p >= std::chrono::seconds(2)) {
+                last_p2p = now;
+                do_p2p = true;
+            }
         }
         if (s == kBadSock) break;
         if (send_ka) {
@@ -210,6 +340,7 @@ void worker_loop() {
             ::sendto(s, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
                      reinterpret_cast<const sockaddr*>(&srv), sizeof(srv));
         }
+        if (do_p2p) send_p2p_pings();
 
         sockaddr_in from{};
         socklen_t from_len = sizeof(from);
@@ -244,6 +375,95 @@ void worker_loop() {
             auto& q = g_st.udp_inbox[dst_port_be];
             if (q.size() >= 128) q.pop_front();
             q.push_back(std::move(item));
+            g_st.signal_udp_wakeup_locked();
+        } else if (h.type == kP2pPing && body_len >= 1) {
+            const uint8_t src_slot = body[0];
+            uint8_t my_slot = 0;
+            bool log_new = false;
+            {
+                std::lock_guard lk(g_st.mu);
+                my_slot = uint8_t(g_st.slot);
+                if (g_st.in_room && src_slot < 4 && src_slot != my_slot) {
+                    auto& pe = g_st.peers[src_slot];
+                    pe.present = true;
+                    pe.direct_addr = from;
+                    pe.direct_ok = true;
+                    pe.last_pong = std::chrono::steady_clock::now();
+                    if (!pe.logged_direct) {
+                        pe.logged_direct = true;
+                        log_new = true;
+                    }
+                }
+            }
+            uint8_t pong[sizeof(Header) + 1]{};
+            Header ph{kMagic, kP2pPong, 0, h.seq};
+            std::memcpy(pong, &ph, sizeof(ph));
+            pong[sizeof(ph)] = my_slot;
+            ::sendto(s, reinterpret_cast<const char*>(pong), sizeof(pong), 0,
+                     reinterpret_cast<const sockaddr*>(&from), sizeof(from));
+            if (log_new) {
+                char ipbuf[32]{};
+                inet_ntop(AF_INET, &from.sin_addr, ipbuf, sizeof(ipbuf));
+                log("lobby: P2P direct link established with slot %u (%s:%u)", unsigned(src_slot), ipbuf,
+                    unsigned(ntohs(from.sin_port)));
+            }
+        } else if (h.type == kP2pPong && body_len >= 1) {
+            const uint8_t src_slot = body[0];
+            bool log_new = false;
+            {
+                std::lock_guard lk(g_st.mu);
+                if (g_st.in_room && src_slot < 4 && src_slot != uint8_t(g_st.slot)) {
+                    auto& pe = g_st.peers[src_slot];
+                    pe.present = true;
+                    pe.direct_addr = from;
+                    pe.direct_ok = true;
+                    pe.last_pong = std::chrono::steady_clock::now();
+                    if (!pe.logged_direct) {
+                        pe.logged_direct = true;
+                        log_new = true;
+                    }
+                }
+            }
+            if (log_new) {
+                char ipbuf[32]{};
+                inet_ntop(AF_INET, &from.sin_addr, ipbuf, sizeof(ipbuf));
+                log("lobby: P2P direct link established with slot %u (%s:%u)", unsigned(src_slot), ipbuf,
+                    unsigned(ntohs(from.sin_port)));
+            }
+        } else if (h.type == kPeerList && body_len >= 1) {
+            const uint8_t cnt = body[0];
+            bool seen[4]{};
+            {
+                std::lock_guard lk(g_st.mu);
+                size_t off = 1;
+                for (uint8_t i = 0; i < cnt && off + 13 <= body_len; ++i, off += 13) {
+                    const uint8_t sl = body[off];
+                    if (sl >= 4) continue;
+                    seen[sl] = true;
+                    uint32_t pub_ip = 0, lan_ip = 0;
+                    uint16_t pub_port = 0, lan_port = 0;
+                    std::memcpy(&pub_ip, body + off + 1, 4);
+                    std::memcpy(&pub_port, body + off + 5, 2);
+                    std::memcpy(&lan_ip, body + off + 7, 4);
+                    std::memcpy(&lan_port, body + off + 11, 2);
+                    if (sl == uint8_t(g_st.slot)) {
+                        g_st.my_pub_ip_be = pub_ip;
+                        continue;
+                    }
+                    auto& pe = g_st.peers[sl];
+                    pe.present = true;
+                    pe.pub_addr.sin_family = AF_INET;
+                    pe.pub_addr.sin_addr.s_addr = pub_ip;
+                    pe.pub_addr.sin_port = pub_port;
+                    pe.lan_addr.sin_family = AF_INET;
+                    pe.lan_addr.sin_addr.s_addr = lan_ip;
+                    pe.lan_addr.sin_port = lan_port;
+                }
+                for (int sl = 0; sl < 4; ++sl) {
+                    if (!seen[sl]) g_st.peers[sl] = PeerEndpoint{};
+                }
+            }
+            send_p2p_pings();
         } else if (h.type == kKeepaliveAck && body_len >= 2) {
             std::lock_guard lk(g_st.mu);
             if (h.flags != 0) {
@@ -263,6 +483,11 @@ void worker_loop() {
                 g_st.rpc_reply_body.assign(body, body + body_len);
                 g_st.rpc_ready = true;
                 g_st.rpc_cv.notify_all();
+            }
+        } else if (h.type == kScanPublicResp && body_len >= 8) {
+            std::lock_guard lk(g_st.mu);
+            if (g_st.scan_collecting && g_st.scan_seq == h.seq) {
+                g_st.scan_bodies.emplace_back(body, body + body_len);
             }
         }
     }
@@ -299,10 +524,34 @@ bool ensure_socket_started(std::string& out_error) {
     int rcvbuf = 1024 * 1024;
     ::setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcvbuf), sizeof(rcvbuf));
 
+    SockFd ws = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    sockaddr_in waddr{};
+    if (ws != kBadSock) {
+#if defined(_WIN32)
+        u_long nb = 1;
+        ioctlsocket(ws, FIONBIO, &nb);
+#else
+        int fl = fcntl(ws, F_GETFL, 0);
+        if (fl >= 0) fcntl(ws, F_SETFL, fl | O_NONBLOCK);
+#endif
+        waddr.sin_family = AF_INET;
+        waddr.sin_port = 0;
+        inet_pton(AF_INET, "127.0.0.1", &waddr.sin_addr);
+        if (::bind(ws, reinterpret_cast<const sockaddr*>(&waddr), sizeof(waddr)) == 0) {
+            socklen_t wlen = sizeof(waddr);
+            ::getsockname(ws, reinterpret_cast<sockaddr*>(&waddr), &wlen);
+        } else {
+            close_sock(ws);
+            ws = kBadSock;
+        }
+    }
+
     {
         std::lock_guard lk(g_st.mu);
         g_st.sock = s;
         g_st.srv_addr = srv;
+        g_st.wake_sock = ws;
+        g_st.wake_addr = waddr;
         g_st.worker_run.store(true);
     }
     g_st.worker = std::thread(worker_loop);
@@ -385,6 +634,15 @@ std::string direct_peer() {
     g_st.init_env_locked();
     return g_st.direct_ip;
 }
+void set_private_mode(bool enabled) {
+    std::lock_guard lk(g_st.mu);
+    g_st.private_mode = enabled;
+}
+
+bool private_mode() {
+    std::lock_guard lk(g_st.mu);
+    return g_st.private_mode;
+}
 
 bool create_room(const std::string& host_name, bool is_private, int max_players, std::string& out_error) {
     std::vector<uint8_t> body(33, 0);
@@ -417,7 +675,10 @@ bool create_room(const std::string& host_name, bool is_private, int max_players,
         g_st.last_error.clear();
         g_st.ldn_inbox.clear();
         g_st.udp_inbox.clear();
+        g_st.my_pub_ip_be = 0;
+        for (auto& p : g_st.peers) p = PeerEndpoint{};
     }
+    send_lan_endpoint();
     log("lobby: created %s room %s (slot 0, max %d players)", is_private ? "private" : "public", code_buf,
         int(reply[11]));
     return true;
@@ -477,7 +738,10 @@ bool join_room(const std::string& code, const std::string& player_name, std::str
         g_st.last_error.clear();
         g_st.ldn_inbox.clear();
         g_st.udp_inbox.clear();
+        g_st.my_pub_ip_be = 0;
+        for (auto& p : g_st.peers) p = PeerEndpoint{};
     }
+    send_lan_endpoint();
     log("lobby: joined room %s (slot %d, %d/%d players)", code_buf, int(reply[1]), int(reply[10]), int(reply[11]));
     return true;
 }
@@ -619,23 +883,78 @@ bool send_udp(uint8_t dst_slot, uint16_t src_port_be, uint16_t dst_port_be, cons
     SockFd s = kBadSock;
     sockaddr_in srv{};
     uint16_t seq = 0;
+    uint8_t my_slot = 0;
+    bool use_direct_single = false;
+    sockaddr_in direct_single{};
+    std::vector<sockaddr_in> direct_bcast;
+    bool need_relay_bcast = false;
     {
         std::lock_guard lk(g_st.mu);
         if (!g_st.in_room || g_st.sock == kBadSock) return false;
         s = g_st.sock;
         srv = g_st.srv_addr;
         seq = g_st.next_seq++;
+        my_slot = uint8_t(g_st.slot);
+        const auto now = std::chrono::steady_clock::now();
+        auto is_fresh = [&](const PeerEndpoint& pe) {
+            return pe.present && pe.direct_ok && (now - pe.last_pong < std::chrono::seconds(12));
+        };
+        if (dst_slot < 4) {
+            if (is_fresh(g_st.peers[dst_slot])) {
+                use_direct_single = true;
+                direct_single = g_st.peers[dst_slot].direct_addr;
+            }
+        } else if (dst_slot == 0xFF) {
+            for (int i = 0; i < 4; ++i) {
+                if (i == my_slot || !g_st.peers[i].present) continue;
+                if (is_fresh(g_st.peers[i])) direct_bcast.push_back(g_st.peers[i].direct_addr);
+                else need_relay_bcast = true;
+            }
+            if (direct_bcast.empty()) need_relay_bcast = true;
+        }
     }
     std::vector<uint8_t> pkt(sizeof(Header) + 6 + len);
     Header h{kMagic, kUdpRelay, 0, seq};
     std::memcpy(pkt.data(), &h, sizeof(h));
     pkt[sizeof(h)] = dst_slot;
-    pkt[sizeof(h) + 1] = 0;
+    pkt[sizeof(h) + 1] = my_slot;
     std::memcpy(pkt.data() + sizeof(h) + 2, &src_port_be, 2);
     std::memcpy(pkt.data() + sizeof(h) + 4, &dst_port_be, 2);
     if (len && data) std::memcpy(pkt.data() + sizeof(h) + 6, data, len);
+    if (use_direct_single) {
+        return ::sendto(s, reinterpret_cast<const char*>(pkt.data()), int(pkt.size()), 0,
+                        reinterpret_cast<const sockaddr*>(&direct_single), sizeof(direct_single)) > 0;
+    }
+    if (dst_slot == 0xFF && !direct_bcast.empty()) {
+        bool ok = false;
+        for (const auto& addr : direct_bcast) {
+            if (::sendto(s, reinterpret_cast<const char*>(pkt.data()), int(pkt.size()), 0,
+                         reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) > 0) ok = true;
+        }
+        if (need_relay_bcast) {
+            if (::sendto(s, reinterpret_cast<const char*>(pkt.data()), int(pkt.size()), 0,
+                         reinterpret_cast<const sockaddr*>(&srv), sizeof(srv)) > 0) ok = true;
+        }
+        return ok;
+    }
     return ::sendto(s, reinterpret_cast<const char*>(pkt.data()), int(pkt.size()), 0,
                     reinterpret_cast<const sockaddr*>(&srv), sizeof(srv)) > 0;
+}
+
+intptr_t udp_wakeup_fd() {
+    std::lock_guard lk(g_st.mu);
+    return (g_st.wake_sock != kBadSock) ? intptr_t(g_st.wake_sock) : intptr_t(-1);
+}
+
+void drain_udp_wakeup() {
+    SockFd ws = kBadSock;
+    {
+        std::lock_guard lk(g_st.mu);
+        ws = g_st.wake_sock;
+    }
+    if (ws == kBadSock) return;
+    char tmp[64];
+    while (::recv(ws, tmp, sizeof(tmp), 0) > 0) {}
 }
 
 bool has_udp_for_port(uint16_t local_port_be) {
@@ -654,6 +973,68 @@ bool pop_udp_for_port(uint16_t local_port_be, uint8_t& out_src_slot, uint16_t& o
     out_src_slot = item.src_slot;
     out_src_port_be = item.src_port_be;
     out_data = std::move(item.data);
+    return true;
+}
+
+bool publish_ldn_info(const void* net_info_raw, size_t size) {
+    if (!net_info_raw || size == 0) return false;
+    SockFd s = kBadSock;
+    sockaddr_in srv{};
+    uint16_t seq = 0;
+    {
+        std::lock_guard lk(g_st.mu);
+        if (!g_st.in_room || !g_st.is_host || g_st.sock == kBadSock) return false;
+        s = g_st.sock;
+        srv = g_st.srv_addr;
+        seq = g_st.next_seq++;
+    }
+    std::vector<uint8_t> pkt(sizeof(Header) + size);
+    Header h{kMagic, kSetLdnInfo, 0, seq};
+    std::memcpy(pkt.data(), &h, sizeof(h));
+    std::memcpy(pkt.data() + sizeof(h), net_info_raw, size);
+    return ::sendto(s, reinterpret_cast<const char*>(pkt.data()), int(pkt.size()), 0,
+                    reinterpret_cast<const sockaddr*>(&srv), sizeof(srv)) > 0;
+}
+
+bool scan_public_ldn(std::vector<std::pair<std::string, std::vector<uint8_t>>>& out_rooms,
+                     std::string& out_error) {
+    out_rooms.clear();
+    if (!ensure_socket_started(out_error)) return false;
+
+    uint16_t seq = 0;
+    SockFd s = kBadSock;
+    sockaddr_in srv{};
+    {
+        std::lock_guard lk(g_st.mu);
+        seq = g_st.next_seq++;
+        if (seq == 0) seq = g_st.next_seq++;
+        s = g_st.sock;
+        srv = g_st.srv_addr;
+        g_st.scan_collecting = true;
+        g_st.scan_seq = seq;
+        g_st.scan_bodies.clear();
+    }
+
+    Header h{kMagic, kScanPublic, 0, seq};
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        ::sendto(s, reinterpret_cast<const char*>(&h), sizeof(h), 0,
+                 reinterpret_cast<const sockaddr*>(&srv), sizeof(srv));
+        std::this_thread::sleep_for(std::chrono::milliseconds(160));
+        std::lock_guard lk(g_st.mu);
+        if (!g_st.scan_bodies.empty()) break;
+    }
+
+    std::lock_guard lk(g_st.mu);
+    g_st.scan_collecting = false;
+    for (const auto& b : g_st.scan_bodies) {
+        if (b.size() <= 8) continue;
+        size_t code_len = 0;
+        while (code_len < 8 && b[code_len] != 0) ++code_len;
+        std::string code(reinterpret_cast<const char*>(b.data()), code_len);
+        std::vector<uint8_t> net_info(b.begin() + 8, b.end());
+        out_rooms.emplace_back(std::move(code), std::move(net_info));
+    }
+    g_st.scan_bodies.clear();
     return true;
 }
 

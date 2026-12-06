@@ -265,14 +265,16 @@ def why_build(kit, exefs, game_dir, romfs=None):
     return None
 
 
-def recompile_exefs(kit, exefs, gen, done_before, share):
+def recompile_exefs(kit, exefs, gen, jobs, done_before, share):
     env = dict(os.environ, PYTHONPATH=kit.root + os.pathsep + os.environ.get("PYTHONPATH", ""))
     env.pop("NX_TRACE_SP", None)
+    os.makedirs(gen, exist_ok=True)
     weights = {"main": 0.48, "subsdk0": 0.14, "subsdk1": 0.12, "sdk": 0.26}
-    cur = done_before
-    for name, base in MODULES:
-        part = share * weights.get(name, 0.25)
-        os.makedirs(gen, exist_ok=True)
+    prog_lock = __import__("threading").Lock()
+    mod_frac = {name: 0.0 for name, _ in MODULES}
+
+    def run_mod(item):
+        name, base = item
         cmd = [sys.executable, "-u", "-m", "recomp", os.path.join(exefs, name), os.path.join(gen, name),
                "--name", name, "--base", base]
         p = subprocess.Popen(cmd, cwd=kit.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -281,12 +283,23 @@ def recompile_exefs(kit, exefs, gen, done_before, share):
             log.append(line)
             m = re.search(r"emitted (\d+)/(\d+)", line)
             if m:
-                progress(cur + part * int(m.group(1)) / max(1, int(m.group(2))), f"Recompiling {name}")
+                with prog_lock:
+                    mod_frac[name] = int(m.group(1)) / max(1, int(m.group(2)))
+                    total_frac = sum(weights.get(k, 0.25) * v for k, v in mod_frac.items())
+                    progress(done_before + share * total_frac, f"Recompiling ExeFS ({name})")
         if p.wait():
-            sys.stderr.write("".join(log[-40:]))
-            raise SystemExit(f"error: recompiling {name} failed (exit {p.returncode})")
-        cur += part
-        progress(cur, f"Recompiled {name}")
+            return name, "".join(log[-40:])
+        with prog_lock:
+            mod_frac[name] = 1.0
+            total_frac = sum(weights.get(k, 0.25) * v for k, v in mod_frac.items())
+            progress(done_before + share * total_frac, f"Recompiled {name}")
+        return name, None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(MODULES), max(1, jobs))) as pool:
+        for name, err in pool.map(run_mod, MODULES):
+            if err:
+                sys.stderr.write(err)
+                raise SystemExit(f"error: recompiling {name} failed")
 
 
 def compile_units(kit, units, jobs, done_before, share, label):
@@ -322,9 +335,10 @@ def compile_exefs(kit, gen, obj, jobs, done_before, share):
     units = []
     for name, _ in MODULES:
         os.makedirs(os.path.join(obj, name), exist_ok=True)
+        opt_extra = [] if name == "main" else ["-O1"]
         for src in sorted(glob.glob(os.path.join(glob.escape(gen), name, "*.cpp"))):
             units.append((src, os.path.join(obj, name, os.path.basename(src) + ".o"),
-                          [f"-I{kit.include}", f"-I{os.path.join(gen, name)}"]))
+                          [f"-I{kit.include}", f"-I{os.path.join(gen, name)}", *opt_extra]))
     entry_o = os.path.join(obj, "gamelib_entry.o")
     units.append((kit.entry, entry_o,
                   [f"-I{kit.include}", f'-DNX_GAME_NAME="{GAME}"', "-DNX_HAS_SUBSDK0", "-DNX_HAS_SUBSDK1"]))
@@ -479,8 +493,7 @@ def build_nros(kit, nro_paths, gen, obj, game_dir, work, jobs, done_before, shar
         reg_cpp = os.path.join(b_gen, "nro_registry.cpp")
         write_nro_registry(reg_cpp, [(stem, bid) for stem, _, bid in items])
 
-        is_minigame_batch = batch_dir.startswith("minigames_")
-        opt_extra = ["-O1"] if is_minigame_batch else []
+        opt_extra = ["-O1"]
         batch_objs = [os.path.join(b_obj, "nro_registry.o")]
         all_units.append((reg_cpp, batch_objs[0], [f"-I{kit.include}", *opt_extra]))
         for stem, _, _ in items:
@@ -554,7 +567,7 @@ def build(a):
         f.write(inp_id + "\n")
 
     exefs_share = 0.55 if nros else 1.0
-    recompile_exefs(kit, exefs, gen, 0.0, exefs_share * 0.28)
+    recompile_exefs(kit, exefs, gen, a.jobs, 0.0, exefs_share * 0.28)
     objs = compile_exefs(kit, gen, obj, a.jobs, exefs_share * 0.28, exefs_share * 0.66)
     progress(exefs_share * 0.95, f"Linking {LIB}")
     map_tmp = os.path.join(work, f"{GAME}_game.map") if WIN else None

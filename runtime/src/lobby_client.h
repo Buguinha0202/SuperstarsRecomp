@@ -36,12 +36,17 @@ uint16_t server_port();
 // Runtime Direct IP override for LAN/VPN (replaces needing NX_LDN_PEER env var).
 void set_direct_peer(const std::string& ip);
 std::string direct_peer();
+void set_private_mode(bool enabled);
+bool private_mode();
 
 // Room lifecycle (blocking up to ~1.5s on UDP RPC; safe to call from UI/worker).
 bool create_room(const std::string& host_name, bool is_private, int max_players, std::string& out_error);
 bool join_room(const std::string& code, const std::string& player_name, std::string& out_error);
 void leave_room();
 bool refresh_rooms(std::vector<RoomEntry>& out_rooms, std::string& out_error);
+bool publish_ldn_info(const void* net_info_raw, size_t size);
+bool scan_public_ldn(std::vector<std::pair<std::string, std::vector<uint8_t>>>& out_rooms,
+                     std::string& out_error);
 
 LobbyStatus status();
 bool active();
@@ -59,5 +64,8 @@ bool send_udp(uint8_t dst_slot, uint16_t src_port_be, uint16_t dst_port_be, cons
 bool has_udp_for_port(uint16_t local_port_be);
 bool pop_udp_for_port(uint16_t local_port_be, uint8_t& out_src_slot, uint16_t& out_src_port_be,
                       std::vector<uint8_t>& out_data);
+// Non-blocking loopback socket signaled whenever a UDP datagram arrives in the lobby inbox.
+intptr_t udp_wakeup_fd();
+void drain_udp_wakeup();
 
 }  // namespace nx::lobby

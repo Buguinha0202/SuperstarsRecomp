@@ -51,6 +51,8 @@ struct PcMenuState {
     bool keyboard_separate = false;
     int controller_preset = 0;  // Xbox / DualSense, Nintendo
     int button_icons = 0;       // 0 Auto, 1 Nintendo, 2 Xbox, 3 PlayStation
+    int online_mode = 0;        // 0 Public (default server), 1 Private (custom / VPN IP)
+    char private_ip[64] = "127.0.0.1";
     bool muted = false;
     bool mute_in_background = false;
     bool pause_in_background = false;
@@ -59,6 +61,7 @@ struct PcMenuState {
     bool always_on_top = false;
     bool metrics_enabled = false;
     bool low_vram_profile = false;  // ASTC textures use BC3 instead of expanded RGBA8 where ASTC is unavailable
+    bool shader_precompile = false; // Optional full shader catalog precompilation on launch (off by default)
     bool discord_rpc = true;
     bool metric_fps = true;
     bool metric_one_percent_low = true;

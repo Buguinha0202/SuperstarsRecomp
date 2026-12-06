@@ -45,6 +45,7 @@ std::condition_variable g_sub_cv;
 uint64_t g_sub_called = 0, g_sub_done = 0;
 std::atomic<uint64_t> g_sub_blocked{0};
 std::atomic<uint64_t> g_flushed_seq{0};
+std::atomic<bool> g_ff_skip_frame{false};
 
 bool sync_loose() {
     static const bool on = std::getenv("NX_SYNC_LOOSE") != nullptr;
@@ -173,6 +174,10 @@ void QueueSubmitCommands(CPU& c) {  // (NVNqueue*, int count, const NVNcommandHa
     {
         std::lock_guard lk(g_sub_lock);
         g_sub_called++;
+    }
+    if (g_ff_skip_frame.load(std::memory_order_relaxed)) {
+        submit_done();
+        return;
     }
     worker_run([lists = std::move(lists), deferred] {
         gpu_submit(lists, deferred);
@@ -479,16 +484,24 @@ void QueuePresentTexture(CPU& c) {
     plat::perf_hint_thread();
     if (work_from) plat::perf_hint_frame(int64_t(t_in - work_from));
     if (auto* w = get<Window>(c.x[1])) {
+        const bool ff = plat::fast_forward();
+        static uint64_t ff_last_present_ns = 0;
+        const bool skipped_this_frame = g_ff_skip_frame.load(std::memory_order_relaxed);
+
         plat::overlay_game_interval(w->interval);
         g_present_interval.store(w->interval, std::memory_order_relaxed);
         // At most two presents queued: the game runs at most two frames ahead of the replay.
         static uint64_t queued[2] = {};
         static int next_slot = 0;
-        const uint64_t t_wait = plat::monotonic_ns();
-        worker_wait(queued[next_slot]);
-        const uint64_t replay_wait_ns = plat::monotonic_ns() - t_wait;
+        uint64_t replay_wait_ns = 0;
         bool submitted_present = false;
-        if (int(c.x[2]) >= 0 && size_t(c.x[2]) < w->textures.size()) {
+        if (skipped_this_frame) {
+            // Fast-forward frame skip: gpu_submit was skipped for this frame too, so let SyncWait pass cleanly.
+            g_flushed_seq.store(submits_called(), std::memory_order_release);
+        } else if (int(c.x[2]) >= 0 && size_t(c.x[2]) < w->textures.size()) {
+            const uint64_t t_wait = plat::monotonic_ns();
+            worker_wait(queued[next_slot]);
+            replay_wait_ns = plat::monotonic_ns() - t_wait;
             uint64_t texture = w->textures[size_t(c.x[2])];
             std::array<int32_t, 4> crop{w->crop[0], w->crop[1], w->crop[2], w->crop[3]};
             const uint64_t present_seq = submits_called();
@@ -498,9 +511,18 @@ void QueuePresentTexture(CPU& c) {
             });
             next_slot ^= 1;
             submitted_present = true;
+            if (ff) ff_last_present_ns = t_in;
+        }
+        if (!ff) {
+            ff_last_present_ns = 0;
+            g_ff_skip_frame.store(false, std::memory_order_relaxed);
+        } else {
+            const bool skip_next = (ff_last_present_ns != 0) &&
+                                   ((plat::monotonic_ns() - ff_last_present_ns) < 12'000'000ull);
+            g_ff_skip_frame.store(skip_next, std::memory_order_relaxed);
         }
         const uint64_t t_pace = plat::monotonic_ns();
-        const uint64_t paced_ns = submitted_present ? 0 : pace_present_now();
+        const uint64_t paced_ns = (submitted_present || skipped_this_frame) ? 0 : pace_present_now();
         ft::guest_present(replay_wait_ns, paced_ns ? paced_ns : plat::monotonic_ns() - t_pace, w->interval);  // frametrace.h
     }
     work_from = plat::monotonic_ns();

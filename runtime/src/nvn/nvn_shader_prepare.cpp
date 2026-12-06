@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -14,11 +15,14 @@
 #include <string>
 #include <vector>
 
+#include <nx/game.h>
+
 #include "nvn_pipeline.h"
 #include "nvn_pipeline_async.h"
 #include "nvn_shader_prepare.h"
 #include "nvn_ultrawide.h"
 #include "nvn_vk.h"  // hdr_spirv_override
+#include "overlay/overlay.h"
 #include "platform.h"
 
 namespace nx::nvn {
@@ -28,8 +32,9 @@ using namespace nx::vk;
 namespace {
 
 constexpr char kMagic[8] = {'W', 'O', 'N', 'S', 'H', 'D', '0', '1'};
-constexpr size_t kMaxStages = 100000;
-constexpr size_t kMaxPrograms = 100000;
+constexpr size_t kMaxStages = 300000;
+constexpr size_t kMaxPrograms = 300000;
+std::atomic<bool> g_precompile_enabled{false};
 
 // program_layout() keeps its keys for the process lifetime and keys them by ShaderInfo address.
 // Keep these catalog records alive after preparation so those cache keys cannot dangle or alias
@@ -316,17 +321,8 @@ void write_marker(const std::string& path, uint64_t fingerprint, uint64_t attemp
     }
 }
 
-}  // namespace
-
-void prepare_shader_catalog() {
-    if (std::getenv("NX_SHADER_PRECOMPILE") && std::strcmp(std::getenv("NX_SHADER_PRECOMPILE"), "0") == 0) return;
-    std::vector<StageRec> stages;
-    std::vector<ProgramRec> programs;
-    uint64_t fingerprint = 0;
-    if (!read_catalog(stages, programs, fingerprint)) {
-        log("nvn/vk: no usable shader program catalog; first-use pipeline compilation remains enabled");
-        return;
-    }
+std::string catalog_marker_path(uint64_t fingerprint) {
+    if (!vk_physical()) return {};
     VkPhysicalDeviceProperties props{};
     p_vkGetPhysicalDeviceProperties(vk_physical(), &props);
     char marker_name[128];
@@ -336,8 +332,91 @@ void prepare_shader_catalog() {
     std::snprintf(marker_name, sizeof marker_name, "/shader_prepare_%s%s%04x_%04x_%08x_%016llx.done",
                   gpl ? "gpl_" : "", uw_fragcoord_x_on() ? "uw_" : "",
                   props.vendorID, props.deviceID, props.driverVersion, (unsigned long long)fingerprint);
-    const std::string marker = plat::data_root() + marker_name;
-    if (marker_exists(marker)) return;
+    return plat::data_root() + marker_name;
+}
+
+}  // namespace
+
+void set_shader_precompile_enabled(bool on) { g_precompile_enabled.store(on, std::memory_order_relaxed); }
+
+bool shader_precompile_enabled() { return g_precompile_enabled.load(std::memory_order_relaxed); }
+
+ShaderCatalogStatus shader_catalog_status() {
+    namespace fs = std::filesystem;
+    const std::string path = plat::data_root() + "/shader_programs.bin";
+    std::error_code ec;
+    const fs::path fp(reinterpret_cast<const char8_t*>(path.c_str()));
+    if (!fs::is_regular_file(fp, ec)) return {};
+    const uintmax_t size = fs::file_size(fp, ec);
+    const auto mtime = fs::last_write_time(fp, ec);
+    if (ec || size < 16 || size > (256ull << 20)) return {};
+
+    static std::string c_path;
+    static uintmax_t c_size = 0;
+    static fs::file_time_type c_mtime{};
+    static bool c_valid = false;
+    static uint64_t c_programs = 0;
+    static uint64_t c_fingerprint = 0;
+    if (c_path != path || c_size != size || c_mtime != mtime) {
+        c_path = path;
+        c_size = size;
+        c_mtime = mtime;
+        c_valid = false;
+        c_programs = 0;
+        c_fingerprint = 0;
+        if (FILE* f = plat::fopen_utf8(path, "rb")) {
+            std::vector<uint8_t> bytes(static_cast<size_t>(size));
+            const bool got = std::fread(bytes.data(), 1, bytes.size(), f) == bytes.size();
+            std::fclose(f);
+            if (got && std::memcmp(bytes.data(), kMagic, sizeof kMagic) == 0) {
+                size_t at = 8;
+                bool ok = true;
+                const uint32_t prog_cnt = read_u32(bytes, at, ok);
+                const uint32_t stage_cnt = read_u32(bytes, at, ok);
+                if (ok && prog_cnt > 0 && prog_cnt <= kMaxPrograms && stage_cnt > 0 && stage_cnt <= kMaxStages) {
+                    uint64_t fnv = 0xcbf29ce484222325ull;
+                    for (uint8_t b : bytes) fnv = (fnv ^ b) * 0x100000001b3ull;
+                    c_valid = true;
+                    c_programs = prog_cnt;
+                    c_fingerprint = fnv;
+                }
+            }
+        }
+    }
+    ShaderCatalogStatus st;
+    st.has_catalog = c_valid;
+    st.programs = c_programs;
+    if (c_valid && c_fingerprint) {
+        const std::string marker = catalog_marker_path(c_fingerprint);
+        st.prepared = !marker.empty() && marker_exists(marker);
+    }
+    return st;
+}
+
+bool prepare_shader_catalog(bool force) {
+    const char* env = std::getenv("NX_SHADER_PRECOMPILE");
+    if (!force) {
+        if (env && std::strcmp(env, "0") == 0) return false;
+        if (std::strcmp(nx::game::kInfo.id, "mps") == 0 && !(env && std::strcmp(env, "1") == 0) &&
+            !shader_precompile_enabled()) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                log("nvn/vk: shader catalog precompilation skipped (optional, enable in Launcher or F1 -> System)");
+            }
+            return false;
+        }
+    }
+    std::vector<StageRec> stages;
+    std::vector<ProgramRec> programs;
+    uint64_t fingerprint = 0;
+    if (!read_catalog(stages, programs, fingerprint)) {
+        log("nvn/vk: no usable shader program catalog; first-use pipeline compilation remains enabled");
+        return false;
+    }
+    const bool gpl = vk_gpl() && !render_pass_objects();  // as gpl_program_job decides
+    const std::string marker = catalog_marker_path(fingerprint);
+    if (!marker.empty() && marker_exists(marker)) return true;
 
     const uint64_t total = programs.size();
     prep_progress(0, total, true, 0);
@@ -355,7 +434,24 @@ void prepare_shader_catalog() {
     std::set<std::vector<uint32_t>> processed;
     const auto get_info = [&](uint32_t index) -> const ShaderInfo* {
         if (index >= stages.size()) return nullptr;
-        if (!infos[index]) infos[index] = load_catalog_shader(stages[index]);
+        if (!infos[index]) {
+            infos[index] = load_catalog_shader(stages[index]);
+        } else if (infos[index]->spirv.empty()) {
+            const std::string hdr_path = hdr_spirv_override(stages[index].hash);
+            const std::string path = hdr_path.empty() ? plat::data_root() + "/spirv/" + stages[index].hash + ".spv" : hdr_path;
+            if (FILE* f = plat::fopen_utf8(path, "rb")) {
+                plat::fseek64(f, 0, SEEK_END);
+                const int64_t size = plat::ftell64(f);
+                plat::fseek64(f, 0, SEEK_SET);
+                if (size >= 20 && size <= (64ll << 20) && (size & 3) == 0) {
+                    infos[index]->spirv.resize(size_t(size) / 4);
+                    if (std::fread(infos[index]->spirv.data(), 1, size_t(size), f) != size_t(size))
+                        infos[index]->spirv.clear();
+                }
+                std::fclose(f);
+            }
+            if (infos[index]->spirv.empty()) return nullptr;
+        }
         return infos[index].get();
     };
     const auto get_module = [&](uint32_t index, uint32_t unwritten) -> VkShaderModule {
@@ -373,17 +469,29 @@ void prepare_shader_catalog() {
         return uint64_t(e ? std::strtoull(e, nullptr, 10) : 30) * 1'000'000'000ull;
     }();
     std::vector<std::function<void()>> batch;
+    std::set<const ShaderInfo*> batch_shaders;
+    uint64_t flush_count = 0;
+    bool cancelled = false;
     const uint64_t prep_start = plat::monotonic_ns();
     uint64_t saved_at = prep_start;
     const auto flush = [&] {
         // the compile screen keeps moving while the workers compile (a frame every 33 ms at most)
         run_parallel(batch, [&] { prep_progress(compiled.load(), total, true, 0); });
         batch.clear();
+        if (gpl && (++flush_count & 7u) == 0u && !batch_shaders.empty()) {
+            release_modules(batch_shaders);
+            batch_shaders.clear();
+        }
         prep_progress(compiled.load(), total, true, 0);
+        if (overlay::progress_cancel_requested()) cancelled = true;
         if (plat::monotonic_ns() - saved_at >= save_ns) pipeline_cache_save(), saved_at = plat::monotonic_ns();
     };
 
     for (const ProgramRec& program : programs) {
+        if (overlay::progress_cancel_requested()) {
+            cancelled = true;
+            break;
+        }
         if (!processed.insert(program.stages).second) continue;
         attempted++;
         const ShaderInfo* vs = nullptr;
@@ -422,11 +530,16 @@ void prepare_shader_catalog() {
                 if (stages[i].stage == ShaderStage::Fragment) fi = i;
             }
             if (gpl) {  // the stages' libraries: every pipeline of the program in play is then a fast link
-                if (auto job = gpl_program_job(vs, fs, *layout))
+                if (auto job = gpl_program_job(vs, fs, *layout)) {
+                    batch_shaders.insert(vs);
+                    if (fs) batch_shaders.insert(fs);
                     batch.push_back([job = std::move(job), &compiled] { job(), compiled++; });
-                else
+                } else
                     failed++;
-                if (batch.size() >= 64) flush();
+                if (batch.size() >= 64) {
+                    flush();
+                    if (cancelled) break;
+                }
                 continue;
             }
             const uint32_t unwritten = unwritten_inputs(vs, fs);
@@ -437,7 +550,10 @@ void prepare_shader_catalog() {
         } else {
             failed++;
         }
-        if (batch.size() >= 64) flush();
+        if (batch.size() >= 64) {
+            flush();
+            if (cancelled) break;
+        }
     }
     if (!batch.empty()) flush();
     for (auto& [stage, module] : modules)
@@ -448,12 +564,27 @@ void prepare_shader_catalog() {
             if (info) catalog.insert(info.get());
         release_modules(catalog);
     }
+    // Keep ShaderInfo objects alive for program_layout() keys, but free the raw SPIR-V vectors (~350 MB on MPS).
+    for (auto& info : infos) {
+        if (info && !info->spirv.empty()) {
+            info->spirv.clear();
+            info->spirv.shrink_to_fit();
+        }
+    }
     pipeline_cache_save();
-    write_marker(marker, fingerprint, attempted, compiled.load());
+    if (cancelled) {
+        prep_progress(compiled.load(), total, false, 0);
+        log("nvn/vk: shader precompilation cancelled at %llu/%llu in %.1f s (partial cache saved)",
+            (unsigned long long)compiled.load(), (unsigned long long)total,
+            double(plat::monotonic_ns() - prep_start) / 1e9);
+        return false;
+    }
+    if (!marker.empty()) write_marker(marker, fingerprint, attempted, compiled.load());
     prep_progress(compiled.load(), total, false, 0);
     log("nvn/vk: startup shader preparation finished: %llu/%llu programs compiled, %llu failed, in %.1f s",
         (unsigned long long)compiled.load(), (unsigned long long)total, (unsigned long long)failed.load(),
         double(plat::monotonic_ns() - prep_start) / 1e9);
+    return true;
 }
 
 }  // namespace nx::nvn

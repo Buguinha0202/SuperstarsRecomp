@@ -203,6 +203,21 @@ void BindBlendState(CPU& c) {
         out.src_a = ld<uint32_t>(tmp + 8), out.dst_a = ld<uint32_t>(tmp + 12);
         driver(c, "nvnBlendStateGetBlendEquation", {state, tmp, tmp + 4});
         out.eq_rgb = ld<uint32_t>(tmp), out.eq_a = ld<uint32_t>(tmp + 4);
+        out.adv_mode = uint8_t(driver(c, "nvnBlendStateGetAdvancedMode", {state}));
+        out.adv_overlap = uint8_t(driver(c, "nvnBlendStateGetAdvancedOverlap", {state}));
+        out.adv_premult_src = uint8_t(driver(c, "nvnBlendStateGetAdvancedPremultipliedSrc", {state}) & 1);
+        out.adv_norm_dst = uint8_t(driver(c, "nvnBlendStateGetAdvancedNormalizedDst", {state}) & 1);
+        if (out.adv_mode) {
+            static std::mutex adv_log_lock;
+            static std::set<uint32_t> adv_seen;
+            const uint32_t sig = uint32_t(out.adv_mode) | (uint32_t(out.adv_overlap) << 8) |
+                                 (uint32_t(out.adv_premult_src) << 16) | (uint32_t(out.adv_norm_dst) << 17);
+            std::lock_guard lk(adv_log_lock);
+            if (adv_seen.insert(sig).second) {
+                log("nvn: advanced blend mode %#x (overlap=%u premult_src=%u norm_dst=%u)", out.adv_mode,
+                    out.adv_overlap, out.adv_premult_src, out.adv_norm_dst);
+            }
+        }
         return out;
     });
     Cmd cmd{Cmd::BindBlendState};

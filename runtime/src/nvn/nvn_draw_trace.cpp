@@ -746,8 +746,8 @@ void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, con
                 k.size() >= 12 ? f[2] : -1, k.size() >= 16 ? f[3] : -1);
         }
         const BlendTarget& b0 = g_state.blend[0];
-        log("  blend %u (%u %u %u %u eq %u %u) mask %x logic %x alpha %x fmt %d", g_state.color.blend_enable[0], b0.src_rgb,
-            b0.dst_rgb, b0.src_a, b0.dst_a, b0.eq_rgb, b0.eq_a, g_state.mask.mask[0], g_state.color.logic_op,
+        log("  blend %u (%u %u %u %u eq %u %u adv %x) mask %x logic %x alpha %x fmt %d", g_state.color.blend_enable[0], b0.src_rgb,
+            b0.dst_rgb, b0.src_a, b0.dst_a, b0.eq_rgb, b0.eq_a, b0.adv_mode, g_state.mask.mask[0], g_state.color.logic_op,
             g_state.color.alpha_test, t.colors[0] ? int(image_of(t.colors[0])->format) : -1);
         log("  depth func %u write %u", g_state.depth.depth_func, g_state.depth.depth_write);
         log("  viewport %d %d %d %d (%d) scissor %d %d %d %d (%d) cull %u front %u depth %g..%g test %u", g_state.viewport[0],

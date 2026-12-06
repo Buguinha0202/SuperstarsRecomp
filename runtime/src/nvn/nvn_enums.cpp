@@ -41,6 +41,69 @@ VkBlendOp vk_blend_op(uint32_t e) {
     }
 }
 
+bool vk_advanced_blend_op(uint32_t adv_mode, VkBlendOp& out, bool* is_khr_subset) {
+    bool khr = false;
+    switch (adv_mode) {
+        case 0x05: out = VK_BLEND_OP_ZERO_EXT; break;
+        case 0x06: out = VK_BLEND_OP_SRC_EXT; break;
+        case 0x07: out = VK_BLEND_OP_DST_EXT; break;
+        case 0x08: out = VK_BLEND_OP_SRC_OVER_EXT; break;
+        case 0x09: out = VK_BLEND_OP_DST_OVER_EXT; break;
+        case 0x0A: out = VK_BLEND_OP_SRC_IN_EXT; break;
+        case 0x0B: out = VK_BLEND_OP_DST_IN_EXT; break;
+        case 0x0C: out = VK_BLEND_OP_SRC_OUT_EXT; break;
+        case 0x0D: out = VK_BLEND_OP_DST_OUT_EXT; break;
+        case 0x0E: out = VK_BLEND_OP_SRC_ATOP_EXT; break;
+        case 0x0F: out = VK_BLEND_OP_DST_ATOP_EXT; break;
+        case 0x10: out = VK_BLEND_OP_XOR_EXT; break;
+        case 0x11: out = VK_BLEND_OP_PLUS_EXT; break;
+        case 0x12: out = VK_BLEND_OP_PLUS_CLAMPED_EXT; break;
+        case 0x13: out = VK_BLEND_OP_PLUS_CLAMPED_ALPHA_EXT; break;
+        case 0x14: out = VK_BLEND_OP_PLUS_DARKER_EXT; break;
+        case 0x15: out = VK_BLEND_OP_MULTIPLY_EXT; khr = true; break;
+        case 0x16: out = VK_BLEND_OP_SCREEN_EXT; khr = true; break;
+        case 0x17: out = VK_BLEND_OP_OVERLAY_EXT; khr = true; break;
+        case 0x18: out = VK_BLEND_OP_DARKEN_EXT; khr = true; break;
+        case 0x19: out = VK_BLEND_OP_LIGHTEN_EXT; khr = true; break;
+        case 0x1A: out = VK_BLEND_OP_COLORDODGE_EXT; khr = true; break;
+        case 0x1B: out = VK_BLEND_OP_COLORBURN_EXT; khr = true; break;
+        case 0x1C: out = VK_BLEND_OP_HARDLIGHT_EXT; khr = true; break;
+        case 0x1D: out = VK_BLEND_OP_SOFTLIGHT_EXT; khr = true; break;
+        case 0x1E: out = VK_BLEND_OP_DIFFERENCE_EXT; khr = true; break;
+        case 0x1F: out = VK_BLEND_OP_MINUS_EXT; break;
+        case 0x20: out = VK_BLEND_OP_MINUS_CLAMPED_EXT; break;
+        case 0x21: out = VK_BLEND_OP_EXCLUSION_EXT; khr = true; break;
+        case 0x22: out = VK_BLEND_OP_CONTRAST_EXT; break;
+        case 0x23: out = VK_BLEND_OP_INVERT_EXT; break;
+        case 0x24: out = VK_BLEND_OP_INVERT_RGB_EXT; break;
+        case 0x25: out = VK_BLEND_OP_INVERT_OVG_EXT; break;
+        case 0x26: out = VK_BLEND_OP_LINEARDODGE_EXT; break;
+        case 0x27: out = VK_BLEND_OP_LINEARBURN_EXT; break;
+        case 0x28: out = VK_BLEND_OP_VIVIDLIGHT_EXT; break;
+        case 0x29: out = VK_BLEND_OP_LINEARLIGHT_EXT; break;
+        case 0x2A: out = VK_BLEND_OP_PINLIGHT_EXT; break;
+        case 0x2B: out = VK_BLEND_OP_HARDMIX_EXT; break;
+        case 0x2C: out = VK_BLEND_OP_RED_EXT; break;
+        case 0x2D: out = VK_BLEND_OP_GREEN_EXT; break;
+        case 0x2E: out = VK_BLEND_OP_BLUE_EXT; break;
+        case 0x2F: out = VK_BLEND_OP_HSL_HUE_EXT; khr = true; break;
+        case 0x30: out = VK_BLEND_OP_HSL_SATURATION_EXT; khr = true; break;
+        case 0x31: out = VK_BLEND_OP_HSL_COLOR_EXT; khr = true; break;
+        case 0x32: out = VK_BLEND_OP_HSL_LUMINOSITY_EXT; khr = true; break;
+        default: return false;
+    }
+    if (is_khr_subset) *is_khr_subset = khr;
+    return true;
+}
+
+VkBlendOverlapEXT vk_advanced_blend_overlap(uint32_t overlap) {
+    switch (overlap) {
+        case 1: return VK_BLEND_OVERLAP_DISJOINT_EXT;
+        case 2: return VK_BLEND_OVERLAP_CONJOINT_EXT;
+        default: return VK_BLEND_OVERLAP_UNCORRELATED_EXT;
+    }
+}
+
 VkCompareOp vk_compare(uint32_t f) {
     switch (f) {
         case 1: return VK_COMPARE_OP_NEVER;

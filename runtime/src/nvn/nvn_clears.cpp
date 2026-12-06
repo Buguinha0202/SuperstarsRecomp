@@ -10,10 +10,14 @@
 // rectangle, or, masked, a fullscreen draw with that write mask (nvn_mask_clear.cpp). NX_CLEARS_SCISSOR=1 (off: it broke the course) and
 // NX_CLEARS_NO_MASK=1: whole-target and all-channel clears, the old way (bisecting).
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <string>
+
+#include <nx/game.h>
 
 #include "nvn_draw_state.h"
 #include "nvn_ultrawide.h"
@@ -208,6 +212,28 @@ void draw_clear(VkCommandBuffer cb, const Targets& t, const Cmd& c) {
     if (color) {
         a.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, a.colorAttachment = c.n;
         std::memcpy(a.clearValue.color.float32, c.f, 16);
+        static const bool mps_game = nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0;
+        if (mps_game && uw_on() && img->uw) {
+            const Texture* tex = get<Texture>(guest);
+            const float r = c.f[0], g = c.f[1], b = c.f[2];
+            if (r > 0.005f || g > 0.005f || b > 0.005f) {
+                static std::set<std::string> seen_clears;
+                if (seen_clears.size() < 20) {
+                    char desc[128];
+                    std::snprintf(desc, sizeof desc, "%u:%ux%u:f%d:w%u:%.3f,%.3f,%.3f", c.n, img->logical_width,
+                                  img->logical_height, int(img->format), unsigned(tex && tex->window), r, g, b);
+                    if (seen_clears.insert(desc).second) log("nvn: uw color clear %s", desc);
+                }
+            }
+            const bool final_target = tex && (tex->window || (c.n == 0 &&
+                (img->format == VK_FORMAT_R8G8B8A8_SRGB || img->format == VK_FORMAT_B8G8R8A8_SRGB)));
+            const bool grey = std::fabs(r - g) < 0.02f && std::fabs(g - b) < 0.02f && r > 0.005f && r < 0.75f;
+            if (final_target && grey) {
+                a.clearValue.color.float32[0] = 0.0f;
+                a.clearValue.color.float32[1] = 0.0f;
+                a.clearValue.color.float32[2] = 0.0f;
+            }
+        }
     } else {
         if ((c.mask & 1) && (img->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) a.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
         if ((c.mask >> 8 & 0xFF) && (img->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) a.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;

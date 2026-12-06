@@ -34,6 +34,7 @@
 #include "launcher/game_version.h"
 #include "launcher/test_pad.h"
 #include "launcher/updates.h"
+#include "nvn/nvn_shader_prepare.h"
 #include "nvn/nvn_vk.h"
 #include "overlay/option_rows.h"
 #include "overlay/overlay.h"
@@ -496,12 +497,26 @@ const char* const kLauncherText[10][LtTextCount] = {
 bool page_visible(int page) { (void)page; return true; }
 
 const char* lt(LauncherText text) {
+    const int language = overlay::menu_language();
     if (is_mps()) {
         if (text == LtSuperWonders) return "Mario Party Superstars";
-        if (text == LtQuitSuperWonders) return "Quit Mario Party Superstars";
+        if (text == LtQuitSuperWonders) return language == 13 ? "Sair do Mario Party Superstars" : "Quit Mario Party Superstars";
     }
-    const int language = overlay::menu_language();
-    if (language >= 10) {
+    if (language == 13) {
+        static constexpr const char* kLauncherTextPtBr[LtTextCount] = {
+            "Jogar", "Arquivos do jogo", "Configurações", "Mods", "Atualizações", "Sair", "SuperWonders", "Sobre",
+            "Seus arquivos do jogo", "Pasta de saída", "Pasta ExeFS", "Pasta RomFS", "Versão do jogo", "Escolher...",
+            "Usar no local", "Copiar", "Configurar", "Configurar arquivos do jogo", "Abrir pasta de saída",
+            "Abrir configurações", "Pasta", "Abrir pasta de mods", "Atualizar", "Sair do SuperWonders",
+            "Arquivos do jogo prontos", "O código do jogo precisa ser recompilado", "Arquivos do jogo não configurados",
+            "Selecionar", "Voltar", "Páginas", "Jogar", "Iniciar", "Configurar primeiro", "Versão",
+            "Escolher pasta de saída", "Escolher pasta ExeFS", "Escolher pasta RomFS", "Usar esta pasta",
+            "Usar pasta padrão", "Subir uma pasta", "Pasta inicial", "Unidades", "Pastas aqui", "Outras opções",
+            "Seletor de pastas do sistema", "Cancelar", "Configurar novamente", "Abrir pasta de capturas"
+        };
+        return kLauncherTextPtBr[text];
+    }
+    if (language >= 10 && language <= 12) {
         // Translate the launcher's main navigation for the newly added locales;
         // less common setup/help strings fall back to English for now.
         static constexpr const char* navigation[3][6] = {
@@ -557,6 +572,8 @@ struct State {
     int mps_home_focus_idx = 0;
     bool mps_open_profiles = false;
     std::string mps_active_profile;
+    std::atomic<bool> want_precompile{false};
+    bool precompile_after_job = false;
 };
 State* g = nullptr;
 
@@ -698,6 +715,52 @@ void start_setup() {
                   "--data-root", plat::data_root(), "--romfs-mode", g->config.romfs_copy ? "copy" : "link"});
     log("launcher: setup started (ExeFS %s, RomFS %s, %s)", g->config.exefs.c_str(), g->config.romfs.c_str(),
         g->config.romfs_copy ? "copy" : "link");
+}
+
+std::string find_extract_mps_shaders_script() {
+    std::vector<fs::path> probe;
+    if (!g->kit.script.empty()) {
+        const fs::path base = u8(g->kit.script).parent_path();
+        probe.push_back(base / "tools" / "maxwell" / "extract_mps_shaders.py");
+        probe.push_back(base / "maxwell" / "extract_mps_shaders.py");
+    }
+    fs::path cur = u8(program_dir());
+    for (int depth = 0; depth < 5 && !cur.empty(); ++depth) {
+        probe.push_back(cur / "tools" / "maxwell" / "extract_mps_shaders.py");
+        const fs::path parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    std::error_code ec;
+    for (const fs::path& p : probe) {
+        if (fs::is_regular_file(p, ec)) return str(p);
+    }
+    return {};
+}
+
+void start_catalog_build() {
+    const bool pt = overlay::menu_language() == 13;
+    if (g->status.out.romfs_path.empty()) {
+        g->note = pt ? "Pasta RomFS não encontrada para gerar o catálogo." : "RomFS folder not found to build catalog.";
+        return;
+    }
+    const std::string script = find_extract_mps_shaders_script();
+    if (script.empty()) {
+        g->note = pt ? "Script tools/maxwell/extract_mps_shaders.py não encontrado."
+                     : "extract_mps_shaders.py not found.";
+        return;
+    }
+    const std::string py = g->kit.python.empty() ?
+#if defined(_WIN32)
+        "python"
+#else
+        "python3"
+#endif
+        : g->kit.python;
+    const std::string cat = str(u8(plat::data_root()) / "shader_programs.bin");
+    g->precompile_after_job = true;
+    g->job.start({py, "-u", script, "--catalog-only", g->status.out.romfs_path, cat});
+    log("launcher: building shader catalog from %s -> %s", g->status.out.romfs_path.c_str(), cat.c_str());
 }
 
 // ---- drawing ----
@@ -1117,7 +1180,48 @@ void page_files_mps() {
         rows::action("Status", g->note.c_str(), g->note.c_str(), false);
     }
 
-    // 5. Simple folder utilities
+    // 5. Optional shader cache precompilation (OFF by default)
+    {
+        const bool pt = overlay::menu_language() == 13;
+        rows::section(pt ? "Cache de Shaders" : "Shader Cache");
+        const nvn::ShaderCatalogStatus st = nvn::shader_catalog_status();
+        const bool can_build_cat = !g->status.out.romfs_path.empty() && !find_extract_mps_shaders_script().empty();
+        const bool can_click = ready && !g->job.running && (st.prepared || st.has_catalog || can_build_cat);
+        char badge[96];
+        if (st.prepared) {
+            std::snprintf(badge, sizeof badge, "%s", pt ? "Pronto (em cache)" : "Ready (cached)");
+        } else if (st.has_catalog) {
+            std::snprintf(badge, sizeof badge, pt ? "Opcional · %llu programas" : "Optional · %llu programs",
+                          (unsigned long long)st.programs);
+        } else if (can_build_cat && ready) {
+            std::snprintf(badge, sizeof badge, "%s", pt ? "Gerar catálogo e compilar" : "Build catalog & compile");
+        } else {
+            std::snprintf(badge, sizeof badge, "%s", pt ? "Indisponível" : "Unavailable");
+        }
+        if (!can_click) rows::disable_next();
+        const char* pre_desc =
+            pt ? "Compila antecipadamente os shaders Vulkan para reduzir engasgos na primeira vez que um tabuleiro ou minigame carrega. Pode levar alguns minutos; pressione Esc para cancelar (o progresso salvo permanece em cache)."
+               : "Pre-warms Vulkan shaders for this GPU to reduce first-time stutter on boards and minigames. May take a few minutes; press Esc anytime to cancel (compiled progress stays cached).";
+        if (rows::action(pt ? "Pré-compilar shaders" : "Precompile shaders", badge, pre_desc, true, st.prepared)) {
+            if (st.prepared) {
+                ui::notify(pt ? "Shaders já estão pré-compilados para esta GPU."
+                              : "Shaders are already precompiled for this GPU.");
+            } else if (st.has_catalog) {
+                g->want_precompile = true;
+            } else if (can_build_cat) {
+                start_catalog_build();
+            }
+        }
+        bool pre_on_launch = overlay::shader_precompile();
+        if (rows::toggle(
+                pt ? "Pré-compilar shaders ao iniciar" : "Precompile shaders on launch", &pre_on_launch, false,
+                pt ? "Opcional (desligado por padrão). Se ativado, compila automaticamente novos shaders ao abrir o jogo (ex.: após atualizar driver da GPU ou do jogo)."
+                   : "Optional (off by default). When enabled, automatically warms missing shaders on launch after GPU driver or game updates.")) {
+            overlay::set_shader_precompile(pre_on_launch);
+        }
+    }
+
+    // 6. Simple folder utilities
     rows::section("Folders");
     const std::string cur_out = plat::data_root();
     if (rows::action("Open game data folder", "", ("Saves, settings, and compiled game files:\n" + cur_out).c_str(), true))
@@ -1819,7 +1923,7 @@ void page_settings() {
                          true))
             overlay::open_to_tab(4);
     }
-    static constexpr const char* kAspectText[13][3] = {
+    static constexpr const char* kAspectText[14][3] = {
         {"Aspect ratio", "Takes effect the next time the game starts.", "16:9 (original)"},
         {"Formato schermo", "Si applica al prossimo avvio del gioco.", "16:9 (originale)"},
         {"Seitenverhältnis", "Wird beim nächsten Spielstart wirksam.", "16:9 (Original)"},
@@ -1833,8 +1937,9 @@ void page_settings() {
         {"Beeldverhouding", "Wordt toegepast bij de volgende keer dat het spel start.", "16:9 (origineel)"},
         {"画面比例", "将在下次启动游戏时生效。", "16:9 (原始)"},
         {"畫面比例", "將在下次啟動遊戲時生效。", "16:9 (原始)"},
+        {"Proporção da tela", "Entra em vigor na próxima vez que o jogo iniciar.", "16:9 (original)"},
     };
-    const int lang = std::clamp(overlay::menu_language(), 0, 12);
+    const int lang = std::clamp(overlay::menu_language(), 0, 13);
     const char* aspect_names[] = {kAspectText[lang][2], "21:9", "32:9"};
     int aspect = overlay::aspect_ratio();
     if (rows::choice(kAspectText[lang][0], &aspect, aspect_names, 3, 0, kAspectText[lang][1]))
@@ -1892,7 +1997,7 @@ void low_vram_warning_dialog(float w, float h, float k) {
         const char* activate;
         const char* dismiss;
     };
-    static constexpr LowVramText kLowVramText[13] = {
+    static constexpr LowVramText kLowVramText[14] = {
         {"Low VRAM Detected",
          "Your GPU has less than 6 GB of VRAM and Low VRAM Mode is currently off. You may experience crashes, "
          "slowdowns, or graphical glitches. Activating Low VRAM Mode is recommended.",
@@ -1943,6 +2048,9 @@ void low_vram_warning_dialog(float w, float h, float k) {
         {"VRAM 不足",
          "GPU 的 VRAM 不足 6 GB, 低 VRAM 模式未開啟. 遊玩時可能出現畫面異常或變慢, 請開啟低 VRAM 模式.",
          "開啟低 VRAM 模式", "關閉"},
+        {"Pouca VRAM detectada",
+         "Sua GPU tem menos de 6 GB de VRAM e o modo Pouca VRAM está desligado. Podem ocorrer crashes, lentidão ou falhas gráficas. Recomenda-se ativar esse modo.",
+         "Ativar modo Pouca VRAM", "Dispensar"},
     };
 
     static bool checked = false;
@@ -1961,7 +2069,7 @@ void low_vram_warning_dialog(float w, float h, float k) {
         should_open = false;
     }
 
-    const int lang = std::clamp(overlay::menu_language(), 0, 12);
+    const int lang = std::clamp(overlay::menu_language(), 0, 13);
     const LowVramText& t = kLowVramText[lang];
     const ui::Theme& th = ui::theme();
     ImGui::SetNextWindowPos({w * 0.5f, h * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
@@ -2025,7 +2133,7 @@ struct LangWarningText {
     const char* body_fmt;
     const char* dismiss;
 };
-constexpr LangWarningText kLangWarningText[13] = {
+constexpr LangWarningText kLangWarningText[14] = {
     {"Unsupported Game Language",
      "Thai and Polski are only supported in Super Mario Bros. Wonder 1.2.1, not in your selected version (%s).\n\n"
      "Please choose another game language in Settings, or set up version 1.2.1.",
@@ -2079,6 +2187,10 @@ constexpr LangWarningText kLangWarningText[13] = {
      "Thai 與 Polski 僅支援 Super Mario Bros. Wonder 1.2.1，不支援目前所選版本 (%s)。\n\n"
      "請在設定中選擇其他遊戲語言，或配置 1.2.1 版本。",
      "關閉"},
+    {"Idioma do jogo não suportado",
+     "Thai e Polski são suportados apenas na versão 1.2.1, e não na versão selecionada (%s).\n\n"
+     "Escolha outro idioma nas Configurações.",
+     "Dispensar"},
 };
 
 void unsupported_language_warning_dialog(float w, float h, float k) {
@@ -2087,7 +2199,7 @@ void unsupported_language_warning_dialog(float w, float h, float k) {
         g->open_lang_warning = false;
     }
 
-    const int lang = std::clamp(overlay::menu_language(), 0, 12);
+    const int lang = std::clamp(overlay::menu_language(), 0, 13);
     const LangWarningText& t = kLangWarningText[lang];
     const ui::Theme& th = ui::theme();
     ImGui::SetNextWindowPos({w * 0.5f, h * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
@@ -2418,13 +2530,15 @@ void mps_screen(float w, float h) {
     if (mps_was_running && !g->job.running) {
         g_mps_art.loaded_root.clear();
         refresh_status();
-        const int r = g->job.result;
-        if (r == 0 && g->status.ready == Ready::Yes) {
-            g->note = "Setup complete! Mario Party Superstars is ready to play.";
-            g->mps_view = 0;
-            g->mps_focus_home = true;
-        } else {
-            g->note = g->job.was_cancelled() ? "Setup cancelled." : "Setup failed (check data/nx.log).";
+        if (!g->precompile_after_job) {
+            const int r = g->job.result;
+            if (r == 0 && g->status.ready == Ready::Yes) {
+                g->note = "Setup complete! Mario Party Superstars is ready to play.";
+                g->mps_view = 0;
+                g->mps_focus_home = true;
+            } else {
+                g->note = g->job.was_cancelled() ? "Setup cancelled." : "Setup failed (check data/nx.log).";
+            }
         }
     }
     mps_was_running = g->job.running;
@@ -3121,7 +3235,7 @@ void run() {
                     plat::exit_process(1);
                 }
                 if (overlay::game_language() >= 16 && status.installed_version != "1.2.1") {
-                    const LangWarningText& t = kLangWarningText[std::clamp(overlay::menu_language(), 0, 12)];
+                    const LangWarningText& t = kLangWarningText[std::clamp(overlay::menu_language(), 0, 13)];
                     const char* ver = status.installed_version.empty() ? "unknown" : status.installed_version.c_str();
                     char body[512];
                     std::snprintf(body, sizeof body, t.body_fmt, ver);
@@ -3228,6 +3342,28 @@ void run() {
         }
         if (!nvn::present_ui_frame()) plat::sleep_ns(16'000'000);
         frames++;
+        if (g->precompile_after_job && !g->job.running) {
+            g->precompile_after_job = false;
+            if (g->job.result == 0) {
+                g->note.clear();
+                g->want_precompile = true;
+            } else {
+                const bool pt = overlay::menu_language() == 13;
+                g->note = g->job.was_cancelled()
+                              ? (pt ? "Geração do catálogo cancelada." : "Catalog build cancelled.")
+                              : (pt ? "Falha ao gerar catálogo de shaders (veja data/nx.log)."
+                                    : "Failed to build shader catalog (check data/nx.log).");
+            }
+        }
+        if (g->want_precompile.exchange(false) && !g->job.running) {
+            const bool pt = overlay::menu_language() == 13;
+            overlay::set_screen(nullptr);
+            const bool ok = nvn::precompile_shaders_now();
+            overlay::set_screen(&screen);
+            ui::notify(ok ? (pt ? "Shaders pré-compilados e salvos em cache!" : "Shaders precompiled and cached!")
+                          : (pt ? "Pré-compilação cancelada (progresso salvo em cache)."
+                                : "Precompilation cancelled (partial cache saved)."));
+        }
         if (g->quit) {
             log("launcher: quit");
             plat::exit_process(0);

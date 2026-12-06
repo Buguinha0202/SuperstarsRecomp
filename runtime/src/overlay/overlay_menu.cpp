@@ -116,15 +116,21 @@ constexpr Labels kLabels[] = {
      "遊戲語言", "重新啟動遊戲以套用語言。", "按鍵配置", "A：下方     B：右側", "A：右側     B：下方",
      "重新啟動遊戲後套用內部解析度。", "影格率上限", "系統", "記憶體清理閾值", "低顯示記憶體設定",
      "重新啟動遊戲以套用材質設定。"},
+    {"Configurações Rápidas", "F1, Esc ou Menos + Mais para fechar", "Vídeo", "Áudio", "Controles", "Sobreposição",
+     "Tamanho da janela / saída", "Resolução interna", "Tela cheia", "Sempre no topo", "Volume do jogo", "Silenciar áudio",
+     "Idioma do jogo", "Reinicie o jogo para aplicar o idioma.", "Layout dos botões",
+     "A: baixo (A / Cruz)     B: direita (B / Círculo)", "A: direita (B / Círculo)     B: baixo (A / Cruz)",
+     "A resolução interna aplica após reiniciar o jogo.", "Limite de FPS", "Sistema", "Limite de limpeza de memória", "Perfil pouca VRAM",
+     "Reinicie o jogo para aplicar o perfil de texturas."},
 };
-constexpr const char* kLanguageNames[] = {"English", "Italiano", "Deutsch", "Français", "Español", "한국어", "日本語", "العربية", "Русский", "Türkçe", "Nederlands", "简体中文", "繁體中文"};
+constexpr const char* kLanguageNames[] = {"English", "Italiano", "Deutsch", "Français", "Español", "한국어", "日本語", "العربية", "Русский", "Türkçe", "Nederlands", "简体中文", "繁體中文", "Português (Brasil)"};
 constexpr const char* kGameLanguageNames[] = {
     "English", "Italiano", "Deutsch", "Français", "Português (Brasil)", "Español", "한국어", "日本語",
     "Nederlands", "Русский", "Simplified Chinese", "Traditional Chinese",
     "Português", "Español (Latinoamérica)", "Français (Canada)", "English (UK)", "Thai", "Polski",
 };
 constexpr int kInternalOrder[10] = {0, 9, 8, 7, 1, 2, 3, 4, 5, 6};
-constexpr const char* kInternal[13][10] = {
+constexpr const char* kInternal[14][10] = {
     {"Original / Dynamic", "640 x 360", "854 x 480", "960 x 540", "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160", "Native (screen)"},
     {"Originale / dinamica", "640 x 360", "854 x 480", "960 x 540", "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160", "Nativa (schermo)"},
     {"Original / Dynamisch", "640 x 360", "854 x 480", "960 x 540", "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160", "Nativ (Bildschirm)"},
@@ -138,8 +144,9 @@ constexpr const char* kInternal[13][10] = {
     {"Origineel / dynamisch", "640 x 360", "854 x 480", "960 x 540", "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160", "Schermresolutie"},
     {"原始 / 动态", "640 x 360", "854 x 480", "960 x 540", "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160", "屏幕原生"},
     {"原始 / 動態", "640 x 360", "854 x 480", "960 x 540", "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160", "螢幕原生"},
+    {"Original / Dinâmica", "640 x 360", "854 x 480", "960 x 540", "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160", "Nativa (tela)"},
 };
-constexpr const char* kOverlayLabels[13][6] = {
+constexpr const char* kOverlayLabels[14][6] = {
     {"Metrics overlay", "FPS", "1% lows", "Game speed", "Frametime graph", "Overlay position"},
     {"Overlay metriche", "FPS", "Minimi 1%", "Velocità gioco", "Grafico frametime", "Posizione overlay"},
     {"Metrik-Overlay", "FPS", "1%-Tiefstwerte", "Spieltempo", "Frametime-Diagramm", "Overlay-Position"},
@@ -154,8 +161,9 @@ constexpr const char* kOverlayLabels[13][6] = {
     {"Prestatie-overlay", "FPS", "1%-laagste", "Spelsnelheid", "Framet grafiek", "Overlaypositie"},
     {"性能叠加层", "FPS", "1%低帧", "游戏速度", "帧时间图表", "叠加层位置"},
     {"效能覆蓋層", "FPS", "1%低幀", "遊戲速度", "影格時間圖表", "覆蓋層位置"},
+    {"Métricas na tela", "FPS", "1% mínimos", "Velocidade do jogo", "Gráfico de frametime", "Posição do painel"},
 };
-constexpr const char* kPositions[13][4] = {
+constexpr const char* kPositions[14][4] = {
     {"Top left", "Top right", "Bottom left", "Bottom right"},
     {"In alto a sinistra", "In alto a destra", "In basso a sinistra", "In basso a destra"},
     {"Oben links", "Oben rechts", "Unten links", "Unten rechts"},
@@ -169,14 +177,15 @@ constexpr const char* kPositions[13][4] = {
     {"Linksboven", "Rechtsboven", "Linksonder", "Rechtsonder"},
     {"左上", "右上", "左下", "右下"},
     {"左上", "右上", "左下", "右下"},
+    {"Superior esquerdo", "Superior direito", "Inferior esquerdo", "Inferior direito"},
 };
-constexpr const char* kHeaders[13][2] = {
+constexpr const char* kHeaders[14][2] = {
     {"Keyboard", "Controller"}, {"Tastiera", "Controller"}, {"Tastatur", "Controller"}, {"Clavier", "Manette"},
     {"Teclado", "Mando"}, {"키보드", "컨트롤러"}, {"キーボード", "コントローラー"}, {"لوحة المفاتيح", "وحدة التحكم"},
     {"Клавиатура", "Контроллер"}, {"Klavye", "Kontrolcü"}, {"Toetsenbord", "Controller"},
-    {"键盘", "控制器"}, {"鍵盤", "控制器"}};
+    {"键盘", "控制器"}, {"鍵盤", "控制器"}, {"Teclado", "Controle"}};
 // Secondary option names and section headings not covered by the main label table.
-constexpr const char* kCommon[13][12] = {
+constexpr const char* kCommon[14][12] = {
     {"Display", "Image", "Frame pacing", "Upscaling", "FSR sharpness", "Anti-aliasing", "Anisotropic filtering", "VSync", "Rumble", "Game", "Quit game", "Menu language"},
     {"Schermo", "Immagine", "Sincronizzazione", "Upscaling", "Nitidezza FSR", "Anti-aliasing", "Filtro anisotropico", "V-Sync", "Vibrazione", "Gioco", "Esci dal gioco", "Lingua menu"},
     {"Anzeige", "Bild", "Frame-Pacing", "Upscaling", "FSR-Schärfe", "Kantenglättung", "Anisotrope Filterung", "VSync", "Vibration", "Spiel", "Spiel beenden", "Menüsprache"},
@@ -190,6 +199,7 @@ constexpr const char* kCommon[13][12] = {
     {"Beeldscherm", "Afbeelding", "Framepacing", "Opschaling", "FSR-scherpte", "Anti-aliasing", "Anisotrope filtering", "VSync", "Trillen", "Spel", "Spel afsluiten", "Menutaal"},
     {"显示", "画面", "帧同步", "升频", "FSR锐化", "抗锯齿", "各向异性过滤", "垂直同步", "震动", "游戏", "退出游戏", "菜单语言"},
     {"顯示", "畫面", "影格同步", "升頻", "FSR銳化", "反鋸齒", "各向異性過濾", "垂直同步", "震動", "遊戲", "結束遊戲", "選單語言"},
+    {"Tela", "Imagem", "Sincronização", "Upscaling", "Nitidez FSR", "Antisserrilhamento", "Filtragem anisotrópica", "VSync", "Vibração", "Jogo", "Sair do jogo", "Idioma do menu"},
 };
 constexpr const char* kActions[kControlCount] = {
     "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus", "Minus", "L Stick", "R Stick",
@@ -247,6 +257,36 @@ constexpr const char* quit = "Close the game. Progress since the game last saved
 
 
 const char* translated_desc(const char* text, int lang) {
+    if (lang == 13) {
+        if (text == desc::language) return "Idioma deste menu e do launcher.";
+        if (text == desc::window_size) return "Tamanho da janela do jogo em pixels. Indisponível em tela cheia.";
+        if (text == desc::internal) return "Resolução interna de renderização. Valores maiores ficam mais nítidos, mas exigem mais GPU. Aplica ao reiniciar.";
+        if (text == desc::vsync) return "Controla como os quadros chegam à tela. Ligado: espera o monitor (sem tearing). Rápido: quadro mais novo por atualização.";
+        if (text == desc::frame_cap) return "Taxa máxima de quadros. Taxas altas exigem monitor e PC capazes de sustentá-las.";
+        if (text == desc::fullscreen) return "Alterna tela cheia. F11 também alterna.";
+        if (text == desc::topmost) return "Mantém a janela do jogo acima de outras janelas. Indisponível no Wayland.";
+        if (text == desc::volume) return "Volume geral do áudio do jogo.";
+        if (text == desc::mute) return "Silencia o som sem alterar o volume configurado.";
+        if (text == desc::game_language) return "Selecione o idioma dos textos do jogo. Requer reiniciar.";
+        if (text == desc::preset) return "Define onde fica o botão A no controle: Xbox/DualSense (embaixo) ou Nintendo (à direita).";
+        if (text == desc::rumble) return "Intensidade da vibração do controle. 0% desativa.";
+        if (text == desc::key) return "Selecione e pressione a tecla desejada. Esc cancela.";
+        if (text == desc::pad) return "Escolha o botão físico do controle para esta ação.";
+        if (text == desc::metrics) return "Mostra um painel de desempenho em um canto da tela.";
+        if (text == desc::fps) return "Quadros por segundo nos últimos 60 quadros.";
+        if (text == desc::low) return "Taxa do 1% mais lento entre os últimos 300 quadros: mostra engasgos.";
+        if (text == desc::speed) return "Velocidade do jogo em relação ao alvo: 100% é a velocidade normal.";
+        if (text == desc::graph) return "Tempo de cada um dos últimos 300 quadros, de 0 a 50 ms.";
+        if (text == desc::position) return "Canto da tela onde o painel aparece.";
+        if (text == desc::memory) return "No PC, ao passar desse limite o Vulkan libera imagens reutilizáveis sem uso e mantém o jogo rodando. Não é um limite rígido de VRAM.";
+        if (text == desc::upscaler) return "Como a imagem é ampliada quando menor que a janela. FSR 1 e NIS preservam bordas nítidas.";
+        if (text == desc::antialiasing) return "Suaviza serrilhados na imagem final. FXAA é leve; SMAA preserva texturas e interface mais nítidas.";
+        if (text == desc::anisotropy) return "Melhora a nitidez de texturas vistas em ângulo oblíquo. 16x é recomendado em GPUs de mesa.";
+        if (text == desc::sharpness) return "Intensidade da nitidez: valores maiores destacam bordas; menores suavizam.";
+        if (text == desc::low_vram) return "Para GPUs com pouca VRAM: mantém texturas ASTC comprimidas em BC3, economizando memória. Aplica ao reiniciar.";
+        if (text == desc::quit) return "Fecha o jogo. O progresso desde o último save será perdido. Selecione duas vezes para confirmar.";
+        return text;
+    }
     if (lang == 2) {
         if (text == desc::language) return "Sprache dieses Menüs.";
         if (text == desc::window_size) return "Fenstergröße in Pixeln. Im Vollbild nicht verfügbar.";
@@ -604,7 +644,7 @@ struct ExtraUiText {
                *reset_all, *reset_all_confirm, *reset_all_desc, *reset_all_note,
                *style_color, *style_color_desc;
 };
-constexpr ExtraUiText kExtraUiText[13] = {
+constexpr ExtraUiText kExtraUiText[14] = {
     {"Reset", "Reset %s", "Restore default settings for this tab.", "Tab settings reset to defaults.",
      "Reset all settings", "Press again to confirm", "Reset every settings tab to factory defaults.",
      "All settings reset to defaults.", "Style color", "Accent color theme for the launcher and in-game settings."},
@@ -668,13 +708,18 @@ constexpr ExtraUiText kExtraUiText[13] = {
      "再次選擇以確認", "將所有設定分頁恢復為出廠預設值。",
      "所有設定已重設。", "介面主題色",
      "啟動器與遊戲內設定的主題配色。"},
+    {"Restaurar", "Restaurar %s", "Restaura os padrões desta aba.",
+     "Configurações da aba restauradas.", "Restaurar todas as configurações",
+     "Pressione novamente para confirmar", "Restaura todas as abas para os valores de fábrica.",
+     "Todas as configurações foram restauradas.", "Cor do tema",
+     "Cor de destaque do launcher e das configurações no jogo."},
 };
 static_assert(std::size(kExtraUiText) == std::size(kLabels));
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)
 // HDR output (docs/HDR.md): section, toggle label, its description, restart note, "not active" note, then label and
 // description of Peak brightness, Paper white, Highlights and Highlight start.
-constexpr const char* kHdrText[13][13] = {
+constexpr const char* kHdrText[14][13] = {
     {"HDR", "HDR output",
      "Sends the picture in HDR, so the highlights the game clips to white (sun, glows, sparkles) shine brighter while "
      "the rest looks as in SDR. Needs Windows HDR turned on for this display. Applies after restarting the game.",
@@ -883,11 +928,23 @@ constexpr const char* kHdrText[13][13] = {
      "高光起點",
      "高光開始的位置，以遊戲顯示為白色的場景亮度的百分比表示。100%：從白色平滑增長。更低：上升更快；更高：更多部分像 SDR "
      "一樣保持白色。"},
+    {"HDR", "Saída HDR",
+     "Envia a imagem em HDR, destacando brilhos intensos acima do branco SDR. Exige HDR do Windows ligado e reinício do jogo.",
+     "Reinicie o jogo para alternar a saída HDR.",
+     "HDR inativo agora: o HDR do Windows está desligado para este monitor (ou não há suporte), exibindo em SDR.",
+     "Brilho máximo",
+     "Brilho máximo do monitor em nits (OLEDs costumam ficar perto de 1000).",
+     "Branco de referência",
+     "Brilho da parte SDR da imagem, menus e textos em nits (203 é a referência HDR).",
+     "Destaques",
+     "Quanto os brilhos passam do branco SDR. 0% recorta como em SDR; valores maiores dão mais brilho.",
+     "Início dos destaques",
+     "Onde os destaques começam em relação ao branco da cena (100% sobe suavemente)."},
 };
 static_assert(std::size(kHdrText) == std::size(kLabels));
 // SDR look (label, description, the three choices) and the scene grading rows (label, description: Exposure,
 // Contrast, Shadows, Saturation, Highlight saturation), same language order as kHdrText.
-constexpr const char* kHdrGradeText[13][15] = {
+constexpr const char* kHdrGradeText[14][15] = {
     {"SDR look",
      "Imitates how an SDR display shows the game: deeper shadows and richer colour than the plain linear picture. Gamma 2.2 is typical for TVs and OLEDs, 2.4 is darker (dim rooms), sRGB turns the effect off.",
      "sRGB (off)",
@@ -1083,6 +1140,14 @@ constexpr const char* kHdrGradeText[13][15] = {
      "3D 場景的色彩強度，在感知色彩空間中調整，亮度保持不變。0% 為黑白。",
      "高光飽和度",
      "僅調整最亮部分的色彩強度：低於 100% 趨向白色，高於 100% 保留更多色彩。"},
+    {"Visual SDR",
+     "Imita como uma tela SDR exibe o jogo: sombras mais profundas e cores mais ricas.",
+     "sRGB (desligado)", "Gamma 2.2", "Gamma 2.4",
+     "Exposição", "Clareia ou escurece a cena 3D (não o HUD). 100% é o padrão do jogo.",
+     "Contraste", "Ajusta a inclinação da curva de brilho ao redor do cinza médio.",
+     "Sombras", "Eleva (acima de 100%) ou aprofunda (abaixo) as áreas mais escuras da cena.",
+     "Saturação", "Intensidade das cores na cena 3D. 0% fica preto e branco.",
+     "Saturação nos brilhos", "Intensidade das cores apenas nas áreas mais claras da cena."},
 };
 static_assert(std::size(kHdrGradeText) == std::size(kLabels));
 
@@ -1144,10 +1209,10 @@ void hdr_rows(Settings& s, int lang) {
 
 void video(MenuContext& c, const Labels& l) {
     Settings& s = c.settings;
-    const int lang = std::clamp(s.language, 0, 12);
+    const int lang = std::clamp(s.language, 0, 13);
     rows::begin("##video", c.height);
     rows::section(kCommon[lang][0]);
-    constexpr const char* kAspectText[13][3] = {
+    constexpr const char* kAspectText[14][3] = {
         {"Aspect ratio", "Takes effect the next time the game starts.", "16:9 (original)"},
         {"Formato schermo", "Si applica al prossimo avvio del gioco.", "16:9 (originale)"},
         {"Seitenverhältnis", "Wird beim nächsten Spielstart wirksam.", "16:9 (Original)"},
@@ -1161,9 +1226,10 @@ void video(MenuContext& c, const Labels& l) {
         {"Beeldverhouding", "Wordt toegepast bij de volgende keer dat het spel start.", "16:9 (origineel)"},
         {"画面比例", "将在下次启动游戏时生效。", "16:9 (原始)"},
         {"畫面比例", "將在下次啟動遊戲時生效。", "16:9 (原始)"},
+        {"Proporção da tela", "Entra em vigor na próxima vez que o jogo iniciar.", "16:9 (original)"},
     };
     const bool is_mps = nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0;
-    if (!is_mps) {
+    {
         const char* aspect_names[] = {kAspectText[lang][2], "21:9", "32:9"};
         int aspect = std::max(0, s.aspect_ratio);
         const char* aspect_label = kAspectText[lang][0];
@@ -1174,8 +1240,6 @@ void video(MenuContext& c, const Labels& l) {
             settings_changed(true);
             ui::notify(aspect_desc);
         }
-    } else {
-        s.aspect_ratio = 0;
     }
     // the window's size: four presets matching the selected aspect ratio, or the current custom size as a fifth
     const int aspect_idx = std::clamp(s.aspect_ratio, 0, 2);
@@ -1251,9 +1315,9 @@ void video(MenuContext& c, const Labels& l) {
             }
         }
     }
-    static constexpr const char* kNativeLabel[13] = {
+    static constexpr const char* kNativeLabel[14] = {
         "Native", "Nativa", "Nativ", "Native", "Nativa", "네이티브", "ネイティブ",
-        "أصلية", "Экранное", "Doğal", "Schermresolutie", "屏幕原生", "螢幕原生",
+        "أصلية", "Экранное", "Doğal", "Schermresolutie", "屏幕原生", "螢幕原生", "Nativa",
     };
     uint32_t dw = 0, dh = 0;
     nx::native_display_size(dw, dh);
@@ -1305,7 +1369,7 @@ void video(MenuContext& c, const Labels& l) {
             s.texture_lod_bias = bias, settings_changed(true);
     }
     {
-        constexpr const char* kShadowText[13][2] = {
+        constexpr const char* kShadowText[14][2] = {
             {"Shadow resolution", "Multiplies shadow map resolution (2x/4x smooths jagged shadow edges). Applies after restarting the game."},
             {"Risoluzione ombre", "Moltiplica la risoluzione delle shadow map (2x/4x elimina le seghettature delle ombre). Si applica al riavvio."},
             {"Schattenauflösung", "Multipliziert die Shadow-Map-Auflösung (2x/4x glättet ausgefranste Schattenkanten). Wird nach Neustart aktiv."},
@@ -1319,6 +1383,7 @@ void video(MenuContext& c, const Labels& l) {
             {"Schaduwresolutie", "Vermenigvuldigt de schaduwresolutie (2x/4x maakt gekartelde randen gladder). Geldt na herstart."},
             {"阴影分辨率", "倍增阴影贴图分辨率（2x/4x 可平滑锯齿边缘）。重启游戏后生效。"},
             {"陰影解析度", "倍增陰影貼圖解析度（2x/4x 可平滑鋸齒邊緣）。重啟遊戲後生效。"},
+            {"Resolução das sombras", "Multiplica a resolução do mapa de sombras (2x/4x suaviza serrilhados). Aplica após reiniciar."},
         };
         const char* shadow_label = kShadowText[lang][0];
         const char* shadow_desc = kShadowText[lang][1];
@@ -1387,13 +1452,13 @@ void video(MenuContext& c, const Labels& l) {
 
 void audio(MenuContext& c, const Labels& l) {
     Settings& s = c.settings;
-    const int lang = std::clamp(s.language, 0, 12);
+    const int lang = std::clamp(s.language, 0, 13);
     rows::begin("##audio", c.height);
     rows::section(l.audio);
     if (rows::integer(l.volume, &s.volume, 0, 200, 5, kDefaults.volume, "%d%%", translated_desc(desc::volume, lang))) settings_changed(true);
     if (rows::toggle(l.mute, &s.muted, kDefaults.muted, translated_desc(desc::mute, lang))) settings_changed(true);
     {
-        constexpr const char* kBgMuteText[13][2] = {
+        constexpr const char* kBgMuteText[14][2] = {
             {"Mute in background", "Automatically mutes game audio when the window loses focus."},
             {"Silenzia in background", "Silenzia automaticamente l'audio quando la finestra del gioco perde il focus."},
             {"Im Hintergrund stummschalten", "Schaltet das Spielaudio automatisch stumm, wenn das Fenster den Fokus verliert."},
@@ -1407,13 +1472,14 @@ void audio(MenuContext& c, const Labels& l) {
             {"Dempen op achtergrond", "Dempt het spelgeluid automatisch wanneer het venster de focus verliest."},
             {"后台静音", "窗口失去焦点时自动静音游戏音频。"},
             {"背景靜音", "視窗失去焦點時自動靜音遊戲音訊。"},
+            {"Silenciar em segundo plano", "Silencia automaticamente o áudio do jogo quando a janela perde o foco."},
         };
         const char* bg_mute_label = kBgMuteText[lang][0];
         const char* bg_mute_desc = kBgMuteText[lang][1];
         if (rows::toggle(bg_mute_label, &s.mute_in_background, kDefaults.mute_in_background, bg_mute_desc))
             settings_changed(true);
     }
-    constexpr const char* kAudioOutText[13][8] = {
+    constexpr const char* kAudioOutText[14][8] = {
         {"Audio output", "Stereo, Mono (same mix on both speakers), or 5.1 PCM Surround (5.1 requires a restart).",
          "Restart the game to apply 5.1 output.", "Stereo", "Mono", "5.1 Surround (PCM)",
          "Stereo separation", "Controls how wide sound effects are panned between left and right speakers."},
@@ -1453,6 +1519,9 @@ void audio(MenuContext& c, const Labels& l) {
         {"音訊輸出", "立體聲、單聲道（左右聲道相同）或 5.1 PCM 環繞聲（5.1 需要重新啟動）。",
          "重新啟動遊戲以套用 5.1 輸出。", "立體聲", "單聲道", "5.1 環繞聲 (PCM)",
          "立體聲分離度", "控制音效在左右聲道之間的聲像寬度。"},
+        {"Saída de áudio", "Estéreo, Mono (mesma mixagem nos dois lados) ou Surround 5.1 PCM (5.1 requer reiniciar).",
+         "Reinicie o jogo para aplicar a saída 5.1.", "Estéreo", "Mono", "Surround 5.1 (PCM)",
+         "Separação estéreo", "Controla a abertura dos efeitos sonoros entre os canais esquerdo e direito."},
     };
     const char* audio_modes[] = {kAudioOutText[lang][3], kAudioOutText[lang][4], kAudioOutText[lang][5]};
     const char* mode_label = kAudioOutText[lang][0];
@@ -1470,11 +1539,6 @@ void audio(MenuContext& c, const Labels& l) {
     if (rows::integer(sep_label, &s.stereo_separation, 0, 100, 5, kDefaults.stereo_separation, "%d%%", sep_desc))
         settings_changed(true);
     rows::indent(-1);
-    rows::section(l.game_language);
-    const int game_lang_count = overlay::game_version() == "1.2.1" ? int(std::size(kGameLanguageNames)) : 16;
-    if (rows::choice(l.game_language, &s.game_language, kGameLanguageNames, game_lang_count,
-                     kDefaults.game_language, translated_desc(desc::game_language, lang)))
-        settings_changed(true), ui::notify(l.game_language_restart);
     rows::section("Player Profile");
     {
         static char name_buf[32]{};
@@ -1506,12 +1570,10 @@ void audio(MenuContext& c, const Labels& l) {
         if (rows::action(rlabel, "", kExtraUiText[lang].reset_tab_desc)) {
             s.volume = kDefaults.volume, s.muted = kDefaults.muted, s.mute_in_background = kDefaults.mute_in_background;
             s.audio_mode = kDefaults.audio_mode, s.stereo_separation = kDefaults.stereo_separation;
-            s.game_language = kDefaults.game_language;
             settings_changed(true);
             ui::notify(kExtraUiText[lang].reset_tab_note);
         }
     }
-    rows::page_note(l.game_language_restart);
     rows::end();
 }
 
@@ -1535,10 +1597,11 @@ constexpr InputText kInputText[] = {
     {"Toetsenbord als aparte speler", "Toetsenbord: speler 1; controllers vanaf speler 2.", "Automatisch", "Geen", "Toetsenbord", "niet verbonden", "Speler", "Kies het invoerapparaat voor deze speler.", "Controller instellen", "Kies welke controller je wilt instellen.", "Druk op een toets...", "Knopiconen", "Stijl van knopiconen in het spel, afgestemd op Pad 1. Herstart vereist.", "Herstart het spel om knopiconen toe te passen."},
     {"键盘作为独立玩家", "键盘为玩家1，控制器从玩家2开始。", "自动", "无", "键盘", "未连接", "玩家", "选择此玩家使用的输入设备。", "配置控制器", "选择要配置的控制器。", "请按一个键...", "按键图示", "与控制器 1 配置同步的游戏内按键图示。需要重启。", "重启游戏以应用按键图示。"},
     {"鍵盤作為獨立玩家", "鍵盤為玩家1，控制器從玩家2開始。", "自動", "無", "鍵盤", "未連線", "玩家", "選擇此玩家使用的輸入裝置。", "設定控制器", "選擇要設定的控制器。", "請按一個鍵...", "按鍵圖示", "與控制器 1 設定同步的遊戲內按鍵圖示。需要重新啟動。", "重新啟動遊戲以套用按鍵圖示。"},
+    {"Teclado como jogador separado", "Teclado fica como Jogador 1; controles começam no Jogador 2.", "Automático", "Nenhum", "Teclado", "desconectado", "Jogador", "Escolha o dispositivo de entrada deste jogador.", "Configurar controle", "Escolha qual controle configurar.", "Pressione uma tecla...", "Ícones dos botões", "Estilo dos ícones no jogo sincronizado com o Controle 1. Requer reinício.", "Reinicie o jogo para aplicar os ícones dos botões."},
 };
 static_assert(std::size(kInputText) == std::size(kLabels));
 // Translated directional pad labels and PlayStation face-button names.
-constexpr const char* kInputDirections[13][8] = {
+constexpr const char* kInputDirections[14][8] = {
     {"D-pad Left", "D-pad Up", "D-pad Right", "D-pad Down", "Cross", "Circle", "Square", "Triangle"},
     {"Croce sinistra", "Croce su", "Croce destra", "Croce giù", "Croce", "Cerchio", "Quadrato", "Triangolo"},
     {"Steuerkreuz links", "Steuerkreuz hoch", "Steuerkreuz rechts", "Steuerkreuz runter", "Kreuz", "Kreis", "Quadrat", "Dreieck"},
@@ -1552,6 +1615,7 @@ constexpr const char* kInputDirections[13][8] = {
     {"D-pad links", "D-pad omhoog", "D-pad rechts", "D-pad omlaag", "Kruis", "Cirkel", "Vierkant", "Driehoek"},
     {"方向键左", "方向键上", "方向键右", "方向键下", "叉", "圆", "方块", "三角"},
     {"方向鍵左", "方向鍵上", "方向鍵右", "方向鍵下", "叉", "圓", "方塊", "三角"},
+    {"Direcional Esq.", "Direcional Cima", "Direcional Dir.", "Direcional Baixo", "Cruz", "Círculo", "Quadrado", "Triângulo"},
 };
 
 
@@ -1855,7 +1919,7 @@ void draw_ryujinx_mapper(MenuContext& c, int edit_slot, int slot_preset, const c
 
 void controls(MenuContext& c, const Labels& l) {
     Settings& s = c.settings;
-    const int lang = std::clamp(s.language, 0, 12);
+    const int lang = std::clamp(s.language, 0, 13);
     const InputText& t = kInputText[lang];
     rows::begin("##controls", c.height);
     rows::section(kHeaders[lang][1]);
@@ -1904,7 +1968,7 @@ void controls(MenuContext& c, const Labels& l) {
         settings_changed(true), ui::notify(t.icons_restart);
     if (rows::integer(kCommon[lang][8], &s.rumble, 0, 100, 10, kDefaults.rumble, "%d%%", translated_desc(desc::rumble, lang))) settings_changed(true);
     {
-        constexpr const char* kDeadzoneText[13][4] = {
+        constexpr const char* kDeadzoneText[14][4] = {
             {"Left stick deadzone", "Ignores small movements near the center of the left analog stick to prevent drift.",
              "Right stick deadzone", "Ignores small movements near the center of the right analog stick to prevent drift."},
             {"Zona morta stick L", "Ignora i piccoli movimenti al centro dello stick sinistro per evitare il drift.",
@@ -1931,6 +1995,8 @@ void controls(MenuContext& c, const Labels& l) {
              "右摇杆死区", "忽略右摇杆中心附近的微小移动以防止漂移。"},
             {"左搖桿死區", "忽略左搖桿中心附近的微小移動以防止飄移。",
              "右搖桿死區", "忽略右搖桿中心附近的微小移動以防止飄移。"},
+            {"Zona morta analógico esq.", "Ignora pequenos movimentos no centro do analógico esquerdo para evitar drift.",
+             "Zona morta analógico dir.", "Ignora pequenos movimentos no centro do analógico direito para evitar drift."},
         };
         const char* dz_l_label = kDeadzoneText[lang][0];
         const char* dz_l_desc = kDeadzoneText[lang][1];
@@ -1980,7 +2046,7 @@ void controls(MenuContext& c, const Labels& l) {
         if (rows::action(id, name, translated_desc(desc::key, lang), true, waiting)) c.capture_action = int(a);  // overlay.cpp takes the next key
     }
     {
-        constexpr const char* kHotkeyText[13][6] = {
+        constexpr const char* kHotkeyText[14][6] = {
             {"Hotkeys", "In-game menu", "Screenshot", "Fullscreen", "Fast-forward",
              "Press to rebind this shortcut (Esc cancels)."},
             {"Tasti rapidi", "Menu in-game", "Screenshot", "Schermo intero", "Avanzamento rapido",
@@ -2007,6 +2073,8 @@ void controls(MenuContext& c, const Labels& l) {
              "点击以重新绑定此快捷键（Esc 取消）。"},
             {"快捷鍵", "遊戲內選單", "截圖", "全螢幕", "快轉",
              "點擊以重新指定此快捷鍵（Esc 取消）。"},
+            {"Atalhos", "Menu no jogo", "Captura de tela", "Tela cheia", "Acelerar (Turbo)",
+             "Pressione para redefinir este atalho (Esc cancela)."},
         };
         rows::section(kHotkeyText[lang][0]);
         for (size_t h = 0; h < kHotkeyCount; ++h) {
@@ -2050,7 +2118,7 @@ void controls(MenuContext& c, const Labels& l) {
 
 void overlay_tab(MenuContext& c) {
     Settings& s = c.settings;
-    const int lang = std::clamp(s.language, 0, 12);
+    const int lang = std::clamp(s.language, 0, 13);
     const auto& o = kOverlayLabels[lang];
     rows::begin("##overlay", c.height);
     if (rows::toggle(o[0], &s.metrics_enabled, kDefaults.metrics_enabled, translated_desc(desc::metrics, lang))) settings_changed(true);
@@ -2090,176 +2158,82 @@ void overlay_tab(MenuContext& c) {
 }
 
 void online_tab(MenuContext& c) {
+    Settings& s = c.settings;
+    nx::lobby::set_private_mode(s.online_mode == 1);
     rows::begin("##online", c.height);
+
     std::string ldn_state, ldn_ip, ldn_peer;
     uint16_t ldn_port = 49152;
     int ldn_players = 0, ldn_max = 0;
     nx::ldn_ui_status(ldn_state, ldn_ip, ldn_port, ldn_players, ldn_max, ldn_peer);
     const nx::lobby::LobbyStatus lob = nx::lobby::status();
 
-    rows::section("Online Lobby Relay");
-
-    static char srv_buf[128] = "";
-    static bool srv_init = false;
-    if (!srv_init) {
-        std::snprintf(srv_buf, sizeof srv_buf, "%s:%u", lob.server_host.c_str(), unsigned(lob.server_port));
-        srv_init = true;
-    }
-    static char code_buf[16] = "";
-    static char direct_buf[64] = "";
-    static bool direct_init = false;
-    if (!direct_init) {
-        std::snprintf(direct_buf, sizeof direct_buf, "%s", ldn_peer.c_str());
-        direct_init = true;
-    }
-    static std::vector<nx::lobby::RoomEntry> public_rooms;
-    static bool rooms_loaded = false;
-
-    auto apply_server_buf = [&]() {
-        std::string raw(srv_buf);
-        while (!raw.empty() && raw.back() == ' ') raw.pop_back();
-        std::string h = raw;
-        uint16_t p = 49153;
-        auto colon = raw.rfind(':');
-        if (colon != std::string::npos) {
-            h = raw.substr(0, colon);
-            int pv = std::atoi(raw.substr(colon + 1).c_str());
-            if (pv > 0 && pv < 65536) p = uint16_t(pv);
-        }
-        nx::lobby::set_server(h, p);
-    };
-
-    auto active_player_name = [&]() -> std::string {
-        const std::string& pn = profiles::current().name;
-        return pn.empty() ? std::string("Player") : pn;
-    };
-
-    if (lob.in_room) {
-        char rstat[128];
-        std::snprintf(rstat, sizeof rstat, "Room %s (%s, %d/%d)", lob.room_code.c_str(),
-                      lob.is_host ? "Host" : "Guest", lob.players, lob.max_players);
-        if (rows::action("Online room", rstat,
-                         "Connected to Online Lobby Relay! Open Local Wireless inside the game to host or join.\n"
-                         "Click to copy the 6-character room code to clipboard.",
-                         true)) {
-            ImGui::SetClipboardText(lob.room_code.c_str());
-            ui::notify("Room code copied!");
-        }
-        if (rows::action("Leave Online room", "Disconnect",
-                         "Leaves the current Online Lobby room and returns to LAN mode.", true)) {
+    rows::section("Online Mode");
+    const char* mode_names[] = {"Public (Default Server)", "Private (Custom / VPN IP)"};
+    if (rows::choice("Connection mode", &s.online_mode, mode_names, 2, 0,
+                     "Public: connects to the default server and shows all public rooms in-game automatically.\n"
+                     "Private: connects only to the IP below (defaults to 127.0.0.1 for local/VPN play).")) {
+        if (s.online_mode == 1) {
+            if (s.private_ip[0] == '\0') std::snprintf(s.private_ip, sizeof s.private_ip, "127.0.0.1");
             nx::lobby::leave_room();
-            ui::notify("Left Online room.");
+            nx::lobby::set_direct_peer(s.private_ip);
+        } else {
+            nx::lobby::set_direct_peer("");
+        }
+        settings_changed(true);
+    }
+
+    if (s.online_mode == 0) {
+        rows::section("Public Server");
+        char srv_info[128];
+        std::snprintf(srv_info, sizeof srv_info, "%s:%u", lob.server_host.c_str(), unsigned(lob.server_port));
+        rows::action("Default server", srv_info,
+                     "In-game Online Play automatically connects here; Local Play uses LAN / Private IP.", true);
+        if (lob.in_room) {
+            char rstat[96];
+            std::snprintf(rstat, sizeof rstat, "%s (%s, %d/%d)", lob.room_code.c_str(),
+                          lob.is_host ? "Host" : "Guest", lob.players, lob.max_players);
+            rows::action("Active session", rstat, "Automatically managed while hosting or joined in-game.", true);
         }
     } else {
+        rows::section("Private IP / VPN");
+        static char priv_buf[64] = "";
+        static bool priv_init = false;
+        if (!priv_init) {
+            std::snprintf(priv_buf, sizeof priv_buf, "%s", s.private_ip[0] ? s.private_ip : "127.0.0.1");
+            if (s.private_ip[0] != '\0') nx::lobby::set_direct_peer(s.private_ip);
+            priv_init = true;
+        }
         ImGui::Spacing();
-        ImGui::Text("Lobby server");
+        ImGui::Text("Host IP");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(220.0f * c.scale);
-        const bool srv_enter = ImGui::InputText("##lobby_srv", srv_buf, sizeof srv_buf, ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SetNextItemWidth(200.0f * c.scale);
+        const bool enter = ImGui::InputText("##private_ip", priv_buf, sizeof priv_buf, ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
-        if (ImGui::Button("Apply##lobby_srv") || srv_enter) {
-            apply_server_buf();
-            ui::notify("Lobby server updated.");
-        }
-
-        if (rows::action("Create Public Room", "Host (up to 4)",
-                         "Creates a public room listed in the Room Browser. Then open Local Wireless -> Create Room in-game.",
-                         true)) {
-            apply_server_buf();
-            std::string err;
-            if (nx::lobby::create_room(active_player_name(), false, 4, err)) {
-                const auto st = nx::lobby::status();
-                ImGui::SetClipboardText(st.room_code.c_str());
-                ui::notify("Public room created! Code copied.");
-            } else {
-                ui::notify(err.c_str());
-            }
-        }
-        if (rows::action("Create Private Room", "Code only",
-                         "Creates a private room (hidden from browser; friends join with the 6-char code).",
-                         true)) {
-            apply_server_buf();
-            std::string err;
-            if (nx::lobby::create_room(active_player_name(), true, 4, err)) {
-                const auto st = nx::lobby::status();
-                ImGui::SetClipboardText(st.room_code.c_str());
-                ui::notify("Private room created! Code copied.");
-            } else {
-                ui::notify(err.c_str());
-            }
-        }
-
-        ImGui::Spacing();
-        ImGui::Text("Room code");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(130.0f * c.scale);
-        const bool code_enter = ImGui::InputText("##room_code", code_buf, sizeof code_buf,
-                                                 ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::SameLine();
-        if (ImGui::Button("Join Room##room_code") || code_enter) {
-            apply_server_buf();
-            std::string err;
-            if (nx::lobby::join_room(code_buf, active_player_name(), err)) {
-                ui::notify("Joined room! Open Local Wireless -> Search in-game.");
-            } else {
-                ui::notify(err.c_str());
-            }
-        }
-
-        if (rows::action("Refresh Public Rooms",
-                         rooms_loaded ? (std::to_string(public_rooms.size()) + " found").c_str() : "Browse",
-                         "Fetches open public rooms from the configured Lobby server.", true)) {
-            apply_server_buf();
-            std::string err;
-            if (nx::lobby::refresh_rooms(public_rooms, err)) {
-                rooms_loaded = true;
-                ui::notify(public_rooms.empty() ? "No public rooms open." : "Room list refreshed.");
-            } else {
-                ui::notify(err.c_str());
-            }
-        }
-        for (const auto& rm : public_rooms) {
-            char rlabel[96], rval[48];
-            std::snprintf(rlabel, sizeof rlabel, "  [%s] %s", rm.code.c_str(), rm.host_name.c_str());
-            std::snprintf(rval, sizeof rval, "%d/%d  Join", rm.players, rm.max_players);
-            if (rows::action(rlabel, rval, "Click to join this public room.", true)) {
-                std::string err;
-                if (nx::lobby::join_room(rm.code, active_player_name(), err)) {
-                    ui::notify("Joined room! Open Local Wireless -> Search in-game.");
-                } else {
-                    ui::notify(err.c_str());
-                }
-            }
+        if (ImGui::Button("Apply##private_ip") || enter) {
+            if (priv_buf[0] == '\0') std::snprintf(priv_buf, sizeof priv_buf, "127.0.0.1");
+            std::snprintf(s.private_ip, sizeof s.private_ip, "%s", priv_buf);
+            nx::lobby::set_direct_peer(s.private_ip);
+            settings_changed(true);
+            ui::notify("Private IP updated.");
         }
     }
 
-    rows::section("LAN / VPN Multiplayer");
+    rows::section("Status");
     char status_val[96];
     if (ldn_max > 0 && (ldn_state == "Hosting" || ldn_state == "Connected"))
         std::snprintf(status_val, sizeof status_val, "%s (%d/%d players)", ldn_state.c_str(), ldn_players, ldn_max);
     else
         std::snprintf(status_val, sizeof status_val, "%s", ldn_state.c_str());
-    rows::action("Local Wireless status", status_val,
-                 "In-game nn::ldn state (works with Online Lobby Relay, LAN, Radmin VPN, ZeroTier or Tailscale).",
-                 true);
+    rows::action("Local Wireless", status_val, "Current nn::ldn connection state.", true);
+
     char addr_val[96];
     std::snprintf(addr_val, sizeof addr_val, "%s:%u", ldn_ip.c_str(), unsigned(ldn_port));
-    if (rows::action("Local IP (click to copy)", addr_val,
-                     "Your active IPv4 address (10.114.0.x in Online Lobby, or your LAN/VPN IP). Click to copy.",
-                     true)) {
+    if (rows::action("Local IP (click to copy)", addr_val, "Your active IPv4 address. Click to copy.", true)) {
         ImGui::SetClipboardText(ldn_ip.c_str());
         ui::notify("IP copied to clipboard!");
     }
-    ImGui::Spacing();
-    ImGui::Text("Direct Host IP (LAN/VPN)");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(170.0f * c.scale);
-    const bool dir_enter = ImGui::InputText("##direct_ip", direct_buf, sizeof direct_buf, ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SameLine();
-    if (ImGui::Button("Set##direct_ip") || dir_enter) {
-        nx::lobby::set_direct_peer(direct_buf);
-        ui::notify(direct_buf[0] ? "Direct Host IP set." : "Direct Host IP cleared.");
-    }
+
     rows::end();
 }
 
@@ -2267,9 +2241,14 @@ void system_tab(MenuContext& c, const Labels& l) {
     Settings& s = c.settings;
     rows::begin("##system", c.height);
     rows::section(l.system);
-    const int lang = std::clamp(s.language, 0, 12);
+    const int lang = std::clamp(s.language, 0, 13);
     if (rows::choice(kCommon[lang][11], &s.language, kLanguageNames, int(std::size(kLanguageNames)), kDefaults.language, translated_desc(desc::language, lang)))
         settings_changed(true);
+    const int game_lang_count = overlay::game_version() == "1.2.1" ? int(std::size(kGameLanguageNames)) : 16;
+    if (rows::choice(l.game_language, &s.game_language, kGameLanguageNames, game_lang_count,
+                     kDefaults.game_language, translated_desc(desc::game_language, lang)))
+        settings_changed(true), ui::notify(l.game_language_restart);
+    rows::page_note(l.game_language_restart);
     const char* theme_names[5] = {};
     for (int i = 0; i < ui::theme_count() && i < 5; ++i) theme_names[i] = ui::theme_name(i);
     if (rows::choice(kExtraUiText[lang].style_color, &s.theme, theme_names, ui::theme_count(), kDefaults.theme,
@@ -2281,7 +2260,12 @@ void system_tab(MenuContext& c, const Labels& l) {
         settings_changed(true);
     if (rows::toggle(l.low_vram, &s.low_vram_profile, kDefaults.low_vram_profile, translated_desc(desc::low_vram, lang)))
         settings_changed(true), ui::notify(l.restart_low_vram);
-    static constexpr const char* kDiscordDesc[13] = {
+    if (rows::toggle(lang == 13 ? "Pré-compilar shaders ao iniciar" : "Precompile shaders on launch",
+                     &s.shader_precompile, kDefaults.shader_precompile,
+                     lang == 13 ? "Opcional (desligado por padrão). Compila antecipadamente os shaders Vulkan ao iniciar o jogo (ou use o botão no Launcher)."
+                                : "Optional (off by default). Pre-warms Vulkan shader pipelines at startup when shader_programs.bin is present (or run manually in Launcher)."))
+        settings_changed(true);
+    static constexpr const char* kDiscordDesc[14] = {
         "Show Super Mario Bros. Wonder activity on Discord.",
         "Mostra su Discord a cosa stai giocando in Super Mario Bros. Wonder.",
         "Zeigt deine Super Mario Bros. Wonder-Aktivität auf Discord an.",
@@ -2295,14 +2279,16 @@ void system_tab(MenuContext& c, const Labels& l) {
         "Toont je Super Mario Bros. Wonder-activiteit op Discord.",
         "在 Discord 上显示《超级马力欧兄弟 惊奇》的游玩状态。",
         "在 Discord 上顯示《超級瑪利歐兄弟 驚奇》的遊玩狀態。",
+        "Exibe sua atividade de Super Mario Bros. Wonder no Discord.",
     };
     const char* discord_desc = (std::strcmp(nx::game::kInfo.id, "mps") == 0)
-                                   ? "Show Mario Party Superstars activity on Discord."
+                                   ? (lang == 13 ? "Exibe sua atividade de Mario Party Superstars no Discord."
+                                                 : "Show Mario Party Superstars activity on Discord.")
                                    : kDiscordDesc[lang];
     if (rows::toggle("Discord Rich Presence", &s.discord_rpc, kDefaults.discord_rpc, discord_desc))
         settings_changed(true);
     {
-        constexpr const char* kBgPauseText[13][2] = {
+        constexpr const char* kBgPauseText[14][2] = {
             {"Pause in background", "Automatically pauses the game and audio when the window loses focus or is minimized."},
             {"Pausa in background", "Mette automaticamente in pausa il gioco e l'audio quando la finestra perde il focus o è minimizzata."},
             {"Im Hintergrund pausieren", "Pausiert Spiel und Audio automatisch, wenn das Fenster den Fokus verliert oder minimiert wird."},
@@ -2316,12 +2302,13 @@ void system_tab(MenuContext& c, const Labels& l) {
             {"Pauzeren op achtergrond", "Pauzeert het spel en geluid automatisch wanneer het venster de focus verliest of wordt geminimaliseerd."},
             {"后台暂停", "窗口失去焦点或最小化时自动暂停游戏和音频。"},
             {"背景暫停", "視窗失去焦點或最小化時自動暫停遊戲與音訊。"},
+            {"Pausar em segundo plano", "Pausa automaticamente o jogo e o áudio quando a janela perde o foco ou é minimizada."},
         };
         if (rows::toggle(kBgPauseText[lang][0], &s.pause_in_background, kDefaults.pause_in_background, kBgPauseText[lang][1]))
             settings_changed(true);
     }
     {
-        constexpr const char* kBgPadText[13][2] = {
+        constexpr const char* kBgPadText[14][2] = {
             {"Ignore controller in background", "Ignores controller input while the game window is out of focus."},
             {"Ignora controller in background", "Ignora gli input del controller quando la finestra di gioco non è in primo piano."},
             {"Controller im Hintergrund ignorieren", "Ignoriert Controller-Eingaben, wenn das Spielfenster keinen Fokus hat."},
@@ -2335,12 +2322,13 @@ void system_tab(MenuContext& c, const Labels& l) {
             {"Controller op achtergrond negeren", "Negeert controllerinvoer zolang het spelvenster geen focus heeft."},
             {"后台忽略手柄输入", "游戏窗口失去焦点时忽略手柄输入。"},
             {"背景忽略控制器輸入", "遊戲視窗失去焦點時忽略控制器輸入。"},
+            {"Ignorar controle em segundo plano", "Ignora comandos do controle enquanto a janela do jogo está fora de foco."},
         };
         if (rows::toggle(kBgPadText[lang][0], &s.ignore_pad_in_background, kDefaults.ignore_pad_in_background, kBgPadText[lang][1]))
             settings_changed(true);
     }
     {
-        constexpr const char* kFolderActionsText[13][4] = {
+        constexpr const char* kFolderActionsText[14][4] = {
             {"Open data folder", "Opens the active data folder (saves, nx.log, mods) in your file manager.",
              "Open screenshots folder", "Opens the folder where F2 PNG screenshots are saved."},
             {"Apri cartella dati", "Apre la cartella dati attiva (salvataggi, log nx.log, mod).",
@@ -2367,6 +2355,8 @@ void system_tab(MenuContext& c, const Labels& l) {
              "打开截图文件夹", "打开保存 F2 PNG 截图的文件夹。"},
             {"開啟資料夾", "在檔案總管中開啟目前資料夾（存檔、nx.log、Mod）。",
              "開啟截圖資料夾", "開啟儲存 F2 PNG 截圖的資料夾。"},
+            {"Abrir pasta de dados", "Abre a pasta de dados ativa (saves, nx.log, mods) no explorador de arquivos.",
+             "Abrir pasta de capturas", "Abre a pasta onde ficam as capturas de tela PNG (F2)."},
         };
         const char* open_data_label = kFolderActionsText[lang][0];
         const char* open_data_desc = kFolderActionsText[lang][1];
@@ -2386,6 +2376,7 @@ void system_tab(MenuContext& c, const Labels& l) {
         if (rows::action(rlabel, "", kExtraUiText[lang].reset_tab_desc)) {
             s.language = kDefaults.language, s.theme = kDefaults.theme;
             s.memory_limit_gb = kDefaults.memory_limit_gb, s.low_vram_profile = kDefaults.low_vram_profile;
+            s.shader_precompile = kDefaults.shader_precompile;
             s.discord_rpc = kDefaults.discord_rpc, s.pause_in_background = kDefaults.pause_in_background;
             s.ignore_pad_in_background = kDefaults.ignore_pad_in_background;
             ui::set_theme(s.theme);
@@ -2469,7 +2460,7 @@ struct SpeedrunLabels {
         *size_desc, *color_label, *color_desc, *online_warning;
 };
 
-constexpr SpeedrunLabels kSpeedrunLabels[13] = {
+constexpr SpeedrunLabels kSpeedrunLabels[14] = {
     {"Course Timer", "Course timer",
      "Automatically starts a Wonder-styled timer when you enter a course and resets it on exit or restart.",
      "Timer mode", "Choose In-Game Time (IGT, pauses in menu), Real Time (RTA), or both.",
@@ -2561,9 +2552,16 @@ constexpr SpeedrunLabels kSpeedrunLabels[13] = {
      "計時器大小", "調整螢幕上關卡計時器的顯示大小。",
      "計時器顏色", "選擇計時器數字的顏色。",
      "Nextendo Online 已啟用。請在 Network 分頁中停用 Nextendo Online 以啟用 Speedrun 選項。"},
+    {"Cronômetro de Fase", "Cronômetro de fase",
+     "Inicia automaticamente um cronômetro ao entrar na fase e zera ao sair.",
+     "Modo do cronômetro", "Escolha Tempo de Jogo (IGT, pausa no menu), Tempo Real (RTA) ou ambos.",
+     "Posição do cronômetro", "Onde na tela o cronômetro é exibido.",
+     "Tamanho do cronômetro", "Ajusta o tamanho do cronômetro na tela.",
+     "Cor do cronômetro", "Escolha a cor dos números do cronômetro.",
+     "Nextendo Online ativo. Desative na aba Network para usar opções de Speedrun."},
 };
 
-constexpr const char* kSpeedrunPositions[13][6] = {
+constexpr const char* kSpeedrunPositions[14][6] = {
     {"Top left", "Top center", "Top right", "Bottom left", "Bottom center", "Bottom right"},
     {"In alto a sinistra", "In alto al centro", "In alto a destra", "In basso a sinistra", "In basso al centro", "In basso a destra"},
     {"Oben links", "Oben Mitte", "Oben rechts", "Unten links", "Unten Mitte", "Unten rechts"},
@@ -2577,9 +2575,10 @@ constexpr const char* kSpeedrunPositions[13][6] = {
     {"Linksboven", "Middenboven", "Rechtsboven", "Linksonder", "Middenonder", "Rechtsonder"},
     {"左上", "中上", "右上", "左下", "中下", "右下"},
     {"左上", "中上", "右上", "左下", "中下", "右下"},
+    {"Sup. esquerdo", "Sup. centro", "Sup. direito", "Inf. esquerdo", "Inf. centro", "Inf. direito"},
 };
 
-constexpr const char* kSpeedrunSizes[13][4] = {
+constexpr const char* kSpeedrunSizes[14][4] = {
     {"Small", "Normal", "Large", "Extra large"},
     {"Piccolo", "Normale", "Grande", "Molto grande"},
     {"Klein", "Normal", "Groß", "Sehr groß"},
@@ -2593,9 +2592,10 @@ constexpr const char* kSpeedrunSizes[13][4] = {
     {"Klein", "Normaal", "Groot", "Extra groot"},
     {"小", "标准", "大", "超大"},
     {"小", "標準", "大", "特大"},
+    {"Pequeno", "Normal", "Grande", "Extra grande"},
 };
 
-constexpr const char* kSpeedrunColors[13][6] = {
+constexpr const char* kSpeedrunColors[14][6] = {
     {"White", "Gold", "Cyan", "Green", "Red", "Pink"},
     {"Bianco", "Oro", "Ciano", "Verde", "Rosso", "Rosa"},
     {"Weiß", "Gold", "Cyan", "Grün", "Rot", "Rosa"},
@@ -2609,9 +2609,11 @@ constexpr const char* kSpeedrunColors[13][6] = {
     {"Wit", "Goud", "Cyaan", "Groen", "Rood", "Roze"},
     {"白色", "金色", "青色", "绿色", "红色", "粉色"},
     {"白色", "金色", "青色", "綠色", "紅色", "粉色"},
+    {"Branco", "Dourado", "Ciano", "Verde", "Vermelho", "Rosa"},
 };
 
-constexpr const char* kSpeedrunModes[13][3] = {
+constexpr const char* kSpeedrunModes[14][3] = {
+    {"IGT", "RTA", "IGT + RTA"},
     {"IGT", "RTA", "IGT + RTA"},
     {"IGT", "RTA", "IGT + RTA"},
     {"IGT", "RTA", "IGT + RTA"},
@@ -2629,7 +2631,7 @@ constexpr const char* kSpeedrunModes[13][3] = {
 
 void speedrun_tab(MenuContext& c) {
     Settings& s = c.settings;
-    const int lang = std::clamp(s.language, 0, 12);
+    const int lang = std::clamp(s.language, 0, 13);
     const SpeedrunLabels& sl = kSpeedrunLabels[lang];
     const bool online_on = nextendo::status().enabled;
     rows::begin("##speedrun", c.height);
@@ -2675,7 +2677,7 @@ struct DebugLabels {
     const char* note;
 };
 
-constexpr DebugLabels kDebugLabels[13] = {
+constexpr DebugLabels kDebugLabels[14] = {
     // 0: English
     {"Debug",
      "Input & Replay",
@@ -2793,11 +2795,20 @@ constexpr DebugLabels kDebugLabels[13] = {
      "詳細追蹤日誌 (NX_TRACE)",
      "即時將檔案系統、IPC、SVC 與 HLE 呼叫追蹤寫入 nx.log（等同於 NX_TRACE=1）。有助於排查卡頓或錯誤，會帶來些許效能開銷。",
      "除錯開關立即生效。輸入錄製與追蹤日誌僅於目前工作階段有效，重啟後重置。"},
+    // 13: Português (Brasil)
+    {"Debug",
+     "Entradas e Replay",
+     "Gravar comandos do controle",
+     "Grava todos os botões e analógicos em <pasta de dados>/input_record.txt (igual a NX_INPUT_RECORD=1) para reprodução com NX_INPUT_SCRIPT. Desligar salva e fecha o arquivo.",
+     "Diagnóstico",
+     "Log detalhado (NX_TRACE)",
+     "Grava chamadas detalhadas de arquivos, IPC, SVC e HLE em nx.log em tempo real (igual a NX_TRACE=1). Útil para investigar travamentos.",
+     "As opções de debug aplicam na hora e resetam ao reiniciar o jogo."},
 };
 
 void debug_tab(MenuContext& c) {
     Settings& s = c.settings;
-    const int lang = std::clamp(s.language, 0, 12);
+    const int lang = std::clamp(s.language, 0, 13);
     const DebugLabels& dl = kDebugLabels[lang];
     rows::begin("debug", c.height);
 
@@ -2841,7 +2852,7 @@ const char* const* menu_language_names() { return kLanguageNames; }
 void draw_menu(MenuContext& c) {
     Settings& s = c.settings;
     ui::set_theme(s.theme);
-    const Labels& l = kLabels[std::clamp(s.language, 0, 12)];
+    const Labels& l = kLabels[std::clamp(s.language, 0, 13)];
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const float k = std::clamp(c.height / 1080.0f, 0.5f, 3.0f);
     // Modern minimalist window: up to 1480 px wide at 1080 p, rising subtly as it fades in.
@@ -2890,7 +2901,7 @@ void draw_menu(MenuContext& c) {
 
     const bool mps = is_mps_game();
     const int tab_count = mps ? 7 : kTabs;
-    const char* dbg_tab = kDebugLabels[std::clamp(s.language, 0, 12)].tab;
+    const char* dbg_tab = kDebugLabels[std::clamp(s.language, 0, 13)].tab;
     const char* names[kTabs] = {l.video, l.audio, l.controls,
                                 mps ? "Online" : l.overlay,
                                 mps ? l.overlay : l.system,

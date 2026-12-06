@@ -44,6 +44,7 @@ bool consume_pad_capture(int& out_slot, int& out_action, int& out_phys);
 // overlay_progress.cpp: the startup shader-compile screen (shader_progress in overlay.h feeds it)
 bool progress_wanted();
 void draw_progress(float height);
+void request_progress_cancel();
 
 // overlay_vk.cpp: upload/free an RGBA8 image for ImGui rendering (returns ImTextureID as uint64_t, 0 on failure)
 uint64_t vk_upload_rgba_texture(const uint8_t* rgba, int w, int h);

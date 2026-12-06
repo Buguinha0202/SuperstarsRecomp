@@ -20,6 +20,7 @@ namespace {
 std::atomic<uint64_t> g_done{0}, g_total{0};
 std::atomic<int> g_kind{0};
 std::atomic<bool> g_visible{false};
+std::atomic<bool> g_cancel_requested{false};
 std::atomic<uint64_t> g_started_ns{0};   // the first visible call of this run
 std::atomic<uint64_t> g_finished_ns{0};  // when it ended (the fade-out runs from here)
 constexpr double kFadeSeconds = 0.6;
@@ -30,9 +31,20 @@ double since(uint64_t t_ns) { return t_ns ? double(plat::monotonic_ns() - t_ns) 
 
 void shader_progress(uint64_t done, uint64_t total, bool visible, int kind) {
     g_done = done, g_total = total, g_kind = kind;
-    if (visible && !g_visible) g_started_ns = plat::monotonic_ns(), g_finished_ns = 0;
+    if (visible && !g_visible) {
+        g_cancel_requested = false;
+        g_started_ns = plat::monotonic_ns(), g_finished_ns = 0;
+    }
     if (!visible && g_visible) g_finished_ns = plat::monotonic_ns();
     g_visible = visible;
+}
+
+void request_progress_cancel() {
+    if (g_visible.load()) g_cancel_requested = true;
+}
+
+bool progress_cancel_requested() {
+    return g_cancel_requested.load(std::memory_order_relaxed);
 }
 
 bool progress_wanted() {
@@ -81,11 +93,17 @@ void draw_progress(float height) {
 
     ImFont* tf = ui::title();
     ImFont* bf = ui::body();
-    const char* title = g_kind == 0 ? "Compiling shaders" : "Preparing pipelines";
+    const bool pt = menu_language() == 13;
+    const char* title =
+        pt ? (g_kind == 0 ? "Compilando shaders" : "Preparando pipelines")
+           : (g_kind == 0 ? "Compiling shaders" : "Preparing pipelines");
     const char* const notes[] = {
-        g_kind == 0 ? "Translating Switch shaders into Vulkan pipelines for your GPU to prevent in-game stutter."
-                    : "Warming up graphics pipelines for your current GPU, driver, and video settings.",
-        "Cached on disk so future launches start faster; the game starts automatically when done."};
+        pt ? (g_kind == 0 ? "Traduzindo shaders do Switch para Vulkan na sua GPU para evitar engasgos no jogo."
+                          : "Preparando os pipelines gráficos para sua GPU, driver e configurações de vídeo.")
+           : (g_kind == 0 ? "Translating Switch shaders into Vulkan pipelines for your GPU to prevent in-game stutter."
+                          : "Warming up graphics pipelines for your current GPU, driver, and video settings."),
+        pt ? "Pressione Esc para cancelar (o progresso compilado fica salvo em cache)."
+           : "Press Esc to cancel (compiled progress is saved to cache)."};
     const float tfs = 52 * k, sfs = 26 * k, line_h = bf->CalcTextSizeA(sfs, FLT_MAX, 0, "A").y;
     const ImVec2 ts = tf->CalcTextSizeA(tfs, FLT_MAX, 0, title);
     float pw = std::min(ds.x * 0.6f, 900 * k);

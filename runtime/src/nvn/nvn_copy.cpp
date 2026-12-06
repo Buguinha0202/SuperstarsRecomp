@@ -11,6 +11,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <set>
+
+#include <nx/game.h>
 
 #include "nvn_pipeline.h"
 #include "nvn_vk.h"
@@ -95,14 +98,27 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
         int32_t b = scaled_origin(origin + extent, scale);
         return std::max(1, b - a);
     };
-    const float sx_scale = src->render_scale * (src->uw ? uw_factor() : 1.0f);
-    const float dx_scale = dst->render_scale * (dst->uw ? uw_factor() : 1.0f);
+    const uint32_t src_mip_w = std::max(1u, src->width >> sl);
+    const uint32_t src_mip_h = std::max(1u, src->height >> sl);
+    const uint32_t dst_mip_w = std::max(1u, dst->width >> dl);
+    const uint32_t dst_mip_h = std::max(1u, dst->height >> dl);
+    const float sx_scale = src->uw ? (float(src->width) / float(std::max(1u, src->logical_width))) : src->render_scale;
+    const float dx_scale = dst->uw ? (float(dst->width) / float(std::max(1u, dst->logical_width))) : dst->render_scale;
     int32_t sx = scaled_origin(info.src[0], sx_scale), sy = scaled_origin(info.src[1], src->render_scale);
     int32_t dx = scaled_origin(info.dst[0], dx_scale), dy = scaled_origin(info.dst[1], dst->render_scale);
     int32_t sw = scaled_extent(info.src[0], std::max(info.src[3], 1), sx_scale);
     int32_t sh = scaled_extent(info.src[1], std::max(info.src[4], 1), src->render_scale);
     int32_t dw = scaled_extent(info.dst[0], std::max(info.dst[3], 1), dx_scale);
     int32_t dh = scaled_extent(info.dst[1], std::max(info.dst[4], 1), dst->render_scale);
+    sx = std::clamp(sx, 0, int32_t(src_mip_w));
+    sy = std::clamp(sy, 0, int32_t(src_mip_h));
+    sw = std::min(sw, int32_t(src_mip_w) - sx);
+    sh = std::min(sh, int32_t(src_mip_h) - sy);
+    dx = std::clamp(dx, 0, int32_t(dst_mip_w));
+    dy = std::clamp(dy, 0, int32_t(dst_mip_h));
+    dw = std::min(dw, int32_t(dst_mip_w) - dx);
+    dh = std::min(dh, int32_t(dst_mip_h) - dy);
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
     if (same) {
         // One subresource and layer range, and the rectangles (and 3D slices) meet: Vulkan forbids it, dropped.
         bool overlap = ss.mipLevel == ds.mipLevel &&
@@ -174,6 +190,7 @@ struct ClearTexInfo {
 
 template <uint32_t Kind>
 void ClearTextureImpl(CPU& c) {
+    uw_relax_mps_frustums();
     // (cmd, dstTexture, dstView, dstRegion, color, mask)
     ClearTexInfo info;
     info.view = read_view(c, c.x[2]);
@@ -247,7 +264,7 @@ void replay_clear_texture(VkCommandBuffer cb, const Cmd& c, const CmdList& list)
                                                                        : dst->layers - base_layer));
     uint32_t lw = std::max(1u, dst->width >> base_level);
     uint32_t lh = std::max(1u, dst->height >> base_level);
-    const float sx_scale = dst->render_scale * (dst->uw ? uw_factor() : 1.0f);
+    const float sx_scale = dst->uw ? (float(dst->width) / float(std::max(1u, dst->logical_width))) : dst->render_scale;
     int32_t rx = info.has_region ? int32_t(std::lround(info.region[0] * sx_scale)) : 0;
     int32_t ry = info.has_region ? int32_t(std::lround(info.region[1] * dst->render_scale)) : 0;
     uint32_t rw = info.has_region ? uint32_t(std::max(1, int32_t(std::lround((info.region[0] + info.region[3]) * sx_scale)) - rx)) : lw;
@@ -262,6 +279,32 @@ void replay_clear_texture(VkCommandBuffer cb, const Cmd& c, const CmdList& list)
     bool all_channels = (c.mask & 0xF) == 0xF;
     VkClearColorValue cv{};
     std::memcpy(&cv, info.color_bits, 16);
+    static const bool mps_game = nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0;
+    if (mps_game && uw_on() && dst->uw && info.kind == 0) {
+        const float r = cv.float32[0], g = cv.float32[1], b = cv.float32[2];
+        const Texture* tex = get<Texture>(c.a[0]);
+        const bool nd_default_grey =
+            std::fabs(r - 0.25f) < 0.01f && std::fabs(g - 0.25f) < 0.01f && std::fabs(b - 0.25f) < 0.01f;
+        const bool final_target =
+            tex && (tex->window || dst->format == VK_FORMAT_R8G8B8A8_SRGB || dst->format == VK_FORMAT_B8G8R8A8_SRGB);
+        const bool neutral_grey = std::fabs(r - g) < 0.02f && std::fabs(g - b) < 0.02f && r > 0.005f && r < 0.75f;
+        if (nd_default_grey || (final_target && neutral_grey)) {
+            static std::set<std::string> seen_clear_tex;
+            if (seen_clear_tex.size() < 5) {
+                char desc[128];
+                std::snprintf(desc, sizeof desc, "%ux%u:f%d:w%u:%.3f,%.3f,%.3f", dst->logical_width,
+                              dst->logical_height, int(dst->format), unsigned(tex && tex->window), r, g, b);
+                if (seen_clear_tex.insert(desc).second)
+                    log("nvn: uw clear_texture grey->black %ux%u fmt=%d win=%u (%.3f,%.3f,%.3f)",
+                        dst->logical_width, dst->logical_height, int(dst->format), unsigned(tex && tex->window),
+                        r, g, b);
+            }
+            cv.float32[0] = 0.0f;
+            cv.float32[1] = 0.0f;
+            cv.float32[2] = 0.0f;
+            std::memcpy(info.color_bits, cv.float32, sizeof cv.float32);
+        }
+    }
 
     if (whole && all_channels) {
         transition(cb, *dst, VK_IMAGE_LAYOUT_GENERAL);

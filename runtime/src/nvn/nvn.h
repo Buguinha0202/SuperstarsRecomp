@@ -297,6 +297,8 @@ uint32_t vk_block_bytes(VkFormat format);
 // NVN enums -> Vulkan (nvn_enums.cpp).
 VkBlendFactor vk_blend_factor(uint32_t f);
 VkBlendOp vk_blend_op(uint32_t e);
+bool vk_advanced_blend_op(uint32_t adv_mode, VkBlendOp& out, bool* is_khr_subset = nullptr);
+VkBlendOverlapEXT vk_advanced_blend_overlap(uint32_t overlap);
 VkCompareOp vk_compare(uint32_t f);
 VkStencilOp vk_stencil_op(uint32_t op);
 VkCullModeFlags vk_cull(uint32_t face);
@@ -355,6 +357,7 @@ struct VertexStream {
 };
 struct BlendTarget {
     uint32_t target = 0, src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0, eq_rgb = 0, eq_a = 0;
+    uint8_t adv_mode = 0, adv_overlap = 0, adv_premult_src = 1, adv_norm_dst = 1;
 };
 struct ColorStateInfo {
     uint8_t blend_enable[8] = {};

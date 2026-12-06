@@ -271,6 +271,147 @@ void uw_cameras(uint64_t present) {
     if (valid < g_cams.size() || valid < 16) g_cam_rescan_needed.store(true, std::memory_order_release);
 }
 
+namespace {
+
+struct MpsVolSnap {
+    static constexpr size_t kCap = 2048;
+    uint64_t vols[kCap];
+    std::atomic<uint32_t> count{0};
+};
+MpsVolSnap g_mps_snaps[2];
+std::atomic<uint32_t> g_mps_snap_idx{0};
+
+constexpr size_t kMpsRegCap = 512;
+uint64_t g_mps_reg_vols[kMpsRegCap];
+std::atomic<uint32_t> g_mps_reg_count{0};
+std::mutex g_mps_reg_lock;  // taken ONLY on first-ever insertion of a new vol
+
+inline bool valid_plane0_normal(uint64_t vol) {
+    const float* pn = reinterpret_cast<const float*>(vol + 0x20);
+    const float len2 = pn[0] * pn[0] + pn[1] * pn[1] + pn[2] * pn[2];
+    return std::isfinite(len2) && len2 >= 0.90f && len2 <= 1.10f;
+}
+
+inline void relax_mps_vol(uint64_t vol, uint64_t lo, uint64_t hi) {
+    if (vol < lo || vol + 0xe8 > hi) return;
+    if (ld<uint32_t>(vol + 0xe0) == 6u && ld<uint32_t>(vol + 0xe4) == 0u && valid_plane0_normal(vol)) {
+        st<uint32_t>(vol + 0xe0, 0u);
+        static std::atomic<bool> logged_relax{false};
+        if (!logged_relax.exchange(true, std::memory_order_relaxed))
+            log("nvn: ultrawide: relaxed moving MPS camera ViewVolume %llx", (unsigned long long)vol);
+    }
+}
+
+inline bool is_mps_camera_with_vol_at(const uint32_t* p) {
+    const uint32_t asp = p[0];
+    if (asp != 0x3fe38e39u && asp != 0x3fe38e38u && asp != 0x3fe38e3au) return false;
+    if (p[2] > 4u || p[3] != 0u || p[4] != 0u) return false;
+    if ((p[61] != 6u && p[61] != 0u) || p[62] != 0u) return false;
+    auto as_f = [](uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; };
+    const float near_z = as_f(p[-3]);
+    const float far_z = as_f(p[-2]);
+    const float fovy = as_f(p[1]);
+    if (!std::isfinite(near_z) || !std::isfinite(far_z) || !std::isfinite(fovy)) return false;
+    if (!(near_z > 0.0001f && near_z < 5000.0f && far_z > near_z && far_z <= 1000000.0f &&
+          fovy >= 0.05f && fovy <= 2.8f))
+        return false;
+    const float nx = as_f(p[13]), ny = as_f(p[14]), nz = as_f(p[15]);
+    const float len2 = nx * nx + ny * ny + nz * nz;
+    return std::isfinite(len2) && len2 >= 0.90f && len2 <= 1.10f;
+}
+
+uint32_t mps_vol_scan(bool throttled, uint32_t& seen6_out, double& ms_out) {
+    const uint64_t t0 = plat::monotonic_ns();
+    const uint64_t lo = kHeapBase, hi = kHeapBase + heap_size();
+    const uint32_t cur = g_mps_snap_idx.load(std::memory_order_acquire);
+    MpsVolSnap& back = g_mps_snaps[1u - cur];
+    uint32_t found_count = 0;
+    uint32_t seen6 = 0;
+    constexpr uint64_t kChunkBytes = 32ull << 20;
+    for (uint64_t base = lo; base + 0x100 <= hi; base += kChunkBytes) {
+        const uint64_t chunk_hi = std::min(hi, base + kChunkBytes);
+        const uint64_t start = std::max(base, lo + 12);
+        if (chunk_hi >= start + 0xfc) {
+            const uint64_t end = chunk_hi - 0xfc;
+            for (uint64_t a = start; a <= end; a += 4) {
+                const uint32_t v = *reinterpret_cast<const uint32_t*>(a);
+                if (v != 0x3fe38e39u && v != 0x3fe38e38u && v != 0x3fe38e3au) continue;
+                const uint32_t* p = reinterpret_cast<const uint32_t*>(a);
+                if (is_mps_camera_with_vol_at(p)) {
+                    if (p[61] == 6u) ++seen6;
+                    if (found_count < MpsVolSnap::kCap) back.vols[found_count++] = a + 0x14;
+                }
+            }
+        }
+        if (throttled && chunk_hi < hi) plat::sleep_ns(2'000'000ll);
+    }
+    back.count.store(found_count, std::memory_order_release);
+    g_mps_snap_idx.store(1u - cur, std::memory_order_release);
+    seen6_out = seen6;
+    ms_out = double(plat::monotonic_ns() - t0) / 1e6;
+    return found_count;
+}
+
+}  // namespace
+
+void uw_register_mps_view_volume(uint64_t vol) {
+    if (!uw_on() || !is_mps_game() || !vol) return;
+    const uint64_t lo = kHeapBase, hi = kHeapBase + heap_size();
+    if (vol < lo || vol + 0xe8 > hi) return;
+    if (ld<uint32_t>(vol + 0xe0) == 6u && ld<uint32_t>(vol + 0xe4) == 0u) st<uint32_t>(vol + 0xe0, 0u);
+    thread_local uint64_t tl_last = 0;
+    if (vol == tl_last) return;
+    const uint32_t n_fast = g_mps_reg_count.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < n_fast; ++i) {
+        if (g_mps_reg_vols[i] == vol) {
+            tl_last = vol;
+            return;
+        }
+    }
+    std::lock_guard lk(g_mps_reg_lock);
+    const uint32_t n = g_mps_reg_count.load(std::memory_order_relaxed);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (g_mps_reg_vols[i] == vol) {
+            tl_last = vol;
+            return;
+        }
+    }
+    if (n < kMpsRegCap) {
+        g_mps_reg_vols[n] = vol;
+        g_mps_reg_count.store(n + 1, std::memory_order_release);
+    }
+    tl_last = vol;
+}
+
+void uw_relax_mps_frustums() {
+    if (!uw_on() || !is_mps_game()) return;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::thread([] {
+            plat::set_thread_name("uw-mps-volscan");
+            int logged = 0;
+            for (;;) {
+                uint32_t seen6 = 0;
+                double scan_ms = 0.0;
+                const uint32_t count = mps_vol_scan(logged > 0, seen6, scan_ms);
+                if (count > 0 && logged < 3) {
+                    ++logged;
+                    const uint32_t reg_n = g_mps_reg_count.load(std::memory_order_acquire);
+                    log("nvn: ultrawide: MPS ViewVolume scan %.1f ms, found %u cameras (%u active6, %u reg)",
+                        scan_ms, count, seen6, reg_n);
+                }
+                plat::sleep_ns(500'000'000ll);
+            }
+        }).detach();
+    });
+    const uint64_t lo = kHeapBase, hi = kHeapBase + heap_size();
+    const uint32_t reg_n = g_mps_reg_count.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < reg_n; ++i) relax_mps_vol(g_mps_reg_vols[i], lo, hi);
+    const MpsVolSnap& snap = g_mps_snaps[g_mps_snap_idx.load(std::memory_order_acquire)];
+    const uint32_t n = snap.count.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < n; ++i) relax_mps_vol(snap.vols[i], lo, hi);
+}
+
 bool g_uw_wide = false;
 
 void uw_span(int32_t& x, int32_t& w, uint32_t extent_w) {

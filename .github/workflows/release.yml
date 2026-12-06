@@ -176,9 +176,15 @@ jobs:
           Native PC static recompilation of **Mario Party Superstars** (v1.0.0 / v1.1.0 / v1.1.1) powered by a Vulkan NVN backend, with built-in HD launcher, Online Lobby & Relay multiplayer, and full **RecompLauncher** support.
 
           ### What's New in v$ver
-          - **Official Public Online Lobby (No VPN / No Port Forwarding):** Added a built-in public **Online Lobby & UDP Relay** server (`77.113.253.141:49153`) pre-configured out of the box! Open **`F1 → Online`** to create a **Public** or **Private** room (6-character code) and play with friends via **Local Play** — works behind NAT/CGNAT with no VPN or port forwarding required.
-          - **Relay Server Hardening (`tools/lobby_server.py`):** Added packet size validation, per-IP/global room limits, and automatic empty/inactive room cleanup.
-          - **Custom Servers, LAN & Direct IP:** You can still edit the `Lobby server` address anytime in `F1 → Online` to host your own relay, or use automatic LAN / Direct Host IP.
+          - **Online Multiplayer Ready Out of the Box (Public Servers, Zero Setup):** Online play is **already working** with built-in public **Online Lobby & UDP Relay** servers pre-configured — **no VPN, no port forwarding, and no prior configuration required**! Just choose **Online Play** in-game (or open **`F1 → Online`**) to join/create **Public** or **Private** rooms with a 6-character code, or use LAN / Direct IP / custom servers.
+          - **Ultrawide (`21:9` / `32:9`) Preview:** Unlocked in the Launcher and `F1 → Display` with Hor+ scaling, fixed water rendering, pure black borders, and zero edge pop-in *(note: moving-camera scenes may still drop to ~40 FPS on older CPUs — full 60 FPS optimization is coming in `v0.5.0` Official)*.
+          - **Graphics & Minigame Fixes:** Fixed Daisy's dress rendering, fixed *Bowser's Big Blast / Detona Bowser* (`nro_hsmg428` NVN Advanced Blend), resolved Issues #2/#3/#4, added Fast-Forward 2.0, and verified all 105 minigame NROs.
+          - **Faster & Safer Launcher / Auto-Updater:** Parallel `BCrypt` SHA-256 file verification, fixed update loop/restart flow, and optional shader pre-compilation (OFF by default, cancellable with `Esc`).
+
+          ### Coming in v0.5.0 Official (in a few hours)
+          - **Ultrawide at Locked 60 FPS:** Eliminating the remaining frustum-culling CPU overhead while keeping zero edge pop-in.
+          - **DLSS / DLAA & FSR 2 / FSR 3 (Native AA):** Next-gen temporal upscaling & anti-aliasing.
+          - **Final Release Polish.**
 
           ### Core Features
           - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames (**v1.0.0, v1.1.0, and v1.1.1**).

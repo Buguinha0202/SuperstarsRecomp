@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -62,10 +63,14 @@ const Font& font(uint32_t type) {
     candidates.push_back("C:/Windows/Fonts/arialuni.ttf");
     candidates.push_back("C:/Windows/Fonts/arial.ttf");
 #elif defined(__linux__)
-    // Common distribution fonts with wide coverage (Noto, Liberation: Arial's metrics, DejaVu).
+    // Common distribution fonts with wide coverage (Noto, Liberation: Arial's metrics, DejaVu, FreeSans).
     candidates.push_back("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf");
+    candidates.push_back("/usr/share/fonts/noto/NotoSans-Regular.ttf");
     candidates.push_back("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf");
+    candidates.push_back("/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf");
     candidates.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+    candidates.push_back("/usr/share/fonts/TTF/DejaVuSans.ttf");
+    candidates.push_back("/usr/share/fonts/gnu-free/FreeSans.ttf");
 #endif
     std::vector<uint8_t> ttf;
     for (const auto& path : candidates) {
@@ -75,6 +80,24 @@ const Font& font(uint32_t type) {
             break;
         }
     }
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (ttf.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_directory("/usr/share/fonts", ec)) {
+            for (const auto& e : std::filesystem::recursive_directory_iterator(
+                     "/usr/share/fonts", std::filesystem::directory_options::skip_permission_denied, ec)) {
+                if (!e.is_regular_file(ec)) continue;
+                if (e.path().extension() == ".ttf") {
+                    ttf = read_file(e.path().string());
+                    if (!ttf.empty()) {
+                        log("pl: shared font %u <- %s (%zu bytes)", type, e.path().string().c_str(), ttf.size());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+#endif
     if (ttf.empty()) log("pl: no font for shared font %u (put one in %s)", type, root.c_str());
 #if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
     if (type == 5 && !ttf.empty()) {

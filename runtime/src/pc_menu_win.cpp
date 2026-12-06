@@ -33,7 +33,7 @@ constexpr int kResolution[3][4][2] = {
     {{2560, 720}, {3200, 900}, {3840, 1080}, {5120, 1440}},
 };
 constexpr int kInternalOrder[10] = {0, 9, 8, 7, 1, 2, 3, 4, 5, 6};
-constexpr const wchar_t* kInternalResolution[13][10] = {
+constexpr const wchar_t* kInternalResolution[14][10] = {
     {L"Original / Dynamic", L"640 x 360", L"854 x 480", L"960 x 540", L"1280 x 720", L"1600 x 900", L"1920 x 1080", L"2560 x 1440", L"3840 x 2160", L"Native (screen)"},
     {L"Originale / dinamica", L"640 x 360", L"854 x 480", L"960 x 540", L"1280 x 720", L"1600 x 900", L"1920 x 1080", L"2560 x 1440", L"3840 x 2160", L"Nativa (schermo)"},
     {L"Original / Dynamisch", L"640 x 360", L"854 x 480", L"960 x 540", L"1280 x 720", L"1600 x 900", L"1920 x 1080", L"2560 x 1440", L"3840 x 2160", L"Nativ (Bildschirm)"},
@@ -47,8 +47,9 @@ constexpr const wchar_t* kInternalResolution[13][10] = {
     {L"Origineel / dynamisch", L"640 x 360", L"854 x 480", L"960 x 540", L"1280 x 720", L"1600 x 900", L"1920 x 1080", L"2560 x 1440", L"3840 x 2160", L"Schermresolutie"},
     {L"原始 / 动态", L"640 x 360", L"854 x 480", L"960 x 540", L"1280 x 720", L"1600 x 900", L"1920 x 1080", L"2560 x 1440", L"3840 x 2160", L"屏幕原生"},
     {L"原始 / 動態", L"640 x 360", L"854 x 480", L"960 x 540", L"1280 x 720", L"1600 x 900", L"1920 x 1080", L"2560 x 1440", L"3840 x 2160", L"螢幕原生"},
+    {L"Original / Dinâmica", L"640 x 360", L"854 x 480", L"960 x 540", L"1280 x 720", L"1600 x 900", L"1920 x 1080", L"2560 x 1440", L"3840 x 2160", L"Nativa (tela)"},
 };
-constexpr const wchar_t* kLanguageNames[] = {L"English", L"Italiano", L"Deutsch", L"Français", L"Español", L"한국어", L"日本語", L"العربية", L"Русский", L"Türkçe", L"Nederlands", L"简体中文", L"繁體中文"};
+constexpr const wchar_t* kLanguageNames[] = {L"English", L"Italiano", L"Deutsch", L"Français", L"Español", L"한국어", L"日本語", L"العربية", L"Русский", L"Türkçe", L"Nederlands", L"简体中文", L"繁體中文", L"Português (Brasil)"};
 constexpr const wchar_t* kGameLanguageNames[] = {
     L"English", L"Italiano", L"Deutsch", L"Français", L"Português (Brasil)", L"Español", L"한국어", L"日本語",
     L"Nederlands", L"Русский", L"Simplified Chinese", L"Traditional Chinese",
@@ -85,7 +86,7 @@ struct Labels {
     const wchar_t* restart_low_vram;
 };
 
-constexpr Labels kLabels[13] = {
+constexpr Labels kLabels[14] = {
     {L"Quick Settings", L"F1 or Esc to close", L"Video", L"Audio", L"Controls", L"Overlay", L"Window / output size",
      L"Internal resolution", L"Enable fullscreen", L"Exit fullscreen", L"Always on top: On", L"Always on top: Off",
       L"Game volume", L"Mute audio", L"Unmute audio", L"Game language", L"Restart the game to apply the language.", L"Button layout",
@@ -115,9 +116,14 @@ constexpr Labels kLabels[13] = {
     {L"Snelle instellingen", L"F1 of Esc om te sluiten", L"Beeld", L"Audio", L"Besturing", L"Overlay", L"Venster- / uitvoergrootte", L"Interne resolutie", L"Volledig scherm aan", L"Volledig scherm uit", L"Altijd op voorgrond: aan", L"Altijd op voorgrond: uit", L"Spelvolume", L"Geluid dempen", L"Geluid aan", L"Speltaal", L"Start het spel opnieuw om de taal toe te passen.", L"Knopindeling", L"A: onder     B: rechts", L"A: rechts     B: onder", L"Interne resolutie wordt toegepast na opnieuw starten.", L"FPS-limiet", L"Systeem", L"Geheugenopruimdrempel", L"Laag-VRAM-profiel", L"Start opnieuw om het textuurprofiel toe te passen."},
     {L"快速设置", L"按 F1 或 Esc 关闭", L"视频", L"音频", L"控制", L"性能叠加层", L"窗口 / 输出大小", L"内部解析度", L"开启全屏", L"退出全屏", L"窗口置顶：开", L"窗口置顶：关", L"游戏音量", L"静音", L"取消静音", L"游戏语言", L"重新启动游戏以应用语言。", L"按键布局", L"A：下方     B：右侧", L"A：右侧     B：下方", L"重新启动游戏后应用内部解析度。", L"帧率上限", L"系统", L"内存清理阈值", L"低显存配置", L"重新启动游戏以应用纹理配置。"},
     {L"快速設定", L"按 F1 或 Esc 關閉", L"影片", L"音訊", L"控制", L"效能覆蓋層", L"視窗 / 輸出大小", L"內部解析度", L"開啟全螢幕", L"結束全螢幕", L"視窗置頂：開", L"視窗置頂：關", L"遊戲音量", L"靜音", L"取消靜音", L"遊戲語言", L"重新啟動遊戲以套用語言。", L"按鍵配置", L"A：下方     B：右側", L"A：右側     B：下方", L"重新啟動遊戲後套用內部解析度。", L"影格率上限", L"系統", L"記憶體清理閾值", L"低顯示記憶體設定", L"重新啟動遊戲以套用材質設定。"},
+    {L"Configurações Rápidas", L"F1 ou Esc para fechar", L"Vídeo", L"Áudio", L"Controles", L"Sobreposição", L"Tamanho da janela / saída",
+     L"Resolução interna", L"Ativar tela cheia", L"Sair da tela cheia", L"Sempre no topo: ligado", L"Sempre no topo: desligado",
+     L"Volume do jogo", L"Silenciar áudio", L"Reativar áudio", L"Idioma do jogo", L"Reinicie o jogo para aplicar o idioma.", L"Layout dos botões",
+     L"A: baixo (A / Cruz)     B: direita (B / Círculo)", L"A: direita (B / Círculo)     B: baixo (A / Cruz)",
+     L"A resolução interna aplica após reiniciar o jogo.", L"Limite de FPS", L"Sistema", L"Limite de limpeza de memória", L"Perfil pouca VRAM", L"Reinicie o jogo para aplicar o perfil de texturas."},
 };
 
-constexpr const wchar_t* kOverlayLabels[13][6] = {
+constexpr const wchar_t* kOverlayLabels[14][6] = {
     {L"Metrics overlay", L"FPS", L"1% lows", L"Game speed", L"Frametime graph", L"Overlay position"},
     {L"Overlay metriche", L"FPS", L"Minimi 1%", L"Velocità gioco", L"Grafico frametime", L"Posizione overlay"},
     {L"Metrik-Overlay", L"FPS", L"1%-Tiefstwerte", L"Spieltempo", L"Frametime-Diagramm", L"Overlay-Position"},
@@ -131,13 +137,15 @@ constexpr const wchar_t* kOverlayLabels[13][6] = {
     {L"Prestatie-overlay", L"FPS", L"1%-laagste", L"Spelsnelheid", L"Framet grafiek", L"Overlaypositie"},
     {L"性能叠加层", L"FPS", L"1%低帧", L"游戏速度", L"帧时间图表", L"叠加层位置"},
     {L"效能覆蓋層", L"FPS", L"1%低幀", L"遊戲速度", L"影格時間圖表", L"覆蓋層位置"},
+    {L"Métricas na tela", L"FPS", L"1% mínimos", L"Velocidade do jogo", L"Gráfico de frametime", L"Posição do painel"},
 };
-constexpr const wchar_t* kToggleLabels[13][2] = {
+constexpr const wchar_t* kToggleLabels[14][2] = {
     {L"Off", L"On"}, {L"Disattivo", L"Attivo"}, {L"Aus", L"Ein"}, {L"Désactivé", L"Activé"},
     {L"Desactivado", L"Activado"}, {L"끔", L"켬"}, {L"オフ", L"オン"}, {L"إيقاف", L"تشغيل"},
     {L"Выкл.", L"Вкл."}, {L"Kapalı", L"Açık"}, {L"Uit", L"Aan"}, {L"关", L"开"}, {L"關", L"開"},
+    {L"Desligado", L"Ligado"},
 };
-constexpr const wchar_t* kOverlayPositions[13][4] = {
+constexpr const wchar_t* kOverlayPositions[14][4] = {
     {L"Top left", L"Top right", L"Bottom left", L"Bottom right"},
     {L"In alto a sinistra", L"In alto a destra", L"In basso a sinistra", L"In basso a destra"},
     {L"Oben links", L"Oben rechts", L"Unten links", L"Unten rechts"},
@@ -151,13 +159,14 @@ constexpr const wchar_t* kOverlayPositions[13][4] = {
     {L"Linksboven", L"Rechtsboven", L"Linksonder", L"Rechtsonder"},
     {L"左上", L"右上", L"左下", L"右下"},
     {L"左上", L"右上", L"左下", L"右下"},
+    {L"Superior esquerdo", L"Superior direito", L"Inferior esquerdo", L"Inferior direito"},
 };
-constexpr const wchar_t* kControlHeaders[13][2] = {
+constexpr const wchar_t* kControlHeaders[14][2] = {
     {L"Keyboard", L"Controller"}, {L"Tastiera", L"Controller"}, {L"Tastatur", L"Controller"},
     {L"Clavier", L"Manette"}, {L"Teclado", L"Mando"}, {L"키보드", L"컨트롤러"},
     {L"キーボード", L"コントローラー"}, {L"لوحة المفاتيح", L"وحدة التحكم"},
     {L"Клавиатура", L"Контроллер"}, {L"Klavye", L"Kontrolcü"}, {L"Toetsenbord", L"Controller"},
-    {L"键盘", L"控制器"}, {L"鍵盤", L"控制器"},
+    {L"键盘", L"控制器"}, {L"鍵盤", L"控制器"}, {L"Teclado", L"Controle"},
 };
 constexpr const wchar_t* kControlActions[kPcControlCount] = {
     L"A", L"B", L"X", L"Y", L"L", L"R", L"ZL", L"ZR", L"Plus", L"Minus", L"L Stick", L"R Stick",
@@ -187,7 +196,7 @@ CaptureDevice g_capture_device = CaptureDevice::None;
 int g_capture_action = -1;
 constexpr UINT kCaptureControllerMessage = WM_APP + 41;
 
-const Labels& labels() { return kLabels[std::clamp(g_state.language, 0, 12)]; }
+const Labels& labels() { return kLabels[std::clamp(g_state.language, 0, 13)]; }
 
 void notify(bool persist) {
     if (g_apply) g_apply(g_state, persist);
@@ -255,18 +264,18 @@ void paint_video(HDC dc) {
     for (int i = 0; i < 10; ++i)
         if (kInternalOrder[i] == g_state.internal_resolution) internal_ui = i;
     if (internal_ui == 9) {
-        static constexpr const wchar_t* kNativeLabelW[13] = {
+        static constexpr const wchar_t* kNativeLabelW[14] = {
             L"Native", L"Nativa", L"Nativ", L"Native", L"Nativa", L"네이티브", L"ネイティブ",
-            L"أصلية", L"Экранное", L"Doğal", L"Schermresolutie", L"屏幕原生", L"螢幕原生",
+            L"أصلية", L"Экранное", L"Doğal", L"Schermresolutie", L"屏幕原生", L"螢幕原生", L"Nativa",
         };
         uint32_t dw = 0, dh = 0;
         nx::native_display_size(dw, dh);
         if (!dw || !dh) dw = g_state.width > 0 ? uint32_t(g_state.width) : 1920, dh = g_state.height > 0 ? uint32_t(g_state.height) : 1080;
         wchar_t native_opt[64];
-        std::swprintf(native_opt, 64, L"%ls (%ux%u)", kNativeLabelW[std::clamp(g_state.language, 0, 12)], dw, dh);
+        std::swprintf(native_opt, 64, L"%ls (%ux%u)", kNativeLabelW[std::clamp(g_state.language, 0, 13)], dw, dh);
         paint_arrow(dc, 270, native_opt);
     } else {
-        paint_arrow(dc, 270, kInternalResolution[std::clamp(g_state.language, 0, 12)][internal_ui]);
+        paint_arrow(dc, 270, kInternalResolution[std::clamp(g_state.language, 0, 13)][internal_ui]);
     }
 
     paint_text(dc, text.frame_cap, RECT{44, 300, 385, 328}, RGB(214, 222, 238), 16);
@@ -320,7 +329,7 @@ void paint_controls(HDC dc) {
     rounded(dc, RECT{288, 143, 516, 173}, !standard ? RGB(43, 70, 105) : RGB(35, 43, 61),
             !standard ? RGB(102, 174, 255) : RGB(68, 81, 105), 8);
     paint_text(dc, L"Nintendo", RECT{294, 143, 510, 173}, RGB(238, 243, 252), 13, DT_CENTER);
-    const int language = std::clamp(g_state.language, 0, 12);
+    const int language = std::clamp(g_state.language, 0, 13);
     paint_text(dc, kControlHeaders[language][0], RECT{155, 177, 327, 198}, RGB(177, 194, 218), 12, DT_CENTER);
     paint_text(dc, kControlHeaders[language][1], RECT{331, 177, 515, 198}, RGB(177, 194, 218), 12, DT_CENTER);
     for (size_t i = 0; i < kPcControlCount; ++i) {
@@ -356,7 +365,7 @@ void paint_controls(HDC dc) {
 void paint_overlay_toggle(HDC dc, RECT r, int label_index, bool active) {
     rounded(dc, r, active ? RGB(43, 70, 105) : RGB(35, 43, 61),
             active ? RGB(102, 174, 255) : RGB(68, 81, 105), 9);
-    const int language = std::clamp(g_state.language, 0, 12);
+    const int language = std::clamp(g_state.language, 0, 13);
     paint_text(dc, kOverlayLabels[language][label_index], RECT{r.left + 14, r.top, r.right - 115, r.bottom},
                RGB(230, 235, 245), 15);
     paint_text(dc, kToggleLabels[language][active ? 1 : 0], RECT{r.right - 108, r.top, r.right - 14, r.bottom},
@@ -369,7 +378,7 @@ void paint_overlay(HDC dc) {
     paint_overlay_toggle(dc, RECT{44, 247, 516, 289}, 2, g_state.metric_one_percent_low);
     paint_overlay_toggle(dc, RECT{44, 295, 516, 337}, 3, g_state.metric_game_speed);
     paint_overlay_toggle(dc, RECT{44, 343, 516, 385}, 4, g_state.metric_frametime_graph);
-    const int language = std::clamp(g_state.language, 0, 12);
+    const int language = std::clamp(g_state.language, 0, 13);
     paint_text(dc, kOverlayLabels[language][5], RECT{44, 395, 516, 421}, RGB(214, 222, 238), 15);
     rounded(dc, RECT{44, 426, 516, 470}, RGB(35, 43, 61), RGB(92, 108, 136), 8);
     paint_text(dc, kOverlayPositions[language][std::clamp(g_state.overlay_position, 0, 3)],
@@ -417,7 +426,7 @@ void paint_system(HDC dc) {
     rounded(dc, RECT{44, 397, 516, 443}, g_state.low_vram_profile ? RGB(43, 70, 105) : RGB(35, 43, 61),
             g_state.low_vram_profile ? RGB(102, 174, 255) : RGB(68, 81, 105));
     paint_text(dc, text.low_vram, RECT{58, 397, 394, 443}, RGB(230, 235, 245), 15);
-    paint_text(dc, kToggleLabels[std::clamp(g_state.language, 0, 12)][g_state.low_vram_profile ? 1 : 0],
+    paint_text(dc, kToggleLabels[std::clamp(g_state.language, 0, 13)][g_state.low_vram_profile ? 1 : 0],
                RECT{400, 397, 502, 443}, RGB(145, 207, 255), 14, DT_RIGHT);
     paint_paragraph(dc, L"When ASTC is not supported by the GPU, store decoded ASTC textures as BC3 instead of RGBA8. This can greatly reduce texture memory; image quality may be slightly lower. Restart required.",
                     RECT{48, 455, 510, 520}, RGB(145, 162, 187), 13);
@@ -433,7 +442,7 @@ void paint(HWND h) {
     const Labels& text = labels();
     paint_text(dc, text.title, RECT{32, 26, 365, 68}, RGB(245, 247, 255), 24);
     rounded(dc, RECT{kLanguageLeft, kLanguageTop, kLanguageRight, kLanguageBottom}, RGB(35, 43, 61), RGB(92, 108, 136));
-    paint_text(dc, kLanguageNames[std::clamp(g_state.language, 0, 12)],
+    paint_text(dc, kLanguageNames[std::clamp(g_state.language, 0, 13)],
                RECT{kLanguageLeft + 8, kLanguageTop, kLanguageRight - 28, kLanguageBottom}, RGB(238, 243, 252), 14,
                DT_CENTER);
     paint_text(dc, g_language_dropdown ? L"▴" : L"▾", RECT{kLanguageRight - 28, kLanguageTop,
@@ -463,7 +472,7 @@ void paint(HWND h) {
         }
     }
     if (g_overlay_position_dropdown && g_section == Section::Overlay) {
-        const int language = std::clamp(g_state.language, 0, 12);
+        const int language = std::clamp(g_state.language, 0, 13);
         for (int i = 0; i < 4; ++i) {
             const int top = 472 + i * 27;
             rounded(dc, RECT{44, top, 516, top + 27}, i == g_state.overlay_position ? RGB(52, 84, 126) : RGB(35, 43, 61),
@@ -729,7 +738,7 @@ LRESULT CALLBACK menu_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
 void pc_menu_init(HWND owner, const PcMenuState& state, PcMenuApply apply) {
     g_owner = owner;
     g_state = state;
-    g_state.language = std::clamp(g_state.language, 0, 12);
+    g_state.language = std::clamp(g_state.language, 0, 13);
     g_state.game_language = std::clamp(g_state.game_language, 0, int(std::size(kGameLanguageNames)) - 1);
     g_state.controller_preset = std::clamp(g_state.controller_preset, 0, 1);
     g_state.overlay_position = std::clamp(g_state.overlay_position, 0, 3);

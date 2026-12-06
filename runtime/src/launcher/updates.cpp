@@ -47,6 +47,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <bcrypt.h>
 #include <winhttp.h>
 #else
 #include <sys/wait.h>
@@ -63,6 +64,7 @@
 #include "launcher/update_appimage.h"
 #endif
 #include "overlay/option_rows.h"
+#include "overlay/overlay.h"
 #include "overlay/overlay_ui.h"
 #include "platform.h"
 
@@ -227,14 +229,16 @@ bool http_get(const std::string& url, std::string* body, const fs::path* to, std
     if (!WinHttpCrackUrl(w.c_str(), 0, 0, &uc)) return why = "bad address " + url, false;
     HINTERNET s = WinHttpOpen(L"SuperWonders-Update", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                               WINHTTP_NO_PROXY_BYPASS, 0);
+    if (s) WinHttpSetTimeouts(s, 10000, 10000, 15000, 30000);
     HINTERNET c = s ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
     const bool tls = uc.nScheme == INTERNET_SCHEME_HTTPS;
     HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                          tls ? WINHTTP_FLAG_SECURE : 0)
                     : nullptr;
+    const wchar_t* hdrs =
+        to ? WINHTTP_NO_ADDITIONAL_HEADERS : L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
     DWORD status = 0, size = sizeof status;
-    bool ok = r && WinHttpSendRequest(r, L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
-                                      DWORD(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+    bool ok = r && WinHttpSendRequest(r, hdrs, DWORD(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
               WinHttpReceiveResponse(r, nullptr) &&
               WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                                   &status, &size, WINHTTP_NO_HEADER_INDEX);
@@ -359,6 +363,7 @@ struct State {
     std::string managed;
     UcRelease rel{};
     std::atomic<float> progress{0};
+    std::atomic<bool> running{false};
     std::string step;
     std::thread worker;
     bool auto_check = true;  // launcher.ini update_check
@@ -369,6 +374,12 @@ void set(St st, const std::string& msg = "") {
     std::lock_guard lk(g.lock);
     g.st = st, g.message = msg;
     log("update: %s", msg.empty() ? "state changed" : msg.c_str());
+}
+
+void set_step(const std::string& step, float progress = -1.0f) {
+    std::lock_guard lk(g.lock);
+    g.step = step;
+    if (progress >= 0.0f) g.progress = progress;
 }
 
 // ---- the journal: what moved where, so a cut-off install can be undone ----
@@ -444,8 +455,63 @@ void check_now() {
 // ---- the install ----
 bool sha256_hex(const fs::path& p, char out[65]) {
     uint8_t h[32];
+#if defined(_WIN32)
+    struct ShaAlg {
+        BCRYPT_ALG_HANDLE alg = nullptr;
+        ShaAlg() { BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_HASH_REUSABLE_FLAG); }
+        ~ShaAlg() {
+            if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+        }
+    };
+    struct ThreadHasher {
+        BCRYPT_HASH_HANDLE hash = nullptr;
+        std::vector<uint8_t> buf = std::vector<uint8_t>(256 * 1024);
+        explicit ThreadHasher(BCRYPT_ALG_HANDLE alg) {
+            if (alg) BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, BCRYPT_HASH_REUSABLE_FLAG);
+        }
+        ~ThreadHasher() {
+            if (hash) BCryptDestroyHash(hash);
+        }
+    };
+    static ShaAlg s_alg;
+    thread_local ThreadHasher t_hasher(s_alg.alg);
+    if (t_hasher.hash) {
+        HANDLE hf = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (hf == INVALID_HANDLE_VALUE) return false;
+        bool ok = true;
+        for (;;) {
+            DWORD n = 0;
+            if (!ReadFile(hf, t_hasher.buf.data(), DWORD(t_hasher.buf.size()), &n, nullptr)) {
+                ok = false;
+                break;
+            }
+            if (n == 0) break;
+            if (!BCRYPT_SUCCESS(BCryptHashData(t_hasher.hash, t_hasher.buf.data(), n, 0))) {
+                ok = false;
+                break;
+            }
+        }
+        CloseHandle(hf);
+        if (ok && BCRYPT_SUCCESS(BCryptFinishHash(t_hasher.hash, h, sizeof h, 0))) {
+            static const char kHex[] = "0123456789abcdef";
+            for (int i = 0; i < 32; i++) {
+                out[2 * i] = kHex[h[i] >> 4];
+                out[2 * i + 1] = kHex[h[i] & 15];
+            }
+            out[64] = '\0';
+            return true;
+        }
+        return false;
+    }
+#endif
     if (!uc_sha256_file(str(p).c_str(), h)) return false;
-    for (int i = 0; i < 32; i++) std::snprintf(out + 2 * i, 3, "%02x", h[i]);
+    static const char kHex[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        out[2 * i] = kHex[h[i] >> 4];
+        out[2 * i + 1] = kHex[h[i] & 15];
+    }
+    out[64] = '\0';
     return true;
 }
 
@@ -468,7 +534,7 @@ bool apply_now() {
         if (!allowed_url(rel.zip_url)) return fail("the release's file isn't on GitHub: " + std::string(rel.zip_url));
         std::error_code ec;
         fs::create_directories(work(), ec);
-        g.step = "Downloading", g.progress = 0;
+        set_step("Downloading", 0.0f);
         set(St::Applying, std::string("downloading ") + rel.zip_name);
         static volatile float progress;
         progress = 0;
@@ -493,12 +559,12 @@ bool apply_now() {
     const fs::path archive = work() / rel.zip_name;
 
     // 1. download, check the checksum (and the signature, when there is a release key)
-    g.step = "Downloading", g.progress = 0;
+    set_step("Downloading", 0.0f);
     set(St::Applying, std::string("downloading ") + rel.zip_name);
     if (!allowed_url(rel.zip_url)) return fail("the release's file isn't on GitHub: " + std::string(rel.zip_url));
     std::string why;
     if (!http_get(rel.zip_url, nullptr, &archive, &g.progress, rel.zip_size, why)) return fail("download: " + why);
-    g.step = "Checking", g.progress = 1;
+    set_step("Checking", 1.0f);
     char hex[65];
     if (!sha256_hex(archive, hex) || std::strcmp(hex, rel.digest) != 0)
         return fail("the download doesn't match its checksum: nothing was changed");
@@ -516,7 +582,7 @@ bool apply_now() {
     }
 
     // 2. unpack, and check every file against the release's own list
-    g.step = "Unpacking";
+    set_step("Unpacking");
     if (run_wait({tar_program(), "-xf", str(archive), "-C", str(work() / "staging")}) != 0)
         return fail("couldn't unpack " + std::string(rel.zip_name));
     const fs::path staged = work() / "staging" / "SuperstarsRecomp";
@@ -525,21 +591,55 @@ bool apply_now() {
     char err[256] = "";
     if (!read_text(staged / kManifest, text) || !uc_manifest_parse(text.c_str(), &next, err, sizeof err))
         return fail("the release's file list is missing or wrong: " + std::string(err));
-    g.step = "Checking files";
-    for (int i = 0; i < next.count; i++) {
-        const UcFile& f = next.files[i];
-        const fs::path p = staged / u8(f.path);
-        if (!fs::is_regular_file(p, ec) || fs::file_size(p, ec) != f.size || !sha256_hex(p, hex) ||
-            std::strcmp(hex, f.sha256) != 0) {
-            uc_manifest_free(&next);
-            return fail(std::string("a file in the release doesn't match its list: ") + f.path);
+    set_step("Checking files", 0.0f);
+    {
+        const unsigned hw = std::thread::hardware_concurrency();
+        const unsigned nthreads =
+            next.count < 8 ? 1u : std::min<unsigned>(8u, std::max<unsigned>(2u, hw ? hw : 4u));
+        std::atomic<int> next_i{0};
+        std::atomic<int> done_i{0};
+        std::atomic<bool> bad{false};
+        std::mutex err_mu;
+        std::string bad_path;
+        auto check_worker = [&] {
+            std::error_code lec;
+            char fhex[65];
+            while (!bad.load(std::memory_order_relaxed)) {
+                const int i = next_i.fetch_add(1, std::memory_order_relaxed);
+                if (i >= next.count) break;
+                const UcFile& f = next.files[i];
+                const fs::path p = staged / u8(f.path);
+                if (!fs::is_regular_file(p, lec) || fs::file_size(p, lec) != f.size || !sha256_hex(p, fhex) ||
+                    std::strcmp(fhex, f.sha256) != 0) {
+                    if (!bad.exchange(true, std::memory_order_relaxed)) {
+                        std::lock_guard lk(err_mu);
+                        bad_path = f.path;
+                    }
+                    break;
+                }
+                const int d = done_i.fetch_add(1, std::memory_order_relaxed) + 1;
+                if ((d & 15) == 0 || d == next.count) {
+                    g.progress = float(d) / float(next.count);
+                }
+            }
+        };
+        if (nthreads <= 1) {
+            check_worker();
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(nthreads);
+            for (unsigned t = 0; t < nthreads; ++t) workers.emplace_back(check_worker);
+            for (auto& w : workers) w.join();
         }
-        g.progress = float(i + 1) / float(next.count);
+        if (bad.load(std::memory_order_relaxed)) {
+            uc_manifest_free(&next);
+            return fail(std::string("a file in the release doesn't match its list: ") + bad_path);
+        }
     }
     const bool have_prev = read_text(prog() / kManifest, text) && uc_manifest_parse(text.c_str(), &prev, err, sizeof err);
 
     // 3. the swap, journalled: old files to backup/, new ones into place (files in use are renamed, which Windows allows)
-    g.step = "Installing", g.progress = 0;
+    set_step("Installing", 0.0f);
     std::ofstream journal(journal_path(), std::ios::trunc);
     std::vector<std::string> done;
     auto note = [&](char kind, const std::string& rel_path) {
@@ -595,11 +695,19 @@ bool apply_now() {
 }
 
 void worker(bool apply) {
-    check_now();
+    struct RunningGuard {
+        ~RunningGuard() { g.running = false; }
+    } guard;
+    bool need_check = !apply;
+    if (apply) {
+        std::lock_guard lk(g.lock);
+        need_check = !(g.rel.version[0] && g.rel.zip_url[0]);
+    }
+    if (need_check) check_now();
     bool restart = false;
     {
         std::lock_guard lk(g.lock);
-        apply = apply && g.st == St::Available;
+        apply = apply && (g.st == St::Available || g.st == St::Applying);
     }
     if (apply) restart = apply_now();
     if (restart) {
@@ -612,10 +720,17 @@ void worker(bool apply) {
             return;
         }
 #endif
+        std::error_code rec;
 #if defined(_WIN32)
-        start_detached({str(prog() / "wonder-launcher.exe"), "--config"});
+        SetEnvironmentVariableA("SUPERWONDERS_UPDATE_AS", nullptr);
+        const fs::path exe =
+            fs::is_regular_file(prog() / "mps-launcher.exe", rec) ? (prog() / "mps-launcher.exe") : (prog() / "mps.exe");
+        start_detached({str(exe), "--config"});
 #else
-        start_detached({str(prog() / "wonder"), "--config"});
+        unsetenv("SUPERWONDERS_UPDATE_AS");
+        const fs::path exe =
+            fs::is_regular_file(prog() / "mps-launcher", rec) ? (prog() / "mps-launcher") : (prog() / "mps");
+        start_detached({str(exe), "--config"});
 #endif
         plat::sleep_ns(300'000'000);
         plat::exit_process(0);
@@ -625,9 +740,19 @@ void worker(bool apply) {
 void start(bool apply) {
     {
         std::lock_guard lk(g.lock);
-        if (g.st == St::Checking || g.st == St::Applying || g.st == St::Restarting || g.st == St::Off ||
-            g.st == St::Managed)
+        if (g.running.load() || g.st == St::Checking || g.st == St::Applying || g.st == St::Restarting ||
+            g.st == St::Off || g.st == St::Managed)
             return;
+        g.running = true;
+        if (apply) {
+            g.st = St::Applying;
+            g.step = "Downloading";
+            g.progress = 0.0f;
+            g.message = std::string("starting update to ") + g.rel.version;
+        } else {
+            g.st = St::Checking;
+            g.message = "checking for updates";
+        }
     }
     if (g.worker.joinable()) g.worker.join();
     g.worker = std::thread(worker, apply);
@@ -663,57 +788,91 @@ std::string updates_available_version() {
 
 void page_updates(float k) {
     St st;
-    std::string msg, managed;
+    std::string msg, managed, step;
     UcRelease rel;
     {
         std::lock_guard lk(g.lock);
-        st = g.st, msg = g.message, managed = g.managed, rel = g.rel;
+        st = g.st, msg = g.message, managed = g.managed, step = g.step, rel = g.rel;
     }
+    const bool pt = overlay::menu_language() == 13;
     rows::begin("##updates", ImGui::GetContentRegionAvail().y);
-    rows::section("SuperstarsRecomp Update");
-    rows::action("This version", current_version().c_str(), "The version of SuperstarsRecomp you have.", true);
+    rows::section(pt ? "Atualização do SuperstarsRecomp" : "SuperstarsRecomp Update");
+    rows::action(pt ? "Esta versão" : "This version", current_version().c_str(),
+                 pt ? "A versão atual do SuperstarsRecomp instalada aqui."
+                    : "The version of SuperstarsRecomp you have.",
+                 true);
     switch (st) {
         case St::Off:
             rows::disable_next();
-            rows::action("Updates", "Not set up", "This build has no release repository set (update.ini next to the "
-                                                  "program), so it doesn't check for updates.",
+            rows::action(pt ? "Atualizações" : "Updates", pt ? "Desativado" : "Not set up",
+                         pt ? "Esta compilação não possui repositório definido em update.ini."
+                            : "This build has no release repository set (update.ini next to the program), so it doesn't check for updates.",
                          true);
             break;
         case St::Managed: {
-            const std::string d = managed + " installed this copy of SuperWonders and keeps it up to date, so "
-                                            "SuperWonders Update stays out of its way: two updaters on one folder "
-                                            "would fight over its files.";
+            const std::string d =
+                pt ? (managed + " instalou esta cópia e gerencia as atualizações automaticamente.")
+                   : (managed + " installed this copy of SuperstarsRecomp and keeps it up to date.");
             rows::disable_next();
-            rows::action("Updates", managed.c_str(), d.c_str(), true);
+            rows::action(pt ? "Atualizações" : "Updates", managed.c_str(), d.c_str(), true);
             break;
         }
         case St::Checking:
             rows::disable_next();
-            rows::action("Checking...", "", "Asking GitHub for the newest release.", true);
+            rows::action(pt ? "Verificando..." : "Checking...", "",
+                         pt ? "Consultando lançamentos disponíveis no GitHub."
+                            : "Asking GitHub for the newest release.",
+                         true);
             break;
         case St::Available: {
-            const std::string v = std::string("Version ") + rel.version, size = std::to_string(rel.zip_size >> 20) + " MB";
-            const std::string d = "Downloads " + std::string(rel.zip_name) + " (" + size + "), checks it, installs it "
-                                  "over this copy and restarts. Your saves, settings, mods and the game set up from your "
-                                  "files stay as they are; the game code is built again only if the new version needs it.";
-            if (rows::action("Update now", v.c_str(), d.c_str(), true, true)) start(true);
-            if (rel.page_url[0] && rows::action("What's new", "", "The release's notes, in your browser.", true))
+            const std::string v = std::string(pt ? "Versão " : "Version ") + rel.version;
+            const std::string size = std::to_string(rel.zip_size >> 20) + " MB";
+            const std::string d =
+                pt ? ("Baixa " + std::string(rel.zip_name) + " (" + size +
+                      "), valida a integridade, instala sobre esta cópia e reinicia. Seus saves, configurações e mods permanecem intactos.")
+                   : ("Downloads " + std::string(rel.zip_name) + " (" + size +
+                      "), checks it, installs it over this copy and restarts. Your saves, settings, mods and the game set up from your files stay as they are; the game code is built again only if the new version needs it.");
+            if (rows::action(pt ? "Atualizar agora" : "Update now", v.c_str(), d.c_str(), true, true)) start(true);
+            if (rel.page_url[0] &&
+                rows::action(pt ? "Novidades da versão" : "What's new", "",
+                             pt ? "Abre as notas de lançamento no navegador."
+                                : "The release's notes, in your browser.",
+                             true))
                 plat::open_folder(rel.page_url);
             break;
         }
         case St::Applying:
         case St::Restarting: {
-            rows::end();
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            const ImVec2 p = ImGui::GetCursorScreenPos(), avail = ImGui::GetContentRegionAvail();
-            ImGui::TextUnformatted(st == St::Restarting ? "Restarting..." : g.step.c_str());
-            const ImVec2 a(p.x, p.y + 50 * k), b(p.x + avail.x * 0.54f, p.y + 74 * k);
-            ui::progress_bar(dl, a, b, g.progress);
-            return;
+            const float prog_val = std::clamp(g.progress.load(), 0.0f, 1.0f);
+            const char* step_lbl = step.c_str();
+            if (st == St::Restarting) step_lbl = pt ? "Reiniciando..." : "Restarting...";
+            else if (pt) {
+                if (step == "Downloading") step_lbl = "Baixando...";
+                else if (step == "Checking") step_lbl = "Verificando...";
+                else if (step == "Unpacking") step_lbl = "Descompactando...";
+                else if (step == "Checking files") step_lbl = "Verificando arquivos...";
+                else if (step == "Installing") step_lbl = "Instalando...";
+            }
+            char pct[24];
+            std::snprintf(pct, sizeof pct, "%d%%", int(prog_val * 100.0f + 0.5f));
+            rows::disable_next();
+            rows::action(step_lbl, pct,
+                         pt ? "Baixando e validando os arquivos da atualização. O launcher reiniciará automaticamente ao concluir."
+                            : "Downloading and verifying update files. The launcher will restart automatically when done.",
+                         true);
+            ImGui::Dummy({0, 10 * k});
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float bw = ImGui::GetContentRegionAvail().x;
+            ui::progress_bar(ImGui::GetWindowDrawList(), p, {p.x + bw, p.y + 22 * k}, prog_val);
+            ImGui::Dummy({bw, 26 * k});
+            break;
         }
         default:
-            if (rows::action("Check for updates", "", (msg.empty() ? std::string("Ask GitHub for the newest release.")
-                                                                   : "Last check: " + msg + ".").c_str(),
+            if (rows::action(pt ? "Verificar atualizações" : "Check for updates", "",
+                             (msg.empty() ? std::string(pt ? "Consulta o GitHub por uma versão mais nova."
+                                                           : "Ask GitHub for the newest release.")
+                                          : (pt ? "Última verificação: " : "Last check: ") + msg + ".")
+                                 .c_str(),
                              true))
                 start(false);
             break;

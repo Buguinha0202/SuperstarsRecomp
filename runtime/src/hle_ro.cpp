@@ -4,12 +4,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__linux__) || defined(__APPLE__)
+#include <dlfcn.h>
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 #endif
 
 #include <nx/gamelib.h>
@@ -44,6 +50,23 @@ void load_nro_dll(const std::string& path, const GameLibHost* host) {
     auto fn = reinterpret_cast<NroTableFn>(GetProcAddress(mod, "nx_nro_table"));
     if (!fn) {
         log("ro: %s missing nx_nro_table export", path.c_str());
+        return;
+    }
+    size_t n = 0;
+    const NroEntry* entries = fn(host, &n);
+    if (entries && n) g_nro_entries.insert(g_nro_entries.end(), entries, entries + n);
+    log("ro: loaded %zu pre-recompiled NROs from %s", n, path.c_str());
+}
+#elif defined(__linux__) || defined(__APPLE__)
+void load_nro_so(const std::string& path, const GameLibHost* host) {
+    void* mod = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!mod) {
+        log("ro: failed to dlopen NRO library %s (%s)", path.c_str(), dlerror());
+        return;
+    }
+    auto fn = reinterpret_cast<NroTableFn>(dlsym(mod, "nx_nro_table"));
+    if (!fn) {
+        log("ro: %s missing nx_nro_table symbol", path.c_str());
         return;
     }
     size_t n = 0;
@@ -109,6 +132,66 @@ void ensure_nro_lib() {
         for (const std::string& p : extras) load_nro_dll(p, &host);
     }
     if (g_nro_entries.size() > 0)
+        log("ro: total pre-recompiled NROs available: %zu", g_nro_entries.size());
+#elif defined(__linux__) || defined(__APPLE__)
+    static const GameLibHost host = {gamelib_layout(), call, unimpl, svc, mrs, msr, trace_sp};
+    std::vector<std::string> search_dirs;
+    if (const std::string dr = plat::data_root(); !dr.empty()) {
+        std::string gd = dr;
+        if (gd.back() != '/') gd.push_back('/');
+        gd += "game/";
+        search_dirs.push_back(std::move(gd));
+    }
+#if defined(__linux__)
+    char exe[4096] = {};
+    const ssize_t elen = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (elen > 0) {
+        std::string dir(exe, size_t(elen));
+        const size_t slash = dir.find_last_of('/');
+        if (slash != std::string::npos) dir.resize(slash + 1);
+        if (!dir.empty()) search_dirs.push_back(std::move(dir));
+    }
+#endif
+    auto is_regular = [](const std::string& p) {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(p, ec);
+    };
+    if (const char* env = std::getenv("NX_NROLIB"); env && *env) {
+        load_nro_so(env, &host);
+    } else {
+        for (const std::string& dir : search_dirs) {
+            const std::string p1 = dir + "libmps_nros.so";
+            const std::string p2 = dir + "mps_nros.so";
+            if (is_regular(p1)) {
+                load_nro_so(p1, &host);
+                break;
+            }
+            if (is_regular(p2)) {
+                load_nro_so(p2, &host);
+                break;
+            }
+        }
+    }
+    std::vector<std::string> loaded_names;
+    for (const std::string& dir : search_dirs) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec)) continue;
+        std::vector<std::string> extras;
+        for (const auto& e : std::filesystem::directory_iterator(dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
+            if (!e.is_regular_file(ec)) continue;
+            const std::string fn = e.path().filename().string();
+            if ((fn.rfind("libmps_minigames", 0) == 0 || fn.rfind("mps_minigames", 0) == 0) &&
+                e.path().extension() == ".so") {
+                if (std::find(loaded_names.begin(), loaded_names.end(), fn) == loaded_names.end()) {
+                    loaded_names.push_back(fn);
+                    extras.push_back(e.path().string());
+                }
+            }
+        }
+        std::sort(extras.begin(), extras.end());
+        for (const std::string& p : extras) load_nro_so(p, &host);
+    }
+    if (!g_nro_entries.empty())
         log("ro: total pre-recompiled NROs available: %zu", g_nro_entries.size());
 #endif
 }

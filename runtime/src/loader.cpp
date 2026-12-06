@@ -1,8 +1,10 @@
 // Module loader and dynamic linker (what rtld does on Horizon), indirect-call dispatch and HLE thunks.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,8 +17,10 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
-#include "platform.h"
 #include "frametrace.h"
+#include "kernel.h"
+#include "nvn/nvn_ultrawide.h"
+#include "platform.h"
 
 namespace nx {
 
@@ -44,6 +48,100 @@ std::unordered_map<std::string, HleFn>& registry() {
 }
 
 thread_local const char* t_missing_name = nullptr;
+
+bool g_uw_cull_active = false;
+std::array<uint64_t, 4> g_uw_cull_wrappers{};
+size_t g_uw_cull_wrapper_count = 0;
+uint64_t g_uw_cull_job = 0;
+uint64_t g_uw_cull_effect_lr = 0;
+
+bool is_guest_vol(uint64_t vol) {
+    if (!vol) return false;
+    const uint64_t heap_end = kHeapBase + heap_size();
+    return (vol >= kHeapBase && vol + 0xe4 <= heap_end) || (module_at(vol) != nullptr);
+}
+
+void init_mps_uw_culling() {
+    if (!game::kInfo.id || std::strcmp(game::kInfo.id, "mps") != 0 || !nvn::uw_on()) return;
+    const uint64_t vv_test = find_symbol("_ZNK2nn3g3d10ViewVolume16TestIntersectionERKNS0_6SphereE");
+    if (!vv_test) return;
+
+    const LoadedModule* main_lm = nullptr;
+    for (const LoadedModule& lm : g_modules) {
+        if (lm.info && lm.info->name && std::strcmp(lm.info->name, "main") == 0) {
+            main_lm = &lm;
+            break;
+        }
+    }
+    if (!main_lm || !main_lm->info || !main_lm->table) return;
+
+    const ModuleInfo* mi = main_lm->info;
+    const uint64_t base = main_lm->base;
+    const uint64_t text_end = mi->text + mi->text_size;
+    auto find_enclosing_fn = [&](uint64_t call_off) -> uint64_t {
+        const uint64_t min_off = std::max(mi->text, call_off > 0x400 ? call_off - 0x400 : mi->text);
+        for (uint64_t p = call_off; p >= min_off; p -= 4) {
+            if (main_lm->table[p >> 2] != nullptr) return p;
+            if (p < 4) break;
+        }
+        return UINT64_MAX;
+    };
+
+    g_uw_cull_wrapper_count = 0;
+    g_uw_cull_job = 0;
+    g_uw_cull_effect_lr = 0;
+
+    for (uint64_t pc_off = mi->text; pc_off + 4 <= text_end; pc_off += 4) {
+        const uint32_t insn = ld<uint32_t>(base + pc_off);
+        if ((insn & 0xFC000000u) != 0x94000000u) continue;
+        const int32_t imm26 = int32_t(insn << 6) >> 6;
+        const uint64_t dst = base + pc_off + int64_t(imm26) * 4;
+        if (dst != vv_test) continue;
+
+        const uint64_t fn_off = find_enclosing_fn(pc_off);
+        if (fn_off == UINT64_MAX) continue;
+
+        bool has_blr = false;
+        uint64_t last_blr_off = 0;
+        for (uint64_t p = fn_off; p < pc_off; p += 4) {
+            const uint32_t i2 = ld<uint32_t>(base + p);
+            if ((i2 & 0xFFFFFC1Fu) == 0xD63F0000u) {
+                has_blr = true;
+                last_blr_off = p;
+            }
+        }
+
+        const uint64_t delta = pc_off - fn_off;
+        if (!has_blr && delta < 0x80) {
+            const uint64_t fn_addr = base + fn_off;
+            bool dup = false;
+            for (size_t i = 0; i < g_uw_cull_wrapper_count; ++i)
+                if (g_uw_cull_wrappers[i] == fn_addr) dup = true;
+            if (!dup && g_uw_cull_wrapper_count < g_uw_cull_wrappers.size())
+                g_uw_cull_wrappers[g_uw_cull_wrapper_count++] = fn_addr;
+        } else if (has_blr && delta < 0xA0) {
+            g_uw_cull_effect_lr = base + last_blr_off + 4;
+        } else if (!has_blr && delta >= 0xA0) {
+            const uint64_t culler_addr = base + fn_off;
+            for (uint64_t q = mi->text; q + 4 <= text_end; q += 4) {
+                const uint32_t qi = ld<uint32_t>(base + q);
+                if ((qi & 0xFC000000u) != 0x94000000u) continue;
+                const int32_t qimm = int32_t(qi << 6) >> 6;
+                const uint64_t qdst = base + q + int64_t(qimm) * 4;
+                if (qdst != culler_addr) continue;
+                const uint64_t job_off = find_enclosing_fn(q);
+                if (job_off != UINT64_MAX) {
+                    g_uw_cull_job = base + job_off;
+                    break;
+                }
+            }
+        }
+    }
+
+    g_uw_cull_active = (g_uw_cull_wrapper_count > 0 || g_uw_cull_job != 0 || g_uw_cull_effect_lr != 0);
+    log("nvn: ultrawide: MPS frustum hooks: %zu wrappers, job=%llx, effect_lr=%llx",
+        g_uw_cull_wrapper_count, (unsigned long long)g_uw_cull_job, (unsigned long long)g_uw_cull_effect_lr);
+}
 
 }  // namespace
 
@@ -238,6 +336,39 @@ void call(CPU& c, uint64_t t) {
                         (unsigned long long)off, describe(t).c_str(), (unsigned long long)t,
                         (unsigned long long)c.x[0], (unsigned long long)c.x[1]);
                 break;
+            }
+        }
+    }
+    if (g_uw_cull_active) [[unlikely]] {
+        for (size_t i = 0; i < g_uw_cull_wrapper_count; ++i) {
+            if (t == g_uw_cull_wrappers[i]) {
+                const uint64_t a = c.x[0] ? ld<uint64_t>(c.x[0] + 8) : 0;
+                const uint64_t vol = a ? ld<uint64_t>(a + 0x20) : 0;
+                if (vol) nvn::uw_register_mps_view_volume(vol);
+                static std::atomic<bool> logged_wrap{false};
+                if (!logged_wrap.exchange(true, std::memory_order_relaxed))
+                    log("nvn: ultrawide: frustum wrapper triggered at %llx", (unsigned long long)t);
+                c.x[0] = 1;
+                return;
+            }
+        }
+        if (g_uw_cull_job && t == g_uw_cull_job) {
+            const uint64_t a0 = c.x[1] ? ld<uint64_t>(c.x[1]) : 0;
+            const uint64_t ctx = a0 ? ld<uint64_t>(a0 + 0x28) : 0;
+            const uint64_t vol = ctx ? ld<uint64_t>(ctx) : 0;
+            if (is_guest_vol(vol) && ld<int32_t>(vol + 0xe0) == 6) {
+                st<int32_t>(vol + 0xe0, 0);
+                static std::atomic<bool> logged_job{false};
+                if (!logged_job.exchange(true, std::memory_order_relaxed))
+                    log("nvn: ultrawide: frustum job relaxed ViewVolume %llx", (unsigned long long)vol);
+            }
+        } else if (g_uw_cull_effect_lr && c.x[30] == g_uw_cull_effect_lr) {
+            const uint64_t vol = c.x[19];
+            if (is_guest_vol(vol) && ld<int32_t>(vol + 0xe0) == 6) {
+                st<int32_t>(vol + 0xe0, 0);
+                static std::atomic<bool> logged_fx{false};
+                if (!logged_fx.exchange(true, std::memory_order_relaxed))
+                    log("nvn: ultrawide: frustum effect relaxed ViewVolume %llx", (unsigned long long)vol);
             }
         }
     }
@@ -487,6 +618,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
         }
     }
     log("linked: %zu to HLE, %zu across modules, %zu unresolved", hle, linked, missing);
+    init_mps_uw_culling();
 }
 
 namespace {

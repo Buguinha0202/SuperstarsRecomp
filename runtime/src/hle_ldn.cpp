@@ -13,6 +13,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <unordered_map>
+#include "user_profiles.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -203,6 +205,21 @@ struct LdnContext {
 
 LdnContext g_ldn;
 std::shared_ptr<EventState> g_ldn_event = std::make_shared<EventState>();
+std::mutex g_public_rooms_mu;
+std::unordered_map<std::string, std::string> g_session_to_room_code;
+
+std::string session_key(const uint8_t sid[16]) {
+    return std::string(reinterpret_cast<const char*>(sid), 16);
+}
+
+bool is_private_online_mode() {
+    return lobby::private_mode();
+}
+
+std::string active_player_name_ldn() {
+    const std::string& n = profiles::current().name;
+    return n.empty() ? std::string("Player") : n;
+}
 
 void signal_ldn_state_change() {
     g_ldn_event->signaled = true;
@@ -325,8 +342,12 @@ void ldn_initialize(CPU& c) {
 
 void ldn_finalize(CPU& c) {
     g_ldn.stop_ap_thread();
-    std::lock_guard lk(g_ldn.mu);
-    g_ldn.state = LdnState::None;
+    {
+        std::lock_guard lk(g_ldn.mu);
+        g_ldn.state = LdnState::None;
+    }
+    if (lobby::active()) lobby::leave_room();
+    signal_ldn_state_change();
     c.x[0] = 0;
 }
 
@@ -343,8 +364,15 @@ void ldn_open_ap(CPU& c) {
 
 void ldn_close_ap(CPU& c) {
     g_ldn.stop_ap_thread();
-    std::lock_guard lk(g_ldn.mu);
-    g_ldn.state = LdnState::Initialized;
+    {
+        std::lock_guard lk(g_ldn.mu);
+        g_ldn.state = LdnState::Initialized;
+        std::memset(g_ldn.node_changes, 0, sizeof(g_ldn.node_changes));
+    }
+    if (lobby::active() && lobby::status().is_host) {
+        lobby::leave_room();
+    }
+    signal_ldn_state_change();
     c.x[0] = 0;
 }
 
@@ -421,6 +449,20 @@ void ldn_create_network(CPU& c) {
             g_ldn.ap_running.store(true);
             g_ldn.ap_thread = std::thread(ap_worker);
             g_ldn.state = LdnState::AccessPointCreated;
+            if (!is_private_online_mode()) {
+                std::string err;
+                if (!lobby::active()) {
+                    lobby::create_room(host.user_name, false, int(g_ldn.net.node_count_max), err);
+                }
+                if (lobby::active()) {
+                    g_ldn.local_ip = lobby::status().virtual_ip_be;
+                    host.ipv4_address = ntohl(g_ldn.local_ip);
+                    make_mac_from_ip(g_ldn.local_ip, g_ldn.net.bssid);
+                    make_mac_from_ip(g_ldn.local_ip, host.mac_address);
+                    lobby::publish_ldn_info(&g_ldn.net, sizeof(g_ldn.net));
+                }
+            }
+            
             log("ldn: created LAN room '%s' (max %u players) on UDP port %u",
                 host.user_name, unsigned(g_ldn.net.node_count_max), unsigned(ldn_port()));
             c.x[0] = 0;
@@ -434,8 +476,21 @@ void ldn_create_network(CPU& c) {
 
 void ldn_destroy_network(CPU& c) {
     g_ldn.stop_ap_thread();
-    std::lock_guard lk(g_ldn.mu);
-    g_ldn.state = LdnState::AccessPoint;
+    {
+        std::lock_guard lk(g_ldn.mu);
+        for (int i = 1; i < 8; ++i) {
+            if (g_ldn.net.nodes[i].is_connected) {
+                g_ldn.net.nodes[i].is_connected = 0;
+                g_ldn.node_changes[i] = 2;  // Disconnect
+            }
+        }
+        g_ldn.net.node_count = 0;
+        g_ldn.state = LdnState::AccessPoint;
+    }
+    if (lobby::active() && lobby::status().is_host) {
+        lobby::leave_room();
+    }
+    signal_ldn_state_change();
     c.x[0] = 0;
 }
 
@@ -447,6 +502,9 @@ void ldn_set_advertise_data(CPU& c) {
     if (c.x[0] && n) {
         for (size_t i = 0; i < n; ++i) g_ldn.net.advertise_data[i] = ld<uint8_t>(c.x[0] + i);
     }
+    if (g_ldn.state == LdnState::AccessPointCreated && !is_private_online_mode() && lobby::active()) {
+        lobby::publish_ldn_info(&g_ldn.net, sizeof(g_ldn.net));
+    }
     c.x[0] = 0;
 }
 
@@ -457,8 +515,14 @@ void ldn_open_station(CPU& c) {
 }
 
 void ldn_close_station(CPU& c) {
-    std::lock_guard lk(g_ldn.mu);
-    g_ldn.state = LdnState::Initialized;
+    {
+        std::lock_guard lk(g_ldn.mu);
+        g_ldn.state = LdnState::Initialized;
+    }
+    if (lobby::active() && !lobby::status().is_host) {
+        lobby::leave_room();
+    }
+    signal_ldn_state_change();
     c.x[0] = 0;
 }
 
@@ -495,17 +559,23 @@ void ldn_scan(CPU& c) {
         };
 
         // If connected to an Online Lobby room, query the room host (slot 0) via relay first.
-        if (lobby::active()) {
-            lobby::send_ldn(0, &req, sizeof(req));
-            uint8_t src_slot = 0;
-            std::vector<uint8_t> ldata;
-            if (lobby::pop_ldn(src_slot, ldata, 350) && ldata.size() >= sizeof(LdnPacket)) {
-                LdnPacket resp{};
-                std::memcpy(&resp, ldata.data(), sizeof(resp));
-                if (resp.magic == kPacketMagic && resp.type == uint8_t(PacketType::ScanResp) &&
-                    !is_dup_session(resp.net.session_id)) {
-                    resp.net.nodes[0].ipv4_address = ntohl(lobby::slot_to_virtual_ip_be(0));
-                    const uint8_t* raw = reinterpret_cast<const uint8_t*>(&resp.net);
+        const bool private_mode = is_private_online_mode();
+
+        // MODO PÚBLICO: busca todas as salas públicas direto do servidor padrão, mesmo sem ter criado/entrado em room antes
+        if (!private_mode) {
+            std::vector<std::pair<std::string, std::vector<uint8_t>>> pub_rooms;
+            std::string scan_err;
+            if (lobby::scan_public_ldn(pub_rooms, scan_err)) {
+                std::lock_guard lk(g_public_rooms_mu);
+                g_session_to_room_code.clear();
+                for (const auto& [code, raw_net] : pub_rooms) {
+                    if (found >= max_count || raw_net.size() < sizeof(LdnNetworkInfo)) continue;
+                    LdnNetworkInfo net_item{};
+                    std::memcpy(&net_item, raw_net.data(), sizeof(LdnNetworkInfo));
+                    if (is_dup_session(net_item.session_id)) continue;
+                    g_session_to_room_code[session_key(net_item.session_id)] = code;
+                    net_item.nodes[0].ipv4_address = ntohl(lobby::slot_to_virtual_ip_be(0));
+                    const uint8_t* raw = reinterpret_cast<const uint8_t*>(&net_item);
                     const uint64_t dst = out_buf + uint64_t(found) * sizeof(LdnNetworkInfo);
                     for (size_t i = 0; i < sizeof(LdnNetworkInfo); ++i) st<uint8_t>(dst + i, raw[i]);
                     ++found;
@@ -513,45 +583,54 @@ void ldn_scan(CPU& c) {
             }
         }
 
-        sockaddr_in bcast{};
-        bcast.sin_family = AF_INET;
-        bcast.sin_port = htons(ldn_port());
-        bcast.sin_addr.s_addr = INADDR_BROADCAST;
-        ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
-                 reinterpret_cast<sockaddr*>(&bcast), sizeof(bcast));
-
-        // Also send to directed subnet broadcast (e.g. 192.168.x.255) and loopback (127.0.0.1)
-        // so Windows LAN discovery works reliably across virtual adapters and same-PC testing.
-        uint32_t lip = 0;
-        {
-            std::lock_guard lk(g_ldn.mu);
-            lip = g_ldn.local_ip;
-        }
-        if (lip != 0) {
-            sockaddr_in sbcast{};
-            sbcast.sin_family = AF_INET;
-            sbcast.sin_port = htons(ldn_port());
-            sbcast.sin_addr.s_addr = (lip & 0x00FFFFFFu) | 0xFF000000u;
+        if (private_mode) {
+            sockaddr_in bcast{};
+            bcast.sin_family = AF_INET;
+            bcast.sin_port = htons(ldn_port());
+            bcast.sin_addr.s_addr = INADDR_BROADCAST;
             ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
-                     reinterpret_cast<sockaddr*>(&sbcast), sizeof(sbcast));
-        }
-        {
-            sockaddr_in lo{};
-            lo.sin_family = AF_INET;
-            lo.sin_port = htons(ldn_port());
-            inet_pton(AF_INET, "127.0.0.1", &lo.sin_addr);
-            ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
-                     reinterpret_cast<sockaddr*>(&lo), sizeof(lo));
-        }
+                     reinterpret_cast<sockaddr*>(&bcast), sizeof(bcast));
 
-        const std::string direct_ip = lobby::direct_peer();
-        if (!direct_ip.empty()) {
-            sockaddr_in ucast{};
-            ucast.sin_family = AF_INET;
-            ucast.sin_port = htons(ldn_port());
-            if (inet_pton(AF_INET, direct_ip.c_str(), &ucast.sin_addr) == 1) {
+            uint32_t lip = 0;
+            {
+                std::lock_guard lk(g_ldn.mu);
+                lip = g_ldn.local_ip;
+            }
+            if (lip != 0) {
+                sockaddr_in sbcast{};
+                sbcast.sin_family = AF_INET;
+                sbcast.sin_port = htons(ldn_port());
+                sbcast.sin_addr.s_addr = (lip & 0x00FFFFFFu) | 0xFF000000u;
                 ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
-                         reinterpret_cast<sockaddr*>(&ucast), sizeof(ucast));
+                         reinterpret_cast<sockaddr*>(&sbcast), sizeof(sbcast));
+            }
+            {
+                sockaddr_in lo{};
+                lo.sin_family = AF_INET;
+                lo.sin_port = htons(ldn_port());
+                inet_pton(AF_INET, "127.0.0.1", &lo.sin_addr);
+                ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
+                         reinterpret_cast<sockaddr*>(&lo), sizeof(lo));
+            }
+
+            // No modo Privado, consulta também o IP customizado/VPN configurado (se houver).
+            const std::string target_peer = lobby::direct_peer();
+            if (!target_peer.empty()) {
+                std::string peer_ip = target_peer;
+                uint16_t peer_port = ldn_port();
+                const auto colon = target_peer.rfind(':');
+                if (colon != std::string::npos) {
+                    peer_ip = target_peer.substr(0, colon);
+                    const int pv = std::atoi(target_peer.substr(colon + 1).c_str());
+                    if (pv > 0 && pv < 65536) peer_port = uint16_t(pv);
+                }
+                sockaddr_in ucast{};
+                ucast.sin_family = AF_INET;
+                ucast.sin_port = htons(peer_port);
+                if (inet_pton(AF_INET, peer_ip.c_str(), &ucast.sin_addr) == 1) {
+                    ::sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
+                             reinterpret_cast<sockaddr*>(&ucast), sizeof(ucast));
+                }
             }
         }
 
@@ -601,7 +680,30 @@ void ldn_connect(CPU& c) {
     } else {
         std::strncpy(req.user_name, "Player", 32);
     }
-
+    bool auto_joined_lobby = false;
+    if (!is_private_online_mode()) {
+        std::string room_code;
+        {
+            std::lock_guard lk(g_public_rooms_mu);
+            auto it = g_session_to_room_code.find(session_key(target.session_id));
+            if (it != g_session_to_room_code.end()) room_code = it->second;
+        }
+        if (!room_code.empty()) {
+            const auto st = lobby::status();
+            if (st.in_room && st.room_code != room_code) {
+                lobby::leave_room();
+            }
+            if (!lobby::active()) {
+                std::string err;
+                if (!lobby::join_room(room_code, req.user_name[0] ? req.user_name : active_player_name_ldn(), err)) {
+                    log("ldn: auto join_room('%s') failed: %s", room_code.c_str(), err.c_str());
+                    c.x[0] = (32u << 9) | 203u;
+                    return;
+                }
+                auto_joined_lobby = true;
+            }
+        }
+    }
     const uint32_t target_ip_be = htonl(target.nodes[0].ipv4_address);
     uint8_t vslot = 0;
     if (lobby::active() && lobby::is_virtual_ip_be(target_ip_be, vslot)) {
@@ -624,6 +726,7 @@ void ldn_connect(CPU& c) {
             }
         }
         log("ldn: Online Lobby connect timed out");
+        if (auto_joined_lobby) lobby::leave_room();
         c.x[0] = (32u << 9) | 203u;
         return;
     }
@@ -683,6 +786,7 @@ void ldn_disconnect(CPU& c) {
         uint8_t vslot = 0;
         if (lobby::active() && lobby::is_virtual_ip_be(hip, vslot)) {
             lobby::send_ldn(vslot, &pkt, sizeof(pkt));
+            if (!lobby::status().is_host) lobby::leave_room();
         } else {
             SockFd s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             if (s != kInvalidSock) {
@@ -696,6 +800,7 @@ void ldn_disconnect(CPU& c) {
             }
         }
     }
+    signal_ldn_state_change();
     c.x[0] = 0;
 }
 

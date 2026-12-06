@@ -18,6 +18,7 @@
 
 #include "nvn.h"
 #include "nvn_shaders.h"
+#include "nvn_ultrawide.h"
 
 namespace nx::nvn {
 
@@ -163,6 +164,7 @@ void CommandBufferFinalize(CPU& c) {
 }
 
 void CommandBufferBeginRecording(CPU& c) {
+    uw_relax_mps_frustums();
     if (auto* cb = get_cmd_buffer(c.x[0])) {
         std::lock_guard lk(cb->lock);
         cb->recording = std::make_shared<CmdList>();
@@ -325,6 +327,7 @@ void CommandBufferEndRecording(CPU& c) {  // NVNcommandHandle
 }
 
 void SetRenderTargets(CPU& c) {
+    uw_relax_mps_frustums();
     Cmd cmd{Cmd::SetRenderTargets};
     uint32_t n = std::min<uint32_t>(uint32_t(c.x[1]), 8);
     cmd.n = n;

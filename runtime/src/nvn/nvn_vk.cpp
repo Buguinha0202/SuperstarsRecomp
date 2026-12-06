@@ -68,6 +68,7 @@ VkBool32 g_depth_clip_control = VK_FALSE;
 bool g_gpl = false, g_cache_control = false;  // vk_gpl(), vk_pipeline_cache_control()
 bool g_robust_buf2 = false;
 uint64_t g_robust_ubo_align = 256, g_robust_ssbo_align = 256;
+AdvancedBlendCaps g_adv_blend{};
 VkPhysicalDeviceFeatures g_features{};  // the core features enabled (vk_features())
 VkDescriptorPool g_descriptors = VK_NULL_HANDLE;
 
@@ -224,6 +225,14 @@ bool init() {
         dexts.push_back("VK_EXT_robustness2");
         *tail = &frob2, tail = &frob2.pNext;
     }
+    VkPhysicalDeviceBlendOperationAdvancedFeaturesEXT fadv{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BLEND_OPERATION_ADVANCED_FEATURES_EXT};
+    const bool adv_ext = std::getenv("NX_NO_ADV_BLEND") == nullptr &&
+                         has_extension(dext, "VK_EXT_blend_operation_advanced");
+    if (adv_ext) {
+        dexts.push_back("VK_EXT_blend_operation_advanced");
+        *tail = &fadv, tail = &fadv.pNext;
+    }
     // VK_EXT_graphics_pipeline_library (nvn_pipeline.cpp): last in the chain, so it can be unlinked again when unused.
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT fgpl{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
@@ -294,6 +303,28 @@ bool init() {
             g_robust_ssbo_align = std::max<uint64_t>(prob2.robustStorageBufferAccessSizeAlignment, 16);
             log("nvn/vk: VK_EXT_robustness2 active (ubo align %llu, ssbo align %llu)",
                 (unsigned long long)g_robust_ubo_align, (unsigned long long)g_robust_ssbo_align);
+        }
+    }
+    if (adv_ext) {
+        VkPhysicalDeviceBlendOperationAdvancedPropertiesEXT padv{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BLEND_OPERATION_ADVANCED_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &padv};
+        p_vkGetPhysicalDeviceProperties2(g_physical, &p2);
+        if (padv.advancedBlendMaxColorAttachments > 0) {
+            g_adv_blend.supported = true;
+            g_adv_blend.max_attachments = padv.advancedBlendMaxColorAttachments;
+            g_adv_blend.independent_blend = padv.advancedBlendIndependentBlend != VK_FALSE;
+            g_adv_blend.non_premult_src = padv.advancedBlendNonPremultipliedSrcColor != VK_FALSE;
+            g_adv_blend.non_premult_dst = padv.advancedBlendNonPremultipliedDstColor != VK_FALSE;
+            g_adv_blend.correlated_overlap = padv.advancedBlendCorrelatedOverlap != VK_FALSE;
+            g_adv_blend.all_ops = padv.advancedBlendAllOperations != VK_FALSE;
+            g_adv_blend.coherent = fadv.advancedBlendCoherentOperations != VK_FALSE;
+            log("nvn/vk: VK_EXT_blend_operation_advanced active (max_att=%u, indep=%u, non_premult=%u/%u, overlap=%u, "
+                "all_ops=%u, coherent=%u)",
+                g_adv_blend.max_attachments, g_adv_blend.independent_blend ? 1u : 0u,
+                g_adv_blend.non_premult_src ? 1u : 0u, g_adv_blend.non_premult_dst ? 1u : 0u,
+                g_adv_blend.correlated_overlap ? 1u : 0u, g_adv_blend.all_ops ? 1u : 0u,
+                g_adv_blend.coherent ? 1u : 0u);
         }
     }
     // NX_ASTC_DECODE=1|linear|srgb: the CPU decoder even where the GPU has ASTC (to compare the two on one GPU).
@@ -564,6 +595,7 @@ bool vk_pipeline_cache_control() { return g_cache_control; }
 bool vk_robust_buffer_access2() { return g_robust_buf2; }
 uint64_t vk_robust_ubo_align() { return g_robust_ubo_align; }
 uint64_t vk_robust_ssbo_align() { return g_robust_ssbo_align; }
+const AdvancedBlendCaps& vk_advanced_blend() { return g_adv_blend; }
 const VkPhysicalDeviceFeatures& vk_features() { return g_features; }
 
 const VkPhysicalDeviceMemoryProperties& vk_memory_properties() { return g_memory; }
@@ -1025,6 +1057,12 @@ bool present_ui_frame() {
     return true;
 }
 
+bool precompile_shaders_now() {
+    std::lock_guard lk(g_gpu);
+    if (!init()) return false;
+    return prepare_shader_catalog(true);
+}
+
 uint64_t gpu_vram_bytes() {
     if (!g_physical) return 0;
     if (const char* e = std::getenv("NX_VRAM_IMAGE_BUDGET_GB"); e && *e) {
@@ -1212,9 +1250,9 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     GpuImage* hdr_dst = g_sc_hdr ? hdr_source() : nullptr;
     GpuImage& dst = hdr_dst ? *hdr_dst : swap_dst;
     if (src) {
-        if (src->layout == VK_IMAGE_LAYOUT_UNDEFINED) {  // never rendered: dark grey, to tell it from a failure
+        if (src->layout == VK_IMAGE_LAYOUT_UNDEFINED) {  // never rendered: pure black
             transition(g_cb, *src, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-            VkClearColorValue v{{0.08f, 0.08f, 0.1f, 1.0f}};
+            VkClearColorValue v{{0.0f, 0.0f, 0.0f, 1.0f}};
             VkImageSubresourceRange rr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             p_vkCmdClearColorImage(g_cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &rr);
         }

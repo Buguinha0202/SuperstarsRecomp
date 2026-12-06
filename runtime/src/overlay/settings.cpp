@@ -57,7 +57,7 @@ bool load_settings(const std::string& path, Settings& s) {
         else if (std::sscanf(l, "ignore_pad_in_background=%d", &v) == 1) s.ignore_pad_in_background = v != 0;
         else if (std::sscanf(l, "fullscreen=%d", &v) == 1) s.fullscreen = v != 0;
         else if (std::sscanf(l, "always_on_top=%d", &v) == 1) s.always_on_top = v != 0;
-        else if (std::sscanf(l, "language=%d", &v) == 1) s.language = std::clamp(v, 0, 12);
+        else if (std::sscanf(l, "language=%d", &v) == 1) s.language = std::clamp(v, 0, 13);
         else if (std::sscanf(l, "theme=%d", &v) == 1) s.theme = std::clamp(v, 0, 4);
         else if (std::sscanf(l, "game_language=%d", &v) == 1) s.game_language = std::clamp(v, 0, 17);
         else if (std::sscanf(l, "game_language_version=%d", &v) == 1) game_language_version = v;
@@ -108,6 +108,12 @@ bool load_settings(const std::string& path, Settings& s) {
         else if (std::sscanf(l, "hdr_saturation=%d", &v) == 1) s.hdr_saturation = std::clamp(v, 0, 300);
         else if (std::sscanf(l, "hdr_highlight_saturation=%d", &v) == 1) s.hdr_highlight_saturation = std::clamp(v, 0, 300);
         else if (std::sscanf(l, "controller_custom_mask=%u", &u) == 1) s.controller_custom_mask = u;
+        else if (std::sscanf(l, "shader_precompile=%d", &v) == 1) s.shader_precompile = v != 0;
+        else if (std::sscanf(l, "online_mode=%d", &v) == 1) s.online_mode = std::clamp(v, 0, 1);
+        else if (std::strncmp(l, "private_ip=", 11) == 0) {
+            std::snprintf(s.private_ip, sizeof s.private_ip, "%s", l + 11);
+            if (s.private_ip[0] == '\0') std::snprintf(s.private_ip, sizeof s.private_ip, "127.0.0.1");
+        }
         else {
             int index = -1, binding = -1, slot = -1;
             unsigned mask = 0;
@@ -152,9 +158,12 @@ void save_settings(const std::string& path, const Settings& s) {
       << "\nalways_on_top=" << s.always_on_top << "\nlanguage=" << s.language << "\ntheme=" << s.theme << "\ngame_language=" << s.game_language
       << "\ngame_language_version=2"
       << "\nmemory_limit_gb=" << s.memory_limit_gb << "\nlow_vram_profile=" << s.low_vram_profile
+      << "\nshader_precompile=" << s.shader_precompile
       << "\ndiscord_rpc=" << s.discord_rpc
       << "\nkeyboard_separate=" << s.keyboard_separate
       << "\ncontroller_preset=" << s.controller_preset << "\nbutton_icons=" << s.button_icons
+      << "\nonline_mode=" << s.online_mode
+      << "\nprivate_ip=" << (s.private_ip[0] ? s.private_ip : "127.0.0.1")
       << "\nmetrics_enabled=" << s.metrics_enabled
       << "\nmetric_fps=" << s.metric_fps << "\nmetric_one_percent_low=" << s.metric_one_percent_low
       << "\nmetric_game_speed=" << s.metric_game_speed << "\nmetric_frametime_graph=" << s.metric_frametime_graph

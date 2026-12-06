@@ -20,8 +20,10 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 
 #include <SDL3/SDL.h>
 
+#include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "lobby_client.h"
 #include "nvn/nvn_vk.h"
 #include "overlay/overlay.h"
 #include "overlay/settings.h"
@@ -89,6 +91,30 @@ void post_to_main(std::function<void()> fn) {  // runs on the main thread soon; 
 
 std::string settings_path() { return data_root() + "/pc-settings.ini"; }
 
+void apply_aspect_env(int ratio, const overlay::Settings& s, bool overwrite) {
+    ratio = std::clamp(ratio, 0, 2);
+    int disp_w = s.width, disp_h = s.height;
+    if (s.fullscreen) {
+        if (const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay()); dm && dm->w > 0 && dm->h > 0)
+            disp_w = dm->w, disp_h = dm->h;
+    }
+    const double target_aspect = ratio == 1 ? (64.0 / 27.0) : ratio == 2 ? (32.0 / 9.0) : (16.0 / 9.0);
+    const double disp_aspect = disp_h > 0 ? double(disp_w) / double(disp_h) : 0.0;
+    char uw_res[32];
+    if (ratio && disp_w > 0 && disp_h > 0 && std::fabs(disp_aspect - target_aspect) / target_aspect <= 0.10)
+        std::snprintf(uw_res, sizeof uw_res, "%dx%d", disp_w, disp_h);
+    else
+        std::snprintf(uw_res, sizeof uw_res, "%s", ratio == 1 ? "2560x1080" : ratio == 2 ? "3840x1080" : "0");
+    const int ow = overwrite ? 1 : 0;
+    setenv("NX_ASPECT_PROFILE", ratio == 1 ? "21:9" : ratio == 2 ? "32:9" : "16:9", ow);
+    setenv("NX_ULTRAWIDE", ratio ? uw_res : "0", ow);
+    const bool is_mps = nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0;
+    const char* flags[] = {"NX_TERRAIN_MOD_ASPECT_TEST", "NX_UW_POWERUP_TEST", "NX_UW_FLOWER_TEST",
+        "NX_UW_MAP_ALIGN_TEST", "NX_UW_MAP_COMPOSITE_TEST", "NX_UW_MAP_CARD_TEST",
+        "NX_UW_MAP_MARKERS_TEST", "NX_UW_MAP_DETAIL_TEST", "NX_UW_SETTINGS_SCISSOR_TEST"};
+    for (const char* flag : flags) setenv(flag, (!is_mps && ratio) ? "1" : "0", ow);
+}
+
 void apply_settings(const overlay::Settings& s, bool persist) {
     overlay::Settings before;
     {
@@ -111,6 +137,8 @@ void apply_settings(const overlay::Settings& s, bool persist) {
         nw = dm->w, nh = dm->h;
     if (nw > 0 && nh > 0) nx::set_native_render_size(uint32_t(nw), uint32_t(nh));
     nx::set_game_language(s.game_language);
+    nx::lobby::set_private_mode(s.online_mode == 1);
+    nx::lobby::set_direct_peer(s.online_mode == 1 ? (s.private_ip[0] ? s.private_ip : "127.0.0.1") : "");
     set_memory_limit_gb(s.memory_limit_gb);
     setenv("NX_LOW_VRAM_PROFILE", s.low_vram_profile ? "1" : "0", 1);
     nvn::set_upscaler(s.upscaler, float(s.fsr_sharpness) / 100.0f);
@@ -141,6 +169,9 @@ void apply_settings(const overlay::Settings& s, bool persist) {
             if (!s.fullscreen) SDL_SetWindowSize(g_window, s.width, s.height);
             SDL_SetWindowAlwaysOnTop(g_window, s.always_on_top);
         });
+    if (s.aspect_ratio != before.aspect_ratio || s.width != before.width || s.height != before.height ||
+        s.fullscreen != before.fullscreen)
+        apply_aspect_env(s.aspect_ratio, s, true);
     if (persist) overlay::save_settings(settings_path(), s);
 }
 
@@ -316,24 +347,7 @@ void load_player_settings() {
     int ratio = profile && std::strcmp(profile, "21:9") == 0 ? 1 :
                 profile && std::strcmp(profile, "32:9") == 0 ? 2 :
                 profile && std::strcmp(profile, "16:9") == 0 ? 0 : std::clamp(s.aspect_ratio, 0, 2);
-    int disp_w = s.width, disp_h = s.height;
-    if (s.fullscreen) {
-        if (const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay()); dm && dm->w > 0 && dm->h > 0)
-            disp_w = dm->w, disp_h = dm->h;
-    }
-    const double target_aspect = ratio == 1 ? (64.0 / 27.0) : ratio == 2 ? (32.0 / 9.0) : (16.0 / 9.0);
-    const double disp_aspect = disp_h > 0 ? double(disp_w) / double(disp_h) : 0.0;
-    char uw_res[32];
-    if (ratio && disp_w > 0 && disp_h > 0 && std::fabs(disp_aspect - target_aspect) / target_aspect <= 0.10)
-        std::snprintf(uw_res, sizeof uw_res, "%dx%d", disp_w, disp_h);
-    else
-        std::snprintf(uw_res, sizeof uw_res, "%s", ratio == 1 ? "2560x1080" : ratio == 2 ? "3840x1080" : "0");
-    setenv("NX_ASPECT_PROFILE", ratio == 1 ? "21:9" : ratio == 2 ? "32:9" : "16:9", 0);
-    setenv("NX_ULTRAWIDE", ratio ? uw_res : "0", 0);
-    const char* flags[] = {"NX_TERRAIN_MOD_ASPECT_TEST", "NX_UW_POWERUP_TEST", "NX_UW_FLOWER_TEST",
-        "NX_UW_MAP_ALIGN_TEST", "NX_UW_MAP_COMPOSITE_TEST", "NX_UW_MAP_CARD_TEST",
-        "NX_UW_MAP_MARKERS_TEST", "NX_UW_MAP_DETAIL_TEST", "NX_UW_SETTINGS_SCISSOR_TEST"};
-    for (const char* flag : flags) setenv(flag, ratio ? "1" : "0", 0);
+    apply_aspect_env(ratio, s, false);
     // The alternate flower offset shifts normal Linux bubbles away from their flower.
     setenv("NX_UW_FLOWER_ALT_TEST", "0", 0);
     if (s.width > 0) s.height = std::max(360, ratio == 1 ? s.width * 27 / 64 :
@@ -368,24 +382,7 @@ void reload_player_settings() {
     const int ratio = std::clamp(s.aspect_ratio, 0, 2);
     if (s.width > 0) s.height = std::max(360, ratio == 1 ? s.width * 27 / 64 :
                                               ratio == 2 ? s.width * 9 / 32 : s.width * 9 / 16);
-    int disp_w = s.width, disp_h = s.height;
-    if (s.fullscreen) {
-        if (const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay()); dm && dm->w > 0 && dm->h > 0)
-            disp_w = dm->w, disp_h = dm->h;
-    }
-    const double target_aspect = ratio == 1 ? (64.0 / 27.0) : ratio == 2 ? (32.0 / 9.0) : (16.0 / 9.0);
-    const double disp_aspect = disp_h > 0 ? double(disp_w) / double(disp_h) : 0.0;
-    char uw_res[32];
-    if (ratio && disp_w > 0 && disp_h > 0 && std::fabs(disp_aspect - target_aspect) / target_aspect <= 0.10)
-        std::snprintf(uw_res, sizeof uw_res, "%dx%d", disp_w, disp_h);
-    else
-        std::snprintf(uw_res, sizeof uw_res, "%s", ratio == 1 ? "2560x1080" : ratio == 2 ? "3840x1080" : "0");
-    setenv("NX_ASPECT_PROFILE", ratio == 1 ? "21:9" : ratio == 2 ? "32:9" : "16:9", 1);
-    setenv("NX_ULTRAWIDE", ratio ? uw_res : "0", 1);
-    const char* flags[] = {"NX_TERRAIN_MOD_ASPECT_TEST", "NX_UW_POWERUP_TEST", "NX_UW_FLOWER_TEST",
-        "NX_UW_MAP_ALIGN_TEST", "NX_UW_MAP_COMPOSITE_TEST", "NX_UW_MAP_CARD_TEST",
-        "NX_UW_MAP_MARKERS_TEST", "NX_UW_MAP_DETAIL_TEST", "NX_UW_SETTINGS_SCISSOR_TEST"};
-    for (const char* flag : flags) setenv(flag, ratio ? "1" : "0", 1);
+    apply_aspect_env(ratio, s, true);
     apply_settings(s, false);
     overlay::sync(s);
     log("platform: settings reloaded (%s)", path.c_str());

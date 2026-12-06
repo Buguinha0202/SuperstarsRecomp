@@ -24,7 +24,9 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include "overlay/overlay_internal.h"
 #include "overlay/overlay_ui.h"
 #include "discord_rpc.h"
+#include "lobby_client.h"
 #include "nextendo_client.h"
+#include "nvn/nvn_shader_prepare.h"
 
 namespace nx::nvn {
 bool present_ui_frame();
@@ -49,6 +51,8 @@ Host g_host;
 bool g_has_pending = false;
 Settings g_pending;   // from the platform (sync), taken by the next frame
 Settings g_settings;  // the presenting thread's copy
+std::atomic<int> g_pending_online_mode{-1};
+std::string g_private_ip_snapshot;  // guarded by g_lock
 std::atomic<bool> g_open{false};
 std::atomic<ScreenFn> g_screen{nullptr};  // a full-window screen under the menu (the launcher), or none
 std::atomic<bool> g_swkbd_active{false};
@@ -63,8 +67,8 @@ struct SwkbdState {
     size_t max_chars = 32;
     uint64_t last_frame_ns = 0;
 } g_swkbd;
-// Input goes to the overlay: the menu is open, a screen is shown, or the software keyboard is active.
-bool taking_input() { return g_open || g_screen.load() || g_swkbd_active.load(); }
+// Input goes to the overlay: the menu is open, a screen is shown, the software keyboard is active, or shader prep is running.
+bool taking_input() { return g_open || g_screen.load() || g_swkbd_active.load() || progress_wanted(); }
 std::atomic<bool> g_metrics{false};
 std::atomic<int> g_input_frames{0};  // frames to run after input while closed (hover/close animations)
 std::atomic<bool> g_fading{false};   // the menu is still fading out
@@ -397,7 +401,7 @@ bool enabled() {
 
 std::string g_game_version;
 
-int menu_language() { return std::clamp(g_settings.language, 0, 12); }
+int menu_language() { return std::clamp(g_settings.language, 0, 13); }
 
 int game_language() { return std::clamp(g_settings.game_language, 0, 17); }
 
@@ -409,6 +413,8 @@ void init(const Host& host, const Settings& s) {
     std::lock_guard lk(g_lock);
     g_host = host;
     g_pending = s, g_has_pending = true;
+    g_private_ip_snapshot = s.private_ip;
+    nvn::set_shader_precompile_enabled(s.shader_precompile);
     g_metrics = s.metrics_enabled;
     ui::set_theme(s.theme);
     discord::set_enabled(s.discord_rpc);
@@ -417,6 +423,8 @@ void init(const Host& host, const Settings& s) {
 void sync(const Settings& s) {
     std::lock_guard lk(g_lock);
     g_pending = s, g_has_pending = true;
+    g_private_ip_snapshot = s.private_ip;
+    nvn::set_shader_precompile_enabled(s.shader_precompile);
     g_metrics = s.metrics_enabled;
     ui::set_theme(s.theme);
     discord::set_enabled(s.discord_rpc);
@@ -425,10 +433,12 @@ void sync(const Settings& s) {
 void settings_changed(bool persist) {
     g_metrics = g_settings.metrics_enabled;
     discord::set_enabled(g_settings.discord_rpc);
+    nvn::set_shader_precompile_enabled(g_settings.shader_precompile);
     Host h;
     {
         std::lock_guard lk(g_lock);
         h = g_host;
+        g_private_ip_snapshot = g_settings.private_ip;
     }
     if (h.apply) h.apply(g_settings, persist);
 }
@@ -451,6 +461,32 @@ void set_low_vram_profile(bool on) {
     settings_changed(true);
 }
 
+bool shader_precompile() { return g_settings.shader_precompile; }
+
+void set_shader_precompile(bool on) {
+    g_settings.shader_precompile = on;
+    nvn::set_shader_precompile_enabled(on);
+    settings_changed(true);
+}
+
+void set_online_mode(int mode) {
+    const int clamped = std::clamp(mode, 0, 1);
+    std::string saved_ip;
+    {
+        std::lock_guard lk(g_lock);
+        saved_ip = g_private_ip_snapshot;
+    }
+    if (clamped == 0) {
+        nx::lobby::set_private_mode(false);
+        nx::lobby::set_direct_peer("");
+    } else {
+        nx::lobby::leave_room();
+        nx::lobby::set_private_mode(true);
+        nx::lobby::set_direct_peer(saved_ip);
+    }
+    g_pending_online_mode.store(clamped, std::memory_order_release);
+}
+
 void set_theme_index(int index) {
     const int clamped = std::clamp(index, 0, ui::theme_count() - 1);
     ui::set_theme(clamped);
@@ -459,6 +495,10 @@ void set_theme_index(int index) {
 }
 
 void key_event(int raw, Key key, bool down) {
+    if (key == KeyEscape && down && progress_wanted()) {
+        request_progress_cancel();
+        return;
+    }
     if (key == KeyF1 && down && g_capture < 0) {
         toggle();
         return;
@@ -786,6 +826,8 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
         events.swap(g_events);
         if (g_has_pending) g_settings = g_pending, g_has_pending = false;
     }
+    const int pm = g_pending_online_mode.exchange(-1, std::memory_order_acq_rel);
+    if (pm >= 0) g_settings.online_mode = pm;
     bool changed = false;
     for (const Event& e : events) {
         switch (e.kind) {

@@ -89,6 +89,7 @@ bool frame_gen_begin_mid_cb(VkCommandBuffer& cb, VkFence& fence, VkSemaphore& ac
 void frame_gen_schedule_mid(uint64_t due_ns, void (*present_cb)());
 void frame_gen_cancel_pending();
 void frame_gen_release();
+bool precompile_shaders_now();
 
 // nvn_button_icons.cpp: live in-game Xbox / PlayStation / Keyboard button atlas replacement for MPS BFFNT sheets.
 void button_icons_begin_frame();
@@ -142,6 +143,17 @@ bool vk_pipeline_cache_control();
 bool vk_robust_buffer_access2();
 uint64_t vk_robust_ubo_align();
 uint64_t vk_robust_ssbo_align();
+struct AdvancedBlendCaps {
+    bool supported = false;
+    uint32_t max_attachments = 0;
+    bool independent_blend = false;
+    bool non_premult_src = false;
+    bool non_premult_dst = false;
+    bool correlated_overlap = false;
+    bool all_ops = false;
+    bool coherent = false;
+};
+const AdvancedBlendCaps& vk_advanced_blend();
 // The serial the submit being recorded will get (nvn_frames.cpp): a handle it uses may go once
 // frame_completed() reaches it.
 uint64_t frame_recording_serial();
