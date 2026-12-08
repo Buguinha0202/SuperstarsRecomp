@@ -81,20 +81,65 @@ for pkg in libc6-dev linux-libc-dev "libstdc++-$GCCV-dev" "libgcc-$GCCV-dev" lib
 done
 # Ubuntu 24.04 is merged-usr (/lib -> /usr/lib), so dpkg -L copies into $S/usr/lib/x86_64-linux-gnu/
 # while GNU linker scripts (libc.so, libm.so) still reference /lib/x86_64-linux-gnu/ and /lib64/.
-for ls_file in "$S/usr/lib/x86_64-linux-gnu/"*.so; do
-    [ -f "$ls_file" ] || continue
-    if head -c 4 "$ls_file" | grep -q 'GNU '; then
-        sed -i -e 's|/lib/x86_64-linux-gnu/|/usr/lib/x86_64-linux-gnu/|g' \
-               -e 's|/lib64/ld-linux-x86-64\.so\.2|/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2|g' \
-               "$ls_file"
-    fi
-done
+"$PY" - "$S" <<'PYEOF'
+import os
+import re
+import sys
+
+sysroot = sys.argv[1]
+lib_root = os.path.join(sysroot, "usr", "lib")
+if not os.path.isdir(lib_root):
+    raise SystemExit(f"sysroot missing {lib_root}")
+
+checked = set()
+for dirpath, _, filenames in os.walk(lib_root):
+    for fn in sorted(filenames):
+        if not fn.endswith(".so"):
+            continue
+        p = os.path.join(dirpath, fn)
+        if not os.path.isfile(p) or os.path.getsize(p) > 65536:
+            continue
+        with open(p, "rb") as fh:
+            raw = fh.read()
+        if raw.startswith(b"\x7fELF"):
+            continue
+        text = raw.decode("utf-8", errors="ignore")
+        if not any(tok in text for tok in ("GNU ld script", "GROUP", "INPUT")):
+            continue
+
+        updated = re.sub(r"(?<!/usr)/lib/x86_64-linux-gnu/", "/usr/lib/x86_64-linux-gnu/", text)
+        updated = re.sub(r"(?<!/usr)/lib64/", "/usr/lib/x86_64-linux-gnu/", updated)
+        if updated != text:
+            with open(p, "wb") as fh:
+                fh.write(updated.encode("utf-8"))
+
+        rel = os.path.relpath(p, sysroot)
+        print(f"[sysroot] linker script {rel}:\n{updated.rstrip()}")
+        checked.add(fn)
+
+        for ref in re.findall(r"/(?:usr/)?lib[^\s(),]+", updated):
+            target = os.path.join(sysroot, ref.lstrip("/"))
+            if not os.path.exists(target):
+                raise SystemExit(f"sysroot linker script {rel} references missing path: {ref}")
+
+for req in ("libm.so", "libc.so"):
+    if req not in checked:
+        raise SystemExit(f"sysroot did not verify required linker script: {req}")
+PYEOF
 if [ -f "$S/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" ]; then
     mkdir -p "$S/lib64"
     cp -L "$S/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" "$S/lib64/ld-linux-x86-64.so.2"
 fi
-printf 'extern "C" double sin(double); extern "C" double f(double x){ return sin(x); }\n' | \
-    "$T/bin/clang++" --sysroot="$S" -fuse-ld=lld -shared -fPIC -x c++ - -lm -o /tmp/mps_sysroot_test.so
+"$T/bin/clang++" --sysroot="$S" --gcc-toolchain="$S/usr" -fuse-ld=lld \
+    -O2 -std=gnu++20 -fPIC -shared -Wl,-Bsymbolic -Wl,--no-undefined -x c++ - -lm -o /tmp/mps_sysroot_test.so <<'CPPEOF'
+#include <cmath>
+#include <vector>
+extern "C" double f(double x) {
+    std::vector<double> v{x};
+    return std::sin(v[0]);
+}
+CPPEOF
+readelf -d /tmp/mps_sysroot_test.so | grep NEEDED || true
 rm -f /tmp/mps_sysroot_test.so
 echo "toolchain: $(du -sh "$T" | cut -f1) (LLVM $LLVM_VER, GCC $GCCV)"
 
