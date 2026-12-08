@@ -426,12 +426,18 @@ void frame_init(VkCommandPool pool, uint32_t family, VkBuffer ring, uint8_t* rin
     // NX_ASYNC_GPU=1 (or 2): two frames in flight; 3 or 4: that many. A frame is a submit and a present, a slot each.
     // NX_PIPELINED likewise (default 3 on desktop to absorb single-frame GPU spikes for smoother 1% lows, 2 on Android).
     const int env_frames = env_int(pipelined() ? "NX_PIPELINED" : "NX_ASYNC_GPU");
+    const uint64_t vram = gpu_vram_bytes();
+    const char* lv_env = std::getenv("NX_LOW_VRAM_PROFILE");
+    const bool low_vram_gpu = (vram > 0 && vram <= (4608ull << 20)) || (lv_env && lv_env[0] == '1');
 #if defined(__ANDROID__)
     const int def_frames = 2;
 #else
-    const int def_frames = pipelined() ? 3 : 2;
+    const int def_frames = (pipelined() && !low_vram_gpu) ? 3 : 2;
 #endif
     uint32_t frames = uint32_t(std::clamp(env_frames > 0 ? env_frames : def_frames, 2, 4));
+    if (env_frames <= 0 && low_vram_gpu && pipelined())
+        log("nvn/vk: low-VRAM GPU/profile detected (%.2f GiB VRAM): capping submits in flight to 2",
+            double(vram) / double(1ull << 30));
     g_max_replays = frames;
     g_slot_count = std::min(kMaxSlots, frames * 2);
     VkDevice d = vk_device();

@@ -310,6 +310,7 @@ void prep_progress(uint64_t done, uint64_t total, bool visible, int kind);
 // (a cleared image with the overlay's screen on top). False: no device or no overlay.
 bool present_ui_frame();
 uint64_t gpu_vram_bytes();
+void gpu_sync_and_trim();
 bool debug_snapshots_pending();  // NX_SNAP_*: this submit recorded snapshots (it is then waited for)
 
 // nvn_draw.cpp: replays one draw-related command; ends the render pass it may have open when asked.

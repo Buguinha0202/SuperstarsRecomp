@@ -20,6 +20,7 @@
 #include <tuple>
 #include <vector>
 
+#include "crash_recovery.h"
 #include "nvn_vk.h"
 #include "overlay/overlay.h"
 #include "nvn_pipeline.h"
@@ -90,7 +91,11 @@ PFN_vkCreateDevice p_create_device = nullptr;
 // A lost device means the GPU hung (a shader looping for ever): the process ends at once. Submitting more work, or
 // waiting, keeps the GPU stuck, and on macOS that froze WindowServer and restarted the machine.
 [[noreturn]] void gpu_hung(const char* why) {
-    log("nvn/vk: GPU hang (%s): stopping", why);
+    const GpuImageMemoryStats st = gpu_image_memory_stats();
+    const uint64_t vram = gpu_vram_bytes();
+    log("nvn/vk: GPU hang (%s): images %.2f GiB (peak %.2f GiB, %llu live), GPU VRAM %.2f GiB — stopping", why,
+        double(st.live_bytes) / double(1ull << 30), double(st.peak_bytes) / double(1ull << 30),
+        (unsigned long long)st.live_allocations, double(vram) / double(1ull << 30));
     std::fprintf(stderr, "nvn/vk: GPU hang (%s): stopping\n", why);
     _exit(4);
 }
@@ -392,6 +397,7 @@ bool init() {
         g_descriptors = make_descriptor_pool();
     log("nvn/vk: %s, Vulkan %u.%u, queue family %u", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
         VK_API_VERSION_MINOR(props.apiVersion), g_family);
+    crash_recovery::set_gpu_name(props.deviceName);
     g_failed = false;
     g_ready = true;
     return true;
@@ -824,6 +830,15 @@ const DeferredValues* current_deferred() { return g_deferred.get(); }
 void gpu_flush(bool wait) {
     std::lock_guard lk(g_gpu);
     gpu_flush_locked(wait, true);
+}
+
+void gpu_sync_and_trim() {
+    std::lock_guard lk(g_gpu);
+    if (!g_device) return;
+    gpu_flush_locked(true, false);
+    if (async_gpu()) frame_wait_all();
+    p_vkDeviceWaitIdle(g_device);
+    reclaim_reusable_images_now();
 }
 
 void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_ptr<const DeferredValues> deferred) {

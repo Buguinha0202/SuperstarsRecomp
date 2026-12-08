@@ -76,6 +76,7 @@ void pick_file(const std::string& title, const std::string& filter_name, const s
                const std::string& start, std::function<void(std::string)> done);
 void pick_image(const std::function<void(std::string)>& done);
 void open_folder(const std::string& path);  // shows it in the system's file manager (an http(s) address: the browser)
+void reveal_file(const std::string& path);  // highlights a specific file in Explorer / opens its parent directory
 std::vector<std::string> program_args();     // the command line, without the program's own path
 
 // ---- display, input, audio ----
@@ -118,7 +119,10 @@ struct ButtonPromptConfig {
     std::array<int, 16> bindings{}; // overlay::Control -> overlay::Physical
 };
 ButtonPromptConfig button_prompt_config();
+bool last_input_was_gamepad();
 bool upgrade_button_font(const std::string& out_path);
+#else
+inline bool last_input_was_gamepad() { return false; }
 #endif
 bool fast_forward();  // held: the game runs unpaced (Tab on PC; false where there is no key for it)
 bool paused();        // true when pause_in_background is enabled and the window is unfocused or minimized

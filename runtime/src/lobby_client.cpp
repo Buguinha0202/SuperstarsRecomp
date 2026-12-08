@@ -322,7 +322,7 @@ void worker_loop() {
             s = g_st.sock;
             srv = g_st.srv_addr;
             auto now = std::chrono::steady_clock::now();
-            if (g_st.in_room && now - last_ka >= std::chrono::seconds(4)) {
+            if (g_st.in_room && now - last_ka >= std::chrono::seconds(3)) {
                 last_ka = now;
                 send_ka = true;
                 code_copy = g_st.room_code;
@@ -375,7 +375,7 @@ void worker_loop() {
             item.data.assign(body + 6, body + body_len);
             std::lock_guard lk(g_st.mu);
             auto& q = g_st.udp_inbox[dst_port_be];
-            if (q.size() >= 128) q.pop_front();
+            if (q.size() >= 512) q.pop_front();
             q.push_back(std::move(item));
             g_st.signal_udp_wakeup_locked();
         } else if (h.type == kP2pPing && body_len >= 1) {
@@ -583,12 +583,12 @@ bool rpc_call(uint8_t type, uint8_t flags, const std::vector<uint8_t>& body, uin
     std::memcpy(pkt.data(), &h, sizeof(h));
     if (!body.empty()) std::memcpy(pkt.data() + sizeof(h), body.data(), body.size());
 
-    // Send up to 2 attempts within 1.4s total for UDP reliability.
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    // Send up to 3 attempts within 3.0s total for UDP reliability.
+    for (int attempt = 0; attempt < 3; ++attempt) {
         ::sendto(s, reinterpret_cast<const char*>(pkt.data()), int(pkt.size()), 0,
                  reinterpret_cast<const sockaddr*>(&srv), sizeof(srv));
         std::unique_lock lk(g_st.mu);
-        if (g_st.rpc_cv.wait_for(lk, std::chrono::milliseconds(700), [&] { return g_st.rpc_ready; })) {
+        if (g_st.rpc_cv.wait_for(lk, std::chrono::milliseconds(1000), [&] { return g_st.rpc_ready; })) {
             if (g_st.rpc_reply_type == expected_reply) {
                 out_reply = std::move(g_st.rpc_reply_body);
                 return true;
@@ -887,6 +887,7 @@ bool send_udp(uint8_t dst_slot, uint16_t src_port_be, uint16_t dst_port_be, cons
     uint16_t seq = 0;
     uint8_t my_slot = 0;
     bool use_direct_single = false;
+    bool backup_relay_single = false;
     sockaddr_in direct_single{};
     std::vector<sockaddr_in> direct_bcast;
     bool need_relay_bcast = false;
@@ -899,18 +900,26 @@ bool send_udp(uint8_t dst_slot, uint16_t src_port_be, uint16_t dst_port_be, cons
         my_slot = uint8_t(g_st.slot);
         const auto now = std::chrono::steady_clock::now();
         auto is_fresh = [&](const PeerEndpoint& pe) {
-            return pe.present && pe.direct_ok && (now - pe.last_pong < std::chrono::seconds(12));
+            return pe.present && pe.direct_ok && (now - pe.last_pong < std::chrono::seconds(5));
+        };
+        auto is_degraded = [&](const PeerEndpoint& pe) {
+            return (now - pe.last_pong) >= std::chrono::seconds(3);
         };
         if (dst_slot < 4) {
             if (is_fresh(g_st.peers[dst_slot])) {
                 use_direct_single = true;
                 direct_single = g_st.peers[dst_slot].direct_addr;
+                backup_relay_single = is_degraded(g_st.peers[dst_slot]);
             }
         } else if (dst_slot == 0xFF) {
             for (int i = 0; i < 4; ++i) {
                 if (i == my_slot || !g_st.peers[i].present) continue;
-                if (is_fresh(g_st.peers[i])) direct_bcast.push_back(g_st.peers[i].direct_addr);
-                else need_relay_bcast = true;
+                if (is_fresh(g_st.peers[i])) {
+                    direct_bcast.push_back(g_st.peers[i].direct_addr);
+                    if (is_degraded(g_st.peers[i])) need_relay_bcast = true;
+                } else {
+                    need_relay_bcast = true;
+                }
             }
             if (direct_bcast.empty()) need_relay_bcast = true;
         }
@@ -924,8 +933,14 @@ bool send_udp(uint8_t dst_slot, uint16_t src_port_be, uint16_t dst_port_be, cons
     std::memcpy(pkt.data() + sizeof(h) + 4, &dst_port_be, 2);
     if (len && data) std::memcpy(pkt.data() + sizeof(h) + 6, data, len);
     if (use_direct_single) {
-        return ::sendto(s, reinterpret_cast<const char*>(pkt.data()), int(pkt.size()), 0,
-                        reinterpret_cast<const sockaddr*>(&direct_single), sizeof(direct_single)) > 0;
+        const bool ok_dir = ::sendto(s, reinterpret_cast<const char*>(pkt.data()), int(pkt.size()), 0,
+                                     reinterpret_cast<const sockaddr*>(&direct_single), sizeof(direct_single)) > 0;
+        if (backup_relay_single) {
+            const bool ok_rel = ::sendto(s, reinterpret_cast<const char*>(pkt.data()), int(pkt.size()), 0,
+                                         reinterpret_cast<const sockaddr*>(&srv), sizeof(srv)) > 0;
+            return ok_dir || ok_rel;
+        }
+        return ok_dir;
     }
     if (dst_slot == 0xFF && !direct_bcast.empty()) {
         bool ok = false;

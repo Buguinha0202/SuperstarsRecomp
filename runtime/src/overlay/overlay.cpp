@@ -23,6 +23,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 
 #include "overlay/overlay_internal.h"
 #include "overlay/overlay_ui.h"
+#include "crash_recovery.h"
 #include "discord_rpc.h"
 #include "lobby_client.h"
 #include "nextendo_client.h"
@@ -62,13 +63,18 @@ struct SwkbdState {
     bool done = false;
     bool confirmed = false;
     bool focus_input = false;
+    bool shift = false;
+    bool last_vkbd_mode = false;
     std::string title = "Text Input";
     char buf[512]{};
     size_t max_chars = 32;
     uint64_t last_frame_ns = 0;
 } g_swkbd;
-// Input goes to the overlay: the menu is open, a screen is shown, the software keyboard is active, or shader prep is running.
-bool taking_input() { return g_open || g_screen.load() || g_swkbd_active.load() || progress_wanted(); }
+// Input goes to the overlay: the menu is open, a screen is shown, the software keyboard is active, or crash recovery / shader prep is running.
+bool taking_input() {
+    return g_open || g_screen.load() || g_swkbd_active.load() || progress_wanted() ||
+           crash_recovery::has_pending_crash();
+}
 std::atomic<bool> g_metrics{false};
 std::atomic<int> g_input_frames{0};  // frames to run after input while closed (hover/close animations)
 std::atomic<bool> g_fading{false};   // the menu is still fading out
@@ -699,8 +705,110 @@ void speedrun_tick(double game_seconds, double wall_seconds, bool game_paused) {
 }
 
 bool frame_wanted() {
-    return g_open || g_screen.load() || g_swkbd_active.load() || g_metrics || speedrun_timer_wanted() ||
-           g_input_frames > 0 || g_fading || progress_wanted() || ui::notices_active();
+    return g_open || g_screen.load() || g_swkbd_active.load() || crash_recovery::has_pending_crash() ||
+           g_metrics || speedrun_timer_wanted() || g_input_frames > 0 || g_fading || progress_wanted() ||
+           ui::notices_active();
+}
+
+void draw_crash_modal(float h) {
+    if (!crash_recovery::has_pending_crash()) return;
+    const crash_recovery::CrashReportInfo info = crash_recovery::pending_crash_info();
+    const std::vector<crash_recovery::SaveBackupInfo> backups = crash_recovery::list_save_backups();
+    const bool pt = (menu_language() == 13);
+    const ImGuiIO& io = ImGui::GetIO();
+    const float sc = std::clamp(h / 720.0f, 0.75f, 4.0f);
+
+    static bool prev_active = false;
+    static uint64_t prev_pad = 0;
+    static double restore_armed_at = -10.0;
+    const bool appearing = !prev_active;
+    const uint64_t pad_now = g_pad_buttons.load();
+    if (appearing) {
+        prev_pad = pad_now;
+        restore_armed_at = -10.0;
+        ImGui::SetNextWindowFocus();
+    }
+    prev_active = true;
+    const uint64_t pad_pressed = pad_now & ~prev_pad;
+    prev_pad = pad_now;
+
+    ImGui::GetBackgroundDrawList()->AddRectFilled({0, 0}, io.DisplaySize, IM_COL32(4, 2, 10, 185));
+    ImGui::SetNextWindowPos({io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(620.0f * sc, io.DisplaySize.x * 0.9f), 0.0f}, ImGuiCond_Always);
+    const ImGuiWindowFlags wf = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                                ImGuiWindowFlags_NoSavedSettings;
+    const char* win_title = pt ? "Recuperação da Sessão Anterior###crash_recovery"
+                               : "Previous Session Recovery###crash_recovery";
+    bool dismiss = false;
+    if (ImGui::Begin(win_title, nullptr, wf)) {
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", pt
+            ? "O jogo fechou inesperadamente na última vez. Um relatório limpo (sem seu nome de usuário nos caminhos) foi salvo automaticamente."
+            : "The game closed unexpectedly last time. A sanitized diagnostic report (with user paths redacted) was saved automatically.");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        ImGui::Text("%s: %s", pt ? "Versão" : "Version", info.version.c_str());
+        ImGui::Text("GPU: %s", info.gpu.c_str());
+        ImGui::Text("%s: %s", pt ? "Último Minigame / NRO" : "Last Minigame / NRO", info.active_nro.c_str());
+        ImGui::TextWrapped("%s: %s", pt ? "Motivo detectado" : "Detected reason", info.reason.c_str());
+        ImGui::Spacing();
+
+        const float full_w = -1.0f;
+        if (ImGui::Button(pt ? "Reportar no GitHub (1 clique)" : "Report on GitHub (1-click)", {full_w, 0})) {
+            ImGui::SetClipboardText(info.markdown_body.c_str());
+            plat::open_folder(info.github_url);
+            ui::notify(pt ? "Issue aberta! Use Ctrl+V para colar o log completo"
+                          : "GitHub opened! Press Ctrl+V to paste the full log");
+        }
+        if (ImGui::Button(pt ? "Mostrar arquivo do log" : "Show log report file", {full_w, 0})) {
+            plat::reveal_file(info.report_path);
+        }
+        if (ImGui::Button(pt ? "Copiar relatório completo" : "Copy full report", {full_w, 0})) {
+            ImGui::SetClipboardText(info.markdown_body.c_str());
+            ui::notify(pt ? "Relatório completo copiado!" : "Full report copied!");
+        }
+        if (!backups.empty()) {
+            const bool armed = (ImGui::GetTime() - restore_armed_at) < 4.0;
+            std::string btn_label;
+            if (armed) {
+                btn_label = pt ? "Clique de novo para confirmar restauração"
+                               : "Click again to confirm save restore";
+            } else {
+                btn_label = (pt ? "Restaurar último save (" : "Restore latest save (") +
+                            backups[0].display_time + ")";
+            }
+            if (ImGui::Button(btn_label.c_str(), {full_w, 0})) {
+                if (armed) {
+                    std::string err;
+                    if (crash_recovery::restore_save_backup(backups[0].id, err)) {
+                        ui::notify(pt ? "Backup restaurado! Carregando save recuperado."
+                                      : "Save backup restored! Loading recovered save.");
+                        restore_armed_at = -10.0;
+                    } else {
+                        ui::notify(err.empty() ? "Restore failed" : err.c_str());
+                    }
+                } else {
+                    restore_armed_at = ImGui::GetTime();
+                }
+            }
+        }
+        ImGui::Spacing();
+        if (ImGui::Button(pt ? "Continuar para o jogo" : "Continue to game", {full_w, 0})) {
+            dismiss = true;
+        }
+        if (appearing) ImGui::SetItemDefaultFocus();
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape) || (pad_pressed & plat::kB)) {
+            dismiss = true;
+        }
+        ImGui::Spacing();
+    }
+    ImGui::End();
+    if (dismiss) {
+        prev_active = false;
+        crash_recovery::dismiss_pending_crash();
+    }
 }
 
 void draw_swkbd(float h) {
@@ -710,9 +818,72 @@ void draw_swkbd(float h) {
     g_swkbd.last_frame_ns = plat::monotonic_ns();
     const ImGuiIO& io = ImGui::GetIO();
     const float sc = std::clamp(h / 720.0f, 0.75f, 4.0f);
-    ImGui::GetBackgroundDrawList()->AddRectFilled({0, 0}, io.DisplaySize, IM_COL32(4, 2, 10, 165));
+    const bool pt = (menu_language() == 13);
+
+    static uint64_t prev_swkbd_pad = 0;
+    const uint64_t pad_now = g_pad_buttons.load();
+    const bool appearing = g_swkbd.focus_input;
+    g_swkbd.focus_input = false;
+    const bool show_vkbd = plat::last_input_was_gamepad();
+    const bool mode_changed = appearing || (show_vkbd != g_swkbd.last_vkbd_mode);
+    g_swkbd.last_vkbd_mode = show_vkbd;
+    if (appearing) {
+        prev_swkbd_pad = pad_now;
+        ImGui::SetNextWindowFocus();
+    }
+    const uint64_t pad_pressed = pad_now & ~prev_swkbd_pad;
+    prev_swkbd_pad = pad_now;
+
+    auto count_cp = [&]() -> size_t {
+        size_t cp = 0;
+        for (size_t i = 0; g_swkbd.buf[i]; ++i) {
+            if ((static_cast<unsigned char>(g_swkbd.buf[i]) & 0xC0) != 0x80) ++cp;
+        }
+        return cp;
+    };
+    auto append_codepoint = [&](uint32_t codepoint) {
+        if (codepoint < 32 || count_cp() >= g_swkbd.max_chars) return;
+        char utf8[5]{};
+        size_t n = 0;
+        if (codepoint < 0x80) {
+            utf8[0] = static_cast<char>(codepoint);
+            n = 1;
+        } else if (codepoint < 0x800) {
+            utf8[0] = static_cast<char>(0xC0 | (codepoint >> 6));
+            utf8[1] = static_cast<char>(0x80 | (codepoint & 0x3F));
+            n = 2;
+        } else if (codepoint < 0x10000) {
+            utf8[0] = static_cast<char>(0xE0 | (codepoint >> 12));
+            utf8[1] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F));
+            utf8[2] = static_cast<char>(0x80 | (codepoint & 0x3F));
+            n = 3;
+        } else {
+            utf8[0] = static_cast<char>(0xF0 | (codepoint >> 18));
+            utf8[1] = static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F));
+            utf8[2] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F));
+            utf8[3] = static_cast<char>(0x80 | (codepoint & 0x3F));
+            n = 4;
+        }
+        const size_t cur_len = std::strlen(g_swkbd.buf);
+        const size_t cap = std::min(sizeof(g_swkbd.buf), g_swkbd.max_chars * 4 + 1);
+        if (cur_len + n < cap) {
+            std::memcpy(g_swkbd.buf + cur_len, utf8, n);
+            g_swkbd.buf[cur_len + n] = '\0';
+        }
+    };
+    auto pop_utf8 = [&]() {
+        size_t len = std::strlen(g_swkbd.buf);
+        while (len > 0) {
+            --len;
+            const unsigned char c = static_cast<unsigned char>(g_swkbd.buf[len]);
+            g_swkbd.buf[len] = '\0';
+            if ((c & 0xC0) != 0x80) break;
+        }
+    };
+
+    ImGui::GetBackgroundDrawList()->AddRectFilled({0, 0}, io.DisplaySize, IM_COL32(4, 2, 10, 170));
     ImGui::SetNextWindowPos({io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
-    ImGui::SetNextWindowSize({std::min(520.0f * sc, io.DisplaySize.x * 0.9f), 0.0f}, ImGuiCond_Always);
+    ImGui::SetNextWindowSize({std::min((show_vkbd ? 640.0f : 520.0f) * sc, io.DisplaySize.x * 0.92f), 0.0f}, ImGuiCond_Always);
     ImGuiWindowFlags wf = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
                           ImGuiWindowFlags_NoSavedSettings;
     bool finish = false;
@@ -720,14 +891,21 @@ void draw_swkbd(float h) {
     if (ImGui::Begin(g_swkbd.title.c_str(), nullptr, wf)) {
         ImGui::Spacing();
         ImGui::SetNextItemWidth(-1.0f);
-        if (g_swkbd.focus_input) {
+        if (mode_changed && !show_vkbd) {
             ImGui::SetKeyboardFocusHere();
-            g_swkbd.focus_input = false;
         }
         const size_t cap = std::min(sizeof(g_swkbd.buf), g_swkbd.max_chars * 4 + 1);
         if (ImGui::InputText("##swkbd_input", g_swkbd.buf, cap, ImGuiInputTextFlags_EnterReturnsTrue)) {
             finish = true;
             ok = true;
+        }
+        const bool input_active = ImGui::IsItemActive();
+        if (show_vkbd && !input_active) {
+            for (int i = 0; i < io.InputQueueCharacters.Size; ++i) {
+                const uint32_t ch = io.InputQueueCharacters[i];
+                if (ch >= 32) append_codepoint(ch);
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Backspace)) pop_utf8();
         }
         // Enforce character limit (UTF-8 codepoints)
         size_t cp = 0, byte_pos = 0;
@@ -743,15 +921,100 @@ void draw_swkbd(float h) {
         }
         ImGui::TextDisabled("%zu / %zu", cp, g_swkbd.max_chars);
         ImGui::Spacing();
-        const float btn_w = 120.0f * sc;
-        if (ImGui::Button("OK", {btn_w, 0})) {
-            finish = true;
-            ok = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", {btn_w, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-            finish = true;
-            ok = false;
+
+        if (show_vkbd) {
+            // Virtual QWERTY keyboard grid navigable with D-Pad / Left Stick + A
+            const float avail_w = ImGui::GetContentRegionAvail().x;
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float key_w = std::max(28.0f * sc, (avail_w - gap * 9.0f) / 10.0f);
+            const float key_h = 36.0f * sc;
+
+            static constexpr const char* kRow0[10] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
+            static constexpr const char* kRow1[10] = {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"};
+            static constexpr const char* kRow1S[10] = {"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"};
+            static constexpr const char* kRow2[10] = {"a", "s", "d", "f", "g", "h", "j", "k", "l", "-"};
+            static constexpr const char* kRow2S[10] = {"A", "S", "D", "F", "G", "H", "J", "K", "L", "-"};
+            static constexpr const char* kRow3[8] = {"z", "x", "c", "v", "b", "n", "m", "_"};
+            static constexpr const char* kRow3S[8] = {"Z", "X", "C", "V", "B", "N", "M", "_"};
+
+            auto draw_key_row = [&](const char* const* keys, int count, const char* focus_target) {
+                for (int i = 0; i < count; ++i) {
+                    if (i > 0) ImGui::SameLine();
+                    if (ImGui::Button(keys[i], {key_w, key_h})) {
+                        append_codepoint(static_cast<unsigned char>(keys[i][0]));
+                    }
+                    if (mode_changed && focus_target && std::strcmp(keys[i], focus_target) == 0) {
+                        ImGui::SetItemDefaultFocus();
+                        ImGui::SetKeyboardFocusHere(-1);
+                    }
+                }
+            };
+
+            draw_key_row(kRow0, 10, nullptr);
+            draw_key_row(g_swkbd.shift ? kRow1S : kRow1, 10, g_swkbd.shift ? "Q" : "q");
+            draw_key_row(g_swkbd.shift ? kRow2S : kRow2, 10, nullptr);
+
+            if (ImGui::Button(g_swkbd.shift ? "SHIFT*" : "Shift", {key_w, key_h})) {
+                g_swkbd.shift = !g_swkbd.shift;
+            }
+            for (int i = 0; i < 8; ++i) {
+                ImGui::SameLine();
+                const char* lbl = g_swkbd.shift ? kRow3S[i] : kRow3[i];
+                if (ImGui::Button(lbl, {key_w, key_h})) {
+                    append_codepoint(static_cast<unsigned char>(lbl[0]));
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Bksp", {key_w, key_h})) {
+                pop_utf8();
+            }
+
+            ImGui::Spacing();
+            const float action_w = std::max(80.0f * sc, (avail_w - gap * 2.0f) / 3.0f);
+            if (ImGui::Button(pt ? "Espaço" : "Space", {action_w, key_h})) {
+                append_codepoint(' ');
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("OK", {action_w, key_h})) {
+                finish = true;
+                ok = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(pt ? "Cancelar" : "Cancel", {action_w, key_h}) ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                finish = true;
+                ok = false;
+            }
+
+            // Controller shortcuts (edge-triggered) while virtual keyboard is active.
+            if (pad_pressed & plat::kX) pop_utf8();
+            if (pad_pressed & plat::kY) append_codepoint(' ');
+            if (pad_pressed & (plat::kL | plat::kZL)) g_swkbd.shift = !g_swkbd.shift;
+            if (pad_pressed & plat::kPlus) {
+                finish = true;
+                ok = true;
+            }
+            if ((pad_pressed & plat::kB) && !input_active) {
+                finish = true;
+                ok = false;
+            }
+
+            ImGui::Spacing();
+            ImGui::TextDisabled("%s", pt
+                ? "Controle: D-Pad/Analógico mover  |  A: Tecla  |  X: Apagar  |  Y: Espaço  |  L: Shift  |  +: OK  |  B: Cancelar"
+                : "Controller: D-Pad/Stick move  |  A: Key  |  X: Bksp  |  Y: Space  |  L: Shift  |  +: OK  |  B: Cancel");
+        } else {
+            const float btn_w = 120.0f * sc;
+            if (ImGui::Button("OK", {btn_w, 0})) {
+                finish = true;
+                ok = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(pt ? "Cancelar" : "Cancel", {btn_w, 0}) ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                finish = true;
+                ok = false;
+            }
         }
         ImGui::Spacing();
     }
@@ -771,6 +1034,8 @@ bool show_swkbd(const std::string& title, const std::string& initial_utf8, size_
     g_swkbd.done = false;
     g_swkbd.confirmed = false;
     g_swkbd.focus_input = true;
+    g_swkbd.shift = false;
+    g_swkbd.last_vkbd_mode = plat::last_input_was_gamepad();
     g_swkbd.title = title.empty() ? "Enter Text" : title;
     g_swkbd.max_chars = std::clamp<size_t>(max_chars ? max_chars : 32, 1, 127);
     std::memset(g_swkbd.buf, 0, sizeof(g_swkbd.buf));
@@ -864,7 +1129,8 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
     // B on a controller backs out: inside a dropdown or an edit ImGui handles it; at the top it closes the menu.
     static uint64_t previous_pad = 0;
     const uint64_t pad = g_pad_buttons.load();
-    if (g_open && (pad & ~previous_pad & plat::kB) && g_capture < 0 && g_pad_capture_action.load() < 0 &&
+    if (g_open && (pad & ~previous_pad & plat::kB) && !g_swkbd_active.load() &&
+        !crash_recovery::has_pending_crash() && g_capture < 0 && g_pad_capture_action.load() < 0 &&
         !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup))
         set_open(false, "B");
     previous_pad = pad;
@@ -900,6 +1166,7 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
         if (open && !still_open) set_open(false, "menu"), g_capture = -1;
     }
     if (g_swkbd_active.load()) draw_swkbd(float(h));
+    if (crash_recovery::has_pending_crash()) draw_crash_modal(float(h));
     ui::draw_notices(float(h));
     ImGui::Render();
     return ImGui::GetDrawData();

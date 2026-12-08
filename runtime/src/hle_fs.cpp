@@ -26,6 +26,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include <nx/runtime.h>
 #include <nx/game.h>
 
+#include "crash_recovery.h"
 #include "platform.h"
 #include "user_profiles.h"
 #include "frametrace.h"
@@ -247,7 +248,10 @@ void Unmount(CPU& c) {
     c.x[0] = kOk;
 }
 
-void Commit(CPU& c) { c.x[0] = kOk; }
+void Commit(CPU& c) {
+    crash_recovery::backup_current_save();
+    c.x[0] = kOk;
+}
 void EnableGlobalFileDataCache(CPU& c) { c.x[0] = kOk; }
 void DisableGlobalFileDataCache(CPU& c) { c.x[0] = kOk; }
 

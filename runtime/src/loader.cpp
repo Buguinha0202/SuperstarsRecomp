@@ -17,9 +17,11 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "crash_recovery.h"
 #include "frametrace.h"
 #include "kernel.h"
 #include "nvn/nvn_ultrawide.h"
+#include "nvn/nvn_vk.h"
 #include "platform.h"
 
 namespace nx {
@@ -187,6 +189,7 @@ void fatal(const char* fmt, ...) {
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     log("FATAL: %s", buf);
+    crash_recovery::record_fatal(buf);
     plat::exit_process(1);
 }
 
@@ -791,6 +794,7 @@ uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, u
         rec.dt_fini = dt_fini;
 
         g_dynamic_nros.push_back(std::move(rec));
+        crash_recovery::set_active_nro(mi->name);
         log("ro: loaded dynamic NRO %s at %llx (%llu funcs, %zu hle, %zu linked, %zu unresolved, dt_init=%llx, dt_fini=%llx, %llu inits)",
             mi->name, (unsigned long long)slot_base, (unsigned long long)mi->func_count, hle, linked, missing,
             (unsigned long long)dt_init, (unsigned long long)dt_fini, (unsigned long long)mi->init_count);
@@ -842,6 +846,7 @@ void unload_dynamic_module(CPU& c, uint64_t base) {
             if (fn_off) call_preserving_regs(c, base + fn_off);
         }
     }
+    nvn::gpu_sync_and_trim();
     std::lock_guard lk(g_mod_lock);
     for (auto it = g_dynamic_nros.begin(); it != g_dynamic_nros.end(); ++it) {
         if (it->base != base) continue;
@@ -861,6 +866,7 @@ void unload_dynamic_module(CPU& c, uint64_t base) {
         decommit(it->base, it->size);
         g_nro_slot_used[it->slot] = false;
         g_dynamic_nros.erase(it);
+        crash_recovery::set_active_nro(g_dynamic_nros.empty() ? "" : g_dynamic_nros.back().info->name);
         break;
     }
 }

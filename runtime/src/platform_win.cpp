@@ -46,6 +46,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "crash_recovery.h"
 #include "kernel.h"
 #include "nvn/nvn_shader_prepare.h"
 #include "nvn/nvn_vk.h"
@@ -99,6 +100,7 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
 
 void exit_thread() { ExitThread(0); }
 void exit_process(int code) {
+    if (code == 0) nx::crash_recovery::on_clean_exit();
     nx::nvn::flush_pipeline_cache();
     std::fflush(stderr);  // log_line buffers redirected stderr to avoid periodic render-thread stalls.
     ExitProcess(UINT(code));
@@ -1272,8 +1274,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         }
         case WM_CLOSE:
             log("window closed");
-            nx::nvn::flush_pipeline_cache();
-            ExitProcess(0);
+            exit_process(0);
         case WM_KEYDOWN:
             g_last_input_mode.store(2, std::memory_order_relaxed);
             if (!overlay::capturing_key()) {
@@ -2108,6 +2109,7 @@ ButtonPromptConfig button_prompt_config() {
     }
     return cfg;
 }
+bool last_input_was_gamepad() { return g_last_input_mode.load(std::memory_order_relaxed) == 1; }
 void read_pad(PadState& p) {
     PadState mapped{};
     read_pad_player(0, mapped);
@@ -2348,6 +2350,7 @@ int main() {
     } catch (const std::exception& e) {
         nx::fatal("host exception: %s", e.what());
     }
+    nx::crash_recovery::on_clean_exit();
     return 0;
 }
 
@@ -2464,6 +2467,22 @@ void pick_image(const std::function<void(std::string)>& done) {
 void open_folder(const std::string& path) {
     if (path.rfind("http", 0) != 0) make_dirs(path);  // (or a web page)
     ShellExecuteW(nullptr, L"open", utf16(path).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void reveal_file(const std::string& path) {
+    if (path.empty()) return;
+    std::string win_path = path;
+    for (char& c : win_path) {
+        if (c == '/') c = '\\';
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(nx_u8path(win_path), ec)) {
+        const auto parent = nx_u8path(win_path).parent_path();
+        if (!parent.empty()) open_folder(parent.string());
+        return;
+    }
+    const std::wstring arg = L"/select,\"" + utf16(win_path) + L"\"";
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
 }
 
 std::vector<std::string> program_args() {

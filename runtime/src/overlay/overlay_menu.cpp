@@ -26,6 +26,7 @@ void ldn_ui_status(std::string& state, std::string& local_ip, uint16_t& port, in
 #include "overlay/option_rows.h"
 #include "overlay/overlay_internal.h"
 #include "overlay/overlay_ui.h"
+#include "crash_recovery.h"
 #include "nextendo_client.h"
 #include "platform.h"
 #include "svc_am.h"
@@ -2372,6 +2373,64 @@ void system_tab(MenuContext& c, const Labels& l) {
             const std::string dir = plat::data_root() + "/screenshots";
             plat::make_dirs(dir);
             plat::open_folder(dir);
+        }
+    }
+    {
+        const bool pt = (lang == 13);
+        rows::section(pt ? "Diagnóstico & Saves" : "Diagnostics & Saves");
+        if (rows::action(
+                pt ? "Reportar bug agora" : "Report a bug",
+                "",
+                pt ? "Gera um relatório limpo (sem seu nome de usuário), copia para a área de transferência e abre a página de Issues no GitHub."
+                   : "Generates a sanitized diagnostic report (user paths redacted), copies it to clipboard, and opens a pre-filled GitHub Issue.")) {
+            char summary[256];
+            std::snprintf(summary, sizeof summary,
+                          "internal_res=%d, upscaler=%d, low_vram=%d, frame_cap=%d, aspect=%d",
+                          s.internal_resolution, s.upscaler, s.low_vram_profile ? 1 : 0,
+                          s.frame_cap, s.aspect_ratio);
+            const crash_recovery::CrashReportInfo info = crash_recovery::create_bug_report(summary);
+            ImGui::SetClipboardText(info.markdown_body.c_str());
+            plat::open_folder(info.github_url);
+            ui::notify(pt ? "GitHub aberto! Use Ctrl+V para colar o log completo"
+                          : "GitHub opened! Press Ctrl+V to paste the full log");
+        }
+        if (rows::action(
+                pt ? "Abrir relatórios de erro" : "Open crash reports folder",
+                "",
+                pt ? "Abre a pasta crash_reports com os relatórios de erro e bugs salvos localmente."
+                   : "Opens the local crash_reports folder containing saved crash and bug report files.")) {
+            const std::string rdir = plat::data_root() + "/crash_reports";
+            plat::make_dirs(rdir);
+            plat::open_folder(rdir);
+        }
+        const std::vector<crash_recovery::SaveBackupInfo> backups = crash_recovery::list_save_backups();
+        static double restore_backup_at = -10.0;
+        const bool armed_restore = (ImGui::GetTime() - restore_backup_at) < 4.0;
+        const char* val = backups.empty()
+                              ? (pt ? "Nenhum" : "None")
+                              : (armed_restore
+                                     ? (pt ? "Clique novamente p/ confirmar" : "Select again to confirm")
+                                     : backups[0].display_time.c_str());
+        if (rows::action(
+                pt ? "Restaurar backup de save" : "Restore save backup",
+                val,
+                pt ? "Restaura o snapshot automático mais recente da pasta save/. Selecione duas vezes para confirmar e reinicie o jogo."
+                   : "Restores the latest automatic snapshot of your save folder. Select twice to confirm, then restart the game.",
+                true, armed_restore)) {
+            if (backups.empty()) {
+                ui::notify(pt ? "Nenhum backup de save encontrado ainda." : "No save backups found yet.");
+            } else if (armed_restore) {
+                std::string err;
+                if (crash_recovery::restore_save_backup(backups[0].id, err)) {
+                    restore_backup_at = -10.0;
+                    ui::notify(pt ? "Backup restaurado! Reinicie o jogo para recarregar o save."
+                                  : "Backup restored! Restart the game to reload the save.");
+                } else {
+                    ui::notify(err.empty() ? "Restore failed" : err.c_str());
+                }
+            } else {
+                restore_backup_at = ImGui::GetTime();
+            }
         }
     }
     rows::section(kExtraUiText[lang].reset_sec);

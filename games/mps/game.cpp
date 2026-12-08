@@ -69,6 +69,32 @@ void mps_ngc_mask(CPU& c) {
     c.x[0] = 0;
 }
 
+std::mutex g_ngc_vt_mu;
+uint64_t g_ngc_vt = 0;
+
+uint64_t mps_ngc_vtable() {
+    std::lock_guard lk(g_ngc_vt_mu);
+    if (g_ngc_vt) return g_ngc_vt;
+    const uint64_t vt = kernel_alloc(128, 16);
+    if (!vt) return 0;
+    const uint64_t fallback = hle_address_or("mps_ngc_ok", mps_ngc_ok);
+    for (int i = 0; i < 16; ++i) st<uint64_t>(vt + uint64_t(i) * 8, fallback);
+    st<uint64_t>(vt + 0x00, hle_address("_ZN2nn3ngc15ProfanityFilterD1Ev"));
+    st<uint64_t>(vt + 0x08, hle_address("_ZN2nn3ngc15ProfanityFilterD2Ev"));
+    st<uint64_t>(vt + 0x10, hle_address("_ZN2nn3ngc15ProfanityFilter10InitializeEPvm"));
+    st<uint64_t>(vt + 0x18, hle_address("_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKcm"));
+    st<uint64_t>(vt + 0x20, hle_address("_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPcj"));
+    st<uint64_t>(vt + 0x28, hle_address("_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPDuj"));
+    g_ngc_vt = vt;
+    return vt;
+}
+
+void mps_ngc_ctor(CPU& c) {
+    if (c.x[0]) {
+        st<uint64_t>(c.x[0], mps_ngc_vtable());
+    }
+}
+
 void mps_irs_handle(CPU& c) { c.x[0] = 0; }
 void mps_irs_status(CPU& c) { c.x[0] = 1; }  // IrCameraStatus_Unsupported (1) / Disconnected (2)
 void mps_irs_nop(CPU&) {}
@@ -322,8 +348,8 @@ void mps_cam_calc_transform(CPU& c) {
 NX_HLE("__cxa_throw", mps_cxa_throw);
 NX_HLE("__cxa_begin_catch", mps_cxa_begin_catch);
 NX_HLE("__cxa_end_catch", mps_cxa_end_catch);
-NX_HLE("_ZN2nn3ngc15ProfanityFilterC1Ev", mps_ngc_nop);
-NX_HLE("_ZN2nn3ngc15ProfanityFilterC2Ev", mps_ngc_nop);
+NX_HLE("_ZN2nn3ngc15ProfanityFilterC1Ev", mps_ngc_ctor);
+NX_HLE("_ZN2nn3ngc15ProfanityFilterC2Ev", mps_ngc_ctor);
 NX_HLE("_ZN2nn3ngc15ProfanityFilterD1Ev", mps_ngc_nop);
 NX_HLE("_ZN2nn3ngc15ProfanityFilterD2Ev", mps_ngc_nop);
 NX_HLE("_ZN2nn3ngc15ProfanityFilter10InitializeEPvm", mps_ngc_ok);

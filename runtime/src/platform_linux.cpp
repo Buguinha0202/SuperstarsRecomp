@@ -54,6 +54,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "crash_recovery.h"
 #include "kernel.h"
 #include "nvn/nvn_vk.h"
 #include "overlay/overlay.h"
@@ -176,6 +177,7 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
 
 void exit_thread() { pthread_exit(nullptr); }
 void exit_process(int code) {
+    if (code == 0) nx::crash_recovery::on_clean_exit();
     nx::nvn::flush_pipeline_cache();
     _exit(code);
 }
@@ -750,6 +752,14 @@ void open_folder(const std::string& path) {
     }
     make_dirs(path);
     SDL_OpenURL(("file://" + path).c_str());
+}
+
+void reveal_file(const std::string& path) {
+    if (path.empty()) return;
+    std::error_code ec;
+    const auto p = nx_u8path(path);
+    const auto dir = std::filesystem::is_directory(p, ec) ? p : p.parent_path();
+    if (!dir.empty()) open_folder(dir.string());
 }
 
 std::vector<std::string> program_args() {

@@ -79,6 +79,23 @@ for pkg in libc6-dev linux-libc-dev "libstdc++-$GCCV-dev" "libgcc-$GCCV-dev" lib
         mkdir -p "$S$(dirname "$f")" && cp -L "$f" "$S$f" 2>/dev/null || true
     done
 done
+# Ubuntu 24.04 is merged-usr (/lib -> /usr/lib), so dpkg -L copies into $S/usr/lib/x86_64-linux-gnu/
+# while GNU linker scripts (libc.so, libm.so) still reference /lib/x86_64-linux-gnu/ and /lib64/.
+for ls_file in "$S/usr/lib/x86_64-linux-gnu/"*.so; do
+    [ -f "$ls_file" ] || continue
+    if head -c 4 "$ls_file" | grep -q 'GNU '; then
+        sed -i -e 's|/lib/x86_64-linux-gnu/|/usr/lib/x86_64-linux-gnu/|g' \
+               -e 's|/lib64/ld-linux-x86-64\.so\.2|/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2|g' \
+               "$ls_file"
+    fi
+done
+if [ -f "$S/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" ]; then
+    mkdir -p "$S/lib64"
+    cp -L "$S/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" "$S/lib64/ld-linux-x86-64.so.2"
+fi
+printf 'extern "C" double sin(double); extern "C" double f(double x){ return sin(x); }\n' | \
+    "$T/bin/clang++" --sysroot="$S" -fuse-ld=lld -shared -fPIC -x c++ - -lm -o /tmp/mps_sysroot_test.so
+rm -f /tmp/mps_sysroot_test.so
 echo "toolchain: $(du -sh "$T" | cut -f1) (LLVM $LLVM_VER, GCC $GCCV)"
 
 # ---- 3. Relocatable CPython (python-build-standalone) with required setup modules

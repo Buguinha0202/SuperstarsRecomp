@@ -10,6 +10,7 @@
 #include <nx/gamelib.h>
 #include <nx/runtime.h>
 
+#include "crash_recovery.h"
 #include "discord_rpc.h"
 #include "nextendo_client.h"
 #include "kernel.h"
@@ -147,6 +148,12 @@ NX_HLE("__process_return", process_return);
 // ---- boot -----------------------------------------------------------------------------------------------------
 
 void boot() {
+#ifdef NX_VERSION_STRING
+    log("SuperstarsRecomp v%s (%s)", NX_VERSION_STRING, game::kInfo.id ? game::kInfo.id : "nx");
+#else
+    log("boot (%s)", game::kInfo.id ? game::kInfo.id : "nx");
+#endif
+    crash_recovery::on_boot();
     if (const char* t = std::getenv("NX_TRACE")) g_trace = *t == '1';
     if (plat::setting("trace") == "1") g_trace = true;
     // Use each game's dedicated Discord Application ID (overridable via NX_DISCORD_APP_ID).

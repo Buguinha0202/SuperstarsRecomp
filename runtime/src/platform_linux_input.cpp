@@ -322,6 +322,8 @@ ButtonPromptConfig button_prompt_config() {
     return cfg;
 }
 
+bool last_input_was_gamepad() { return button_prompt_config().style != 4; }
+
 namespace linux_host {
 
 void initial_window(int& w, int& h, bool& fullscreen) {
