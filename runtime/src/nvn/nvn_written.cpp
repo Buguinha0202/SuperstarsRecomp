@@ -339,6 +339,126 @@ void written_log() {
     g_shared = g_merged = g_composed = g_indirect = 0;
 }
 
+namespace {
+
+struct FragSsbo {
+    const uint8_t* p = nullptr;
+    uint64_t size = 0, cap = 0;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    bool dirty = false;
+};
+std::vector<FragSsbo> g_frag_ssbos;
+
+bool alloc_frag_ssbo(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64_t cap, FragSsbo& out) {
+    if (!vk_device() || !p || !size || !cap) return false;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = cap;
+    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    VkBuffer buf = VK_NULL_HANDLE;
+    if (p_vkCreateBuffer(vk_device(), &bi, nullptr, &buf) != VK_SUCCESS) return false;
+    VkMemoryRequirements req{};
+    p_vkGetBufferMemoryRequirements(vk_device(), buf, &req);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (p_vkAllocateMemory(vk_device(), &ai, nullptr, &mem) != VK_SUCCESS ||
+        p_vkBindBufferMemory(vk_device(), buf, mem, 0) != VK_SUCCESS) {
+        if (mem) p_vkFreeMemory(vk_device(), mem, nullptr);
+        p_vkDestroyBuffer(vk_device(), buf, nullptr);
+        return false;
+    }
+    constexpr uint64_t kChunk = 1ull << 20;
+    for (uint64_t off = 0; off < cap; off += kChunk) {
+        uint64_t n = std::min<uint64_t>(kChunk, cap - off);
+        Upload u = upload_alloc(n, 16);
+        if (off < size) {
+            uint64_t copy_n = std::min<uint64_t>(n, size - off);
+            std::memcpy(u.ptr, p + off, size_t(copy_n));
+            if (copy_n < n) std::memset(u.ptr + copy_n, 0, size_t(n - copy_n));
+        } else {
+            std::memset(u.ptr, 0, size_t(n));
+        }
+        VkBufferCopy reg{u.offset, off, n};
+        p_vkCmdCopyBuffer(cb, u.buffer, buf, 1, &reg);
+    }
+    VkBufferMemoryBarrier bb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    bb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    bb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    bb.srcQueueFamilyIndex = bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bb.buffer = buf;
+    bb.offset = 0;
+    bb.size = cap;
+    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
+                           1, &bb, 0, nullptr);
+    out = {p, size, cap, buf, mem, false};
+    return true;
+}
+
+const FragSsbo* find_frag_ssbo(const uint8_t* p, uint64_t size, uint64_t padded, FragSsbo*& mut_entry) {
+    for (FragSsbo& e : g_frag_ssbos) {
+        if (p >= e.p && p + size <= e.p + e.size) {
+            uint64_t off = uint64_t(p - e.p);
+            if (off % kAlign == 0 && off + padded <= e.cap) {
+                mut_entry = &e;
+                return &e;
+            }
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+VkDescriptorBufferInfo frag_ssbo_bind(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64_t padded,
+                                      bool& need_barrier) {
+    FragSsbo* entry = nullptr;
+    if (find_frag_ssbo(p, size, padded, entry)) {
+        if (entry->dirty) {
+            need_barrier = true;
+            entry->dirty = false;
+        }
+        return {entry->buffer, uint64_t(p - entry->p), padded};
+    }
+    uint64_t cap = std::max<uint64_t>(padded, (size + 0xFFFFull) & ~0xFFFFull);
+    FragSsbo created{};
+    if (alloc_frag_ssbo(cb, p, size, cap, created)) {
+        g_frag_ssbos.push_back(created);
+        return {created.buffer, 0, padded};
+    }
+    Upload u = upload_alloc(padded, kAlign);
+    std::memset(u.ptr, 0, size_t(padded));
+    std::memcpy(u.ptr, p, size_t(std::min(size, padded)));
+    return {u.buffer, u.offset, padded};
+}
+
+void frag_ssbo_mark_dirty(const uint8_t* p, uint64_t size) {
+    if (!p || !size) return;
+    for (FragSsbo& e : g_frag_ssbos)
+        if (p < e.p + e.size && e.p < p + size) e.dirty = true;
+}
+
+bool frag_ssbo_is_dirty(const uint8_t* p, uint64_t size) {
+    if (!p || !size) return false;
+    for (const FragSsbo& e : g_frag_ssbos)
+        if (e.dirty && p < e.p + e.size && e.p < p + size) return true;
+    return false;
+}
+
+bool frag_ssbo_read(const uint8_t* p, uint64_t size, uint64_t padded, VkDescriptorBufferInfo& out, bool& need_barrier) {
+    if (!p || !size) return false;
+    FragSsbo* entry = nullptr;
+    if (!find_frag_ssbo(p, size, padded, entry)) return false;
+    if (entry->dirty) {
+        need_barrier = true;
+        entry->dirty = false;
+    }
+    out = {entry->buffer, uint64_t(p - entry->p), padded};
+    return true;
+}
+
 }  // namespace nx::nvn::replay
 
 namespace nx::nvn {

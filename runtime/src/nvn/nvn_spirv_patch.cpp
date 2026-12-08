@@ -562,4 +562,24 @@ uint64_t written_storage_bindings(const ShaderInfo* s) {
     return cache[s] = mask;
 }
 
+bool writes_storage_image(const ShaderInfo* s) {
+    if (!s) return false;
+    static std::mutex lock;
+    static std::map<const ShaderInfo*, bool> cache;
+    std::lock_guard lk(lock);
+    if (auto it = cache.find(s); it != cache.end()) return it->second;
+    const std::vector<uint32_t>& in = s->spirv;
+    bool writes = false;
+    for (size_t i = 5; i < in.size();) {
+        uint32_t len = in[i] >> 16, op = in[i] & 0xffff;
+        if (!len || i + len > in.size()) break;
+        if (op == 99 || op == 64) {  // OpImageWrite, OpImageTexelPointer
+            writes = true;
+            break;
+        }
+        i += len;
+    }
+    return cache[s] = writes;
+}
+
 }  // namespace nx::nvn

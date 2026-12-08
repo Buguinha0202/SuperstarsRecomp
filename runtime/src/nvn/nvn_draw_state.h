@@ -104,6 +104,12 @@ bool written_overlaps(const uint8_t* p, uint64_t size);
 // pipelined split (nvn_frames.cpp) does not copy the region back before that draw ran.
 void written_count_bind();
 bool written_indirect(VkCommandBuffer cb, const uint8_t* p);  // vkCmdDispatchIndirect when a dispatch wrote {x, y, z}
+// Persistent DEVICE_LOCAL SSBOs for fragment-written buffers (GPU-only, zero CPU write-back or per-frame upload).
+VkDescriptorBufferInfo frag_ssbo_bind(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64_t padded,
+                                      bool& need_barrier);
+void frag_ssbo_mark_dirty(const uint8_t* p, uint64_t size);
+bool frag_ssbo_read(const uint8_t* p, uint64_t size, uint64_t padded, VkDescriptorBufferInfo& out, bool& need_barrier);
+bool frag_ssbo_is_dirty(const uint8_t* p, uint64_t size);
 // A draw's vertex buffers (the streams `vs` reads) and index buffer; false: its indices are not in guest memory.
 struct DrawInputs {
     Upload vertex[15], index;

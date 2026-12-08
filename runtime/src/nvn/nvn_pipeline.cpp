@@ -1635,10 +1635,28 @@ VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgramLayout& layout) {
 VkImageView storage_view(VkCommandBuffer cb, uint64_t texture, const ImageShape& shape, const ViewInfo* view) {
     GpuImage* img = texture ? ensure_contents(cb, texture) : nullptr;
     if (img && img->storage) {
-        transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);
+        if (img->layout != VK_IMAGE_LAYOUT_GENERAL) {
+            transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);
+            img->storage_dirty = false;
+        } else if (img->storage_dirty) {
+            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = img->image;
+            b.subresourceRange = {img->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+            p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                                   nullptr, 0, nullptr, 1, &b);
+            img->storage_dirty = false;
+        }
         img->rendered = true;  // the shader may write it
         ViewInfo v = view ? *view : ViewInfo{};
         v.levels = 1, v.swizzle = 0;  // storage views: one level, identity
+        if (shape.format == 35 /* SpvImageFormatRg32ui */ && img->format == VK_FORMAT_R16G16B16A16_UINT)
+            v.format = 0x17;  // VK_FORMAT_R32G32_UINT
         if (VkImageView iv = view_of(*img, view_type(shape), v)) return iv;
     }
     static std::map<VkImageViewType, GpuImage> dummies;

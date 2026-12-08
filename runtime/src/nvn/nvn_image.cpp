@@ -73,9 +73,9 @@ float render_scale_for(const Texture& texture) {
 
     if (mps) {
         // Mario Party Superstars (Bezel Engine) renders its 3D scene at 1600x900 (with 800x450 half-res + 10-level
-        // mip chains and 120x68 aux buffers) and composites UI onto the 1920x1080 window target.
-        // Keep the 3D scene chain on one consistent scale (target_width / 1600) without letting the 1920x1080 window
-        // overwrite scene_scale and desynchronize 800x450 passes.
+        // mip chains) and composites UI onto the 1920x1080 window target. Keep the 3D scene chain on one consistent
+        // scale (target_width / 1600) without letting the 1920x1080 window overwrite scene_scale, and keep the 120x68
+        // tile light-list grid unscaled (1 fragment = 1 tile so PixelInterlockOrderedEXT serializes each tile).
         const uint64_t ratio_width = uint64_t(texture.width) * 9, ratio_height = uint64_t(texture.height) * 16;
         const bool wide = ratio_width + 32 >= ratio_height && ratio_width <= ratio_height + 32;
         const float scene_scale = float(target_width) / 1600.0f;
@@ -84,7 +84,8 @@ float render_scale_for(const Texture& texture) {
         if (shadow_depth) return 1.0f;
         if (eligible && (wide || texture.uw)) {
             if (texture.width >= 1920) return float(target_width) / float(texture.width);  // 1920x1080 UI/window
-            return scene_scale;  // 1600x900 scene, 800x450 half-res & mip chains, 120x68 aux
+            if (texture.width <= 128 && texture.height <= 72) return 1.0f;  // 120x68 tile light-list dummy/grid
+            return scene_scale;  // 1600x900 scene, 800x450 half-res & mip chains
         }
         return 1.0f;
     }
@@ -356,7 +357,8 @@ GpuImage* image_of(uint64_t guest) {
             return true;
         };
         if (pair(VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB) ||
-            pair(VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB)) {
+            pair(VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB) ||
+            pair(VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R32G32_UINT)) {
             list.viewFormatCount = 2, list.pViewFormats = listed;
             ci.pNext = &list;
         } else {

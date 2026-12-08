@@ -10,6 +10,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
+#include <unordered_map>
 
 #include "nvn_draw_state.h"
 
@@ -18,6 +20,107 @@ namespace nx::nvn::replay {
 using namespace nx::vk;
 
 namespace {
+
+std::string format_fs_image_slot(int slot) {
+    uint64_t h = g_state.images[1][slot];
+    if (!h) return {};
+    uint64_t tex = 0;
+    SamplerInfo si;
+    ViewInfo vw;
+    texture_for(h & 0xFFFFF, tex, si, &vw);
+    Texture* tx = tex ? get<Texture>(tex) : nullptr;
+    GpuImage* gi = tx ? tx->image.get() : nullptr;
+    char b[256];
+    std::snprintf(b, sizeof b,
+                  "img%d=%llx:%llx(tx=%ux%u f%#x | gi=%ux%u vk=%d sc=%.3g st=%d rt=%d lay=%d | vw f%#x L%u+%u)",
+                  slot, (unsigned long long)h, (unsigned long long)tex, tx ? tx->width : 0u, tx ? tx->height : 0u,
+                  tx ? tx->format : 0u, gi ? gi->width : 0u, gi ? gi->height : 0u, gi ? int(gi->format) : -1,
+                  gi ? double(gi->render_scale) : 0.0, gi ? int(gi->storage) : -1, gi ? int(gi->rendered) : -1,
+                  gi ? int(gi->layout) : -1, vw.format, vw.base_level, vw.levels);
+    return b;
+}
+
+std::string format_fs_storage_slot(int slot) {
+    const Range& r = g_state.storage[1][slot];
+    if (!r.address) return {};
+    const uint8_t* p = guest_bytes(r.address);
+    char b[128];
+    std::snprintf(b, sizeof b, "s%d=%llx+%llx(ov=%d)", slot, (unsigned long long)r.address,
+                  (unsigned long long)r.size, p ? int(written_overlaps(p, r.size)) : -1);
+    return b;
+}
+
+// NX_TRACE_LIGHTLIST=1: read-only diagnostic trace for Issue #7 tile light-list writers & consumers.
+void trace_lightlist(bool indexed, const Cmd& c, const Targets& t, const ShaderInfo* vs, const ShaderInfo* fs) {
+    static const bool on = std::getenv("NX_TRACE_LIGHTLIST") != nullptr;
+    if (!on || !fs) return;
+    struct Set3Meta {
+        uint32_t set3 = 0, tex = 0;
+    };
+    static std::unordered_map<const ShaderInfo*, Set3Meta> meta_cache;
+    auto it = meta_cache.find(fs);
+    if (it == meta_cache.end()) {
+        Set3Meta m{};
+        for (const DescriptorBinding& b : fs->refl.bindings) {
+            if (b.set == 3) m.set3++;
+            else if (b.set == 2 && b.type == DescriptorType::SampledImage) m.tex++;
+        }
+        it = meta_cache.emplace(fs, m).first;
+    }
+    const Set3Meta m = it->second;
+    if (!m.set3) return;
+
+    const bool is_writer = m.set3 >= 2 || m.tex == 0 || fs->hash == "bcc34390434e0d91" || fs->hash == "008df82c43197de8";
+    const uint32_t count = uint32_t(indexed ? c.i[0] : c.i[1]);
+    const uint32_t instances = uint32_t(std::max(1, c.i[3]));
+    const uint64_t frame = g_frame.load(std::memory_order_relaxed);
+
+    static uint64_t last_summary_frame = 0;
+    static std::map<std::string, std::pair<uint64_t, uint64_t>> win_counts;  // hash -> {draws, instances}
+    if (is_writer) {
+        auto& wc = win_counts[fs->hash];
+        wc.first += 1;
+        wc.second += instances;
+    }
+    if (frame != last_summary_frame && frame % 120 == 0) {
+        last_summary_frame = frame;
+        if (!win_counts.empty()) {
+            std::string sum;
+            for (const auto& [h, di] : win_counts) {
+                char b[64];
+                std::snprintf(b, sizeof b, " %s=%llu/%llu", h.c_str(), (unsigned long long)di.first,
+                              (unsigned long long)di.second);
+                sum += b;
+            }
+            log("lightlist summary (last 120f, frame %llu):%s", (unsigned long long)frame, sum.c_str());
+            win_counts.clear();
+        }
+    }
+
+    static std::set<std::tuple<std::string, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, int32_t, int32_t, uint32_t, uint32_t>> seen;
+    static uint32_t consumer_logs = 0;
+    if (!is_writer && consumer_logs >= 3) return;
+    if (seen.size() >= 120) return;
+
+    const uint64_t c0 = t.color_count ? t.colors[0] : 0;
+    auto key = std::make_tuple(fs->hash, g_state.images[1][0], g_state.images[1][1],
+                               g_state.storage[1][0].address, g_state.storage[1][1].address,
+                               c0, g_state.viewport[2], g_state.viewport[3], count, instances);
+    if (!seen.insert(key).second) return;
+    if (!is_writer) consumer_logs++;
+
+    GpuImage* timg = c0 ? image_of(c0) : nullptr;
+    std::string imgs, ssbos;
+    for (int k = 0; k < 4; k++) {
+        if (std::string s = format_fs_image_slot(k); !s.empty()) imgs += " " + s;
+        if (std::string s = format_fs_storage_slot(k); !s.empty()) ssbos += " " + s;
+    }
+    log("lightlist[%s frame %llu draw %llu]: vs=%s fs=%s set3=%u tex=%u count=%u x%u target=%llx(%ux%u) vp=%dx%d |%s |%s",
+        is_writer ? "W" : "C", (unsigned long long)frame, (unsigned long long)g_stats.done,
+        vs ? vs->hash.c_str() : "-", fs->hash.c_str(), m.set3, m.tex, count, instances, (unsigned long long)c0,
+        timg ? timg->width : 0u, timg ? timg->height : 0u, g_state.viewport[2], g_state.viewport[3],
+        imgs.empty() ? " (no fs img)" : imgs.c_str(), ssbos.empty() ? " (no fs ssbo)" : ssbos.c_str());
+}
 
 // NX_TRACE_CUBE_DRAWS=<first frame>: the draws into cube and cube-array targets from that frame on (3000 at most),
 // what makes the light probes. A scene start writes the 6 faces of one level at once (6 colour targets). Per sampled
@@ -300,6 +403,7 @@ namespace nx::nvn::replay {
 
 void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, const ShaderInfo* vs,
                 const ShaderInfo* fs, const TexBindings& tex_bindings, const std::vector<uint64_t>& handles) {
+    trace_lightlist(indexed, c, t, vs, fs);
     // NX_TRACE_SCENE_UNIFORMS=1: capture shader uniform blocks used by draws to Wonder's full-size
     // 16:9 scene targets. This identifies the actual scene projection without changing rendering.
     static const bool trace_scene_uniforms = std::getenv("NX_TRACE_SCENE_UNIFORMS") != nullptr;
@@ -727,6 +831,10 @@ void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, con
                     (unsigned long long)r.size, f ? f[0] : -1, f ? f[1] : -1, f ? f[2] : -1, f ? f[3] : -1,
                     f ? f[4] : -1, f ? f[5] : -1, f ? f[6] : -1, f ? f[7] : -1);
             }
+        for (int k = 0; k < 4; k++)
+            if (std::string s = format_fs_storage_slot(k); !s.empty()) log("  fs %s", s.c_str());
+        for (int k = 0; k < 4; k++)
+            if (std::string s = format_fs_image_slot(k); !s.empty()) log("  fs %s", s.c_str());
         {
             const auto& k = vs->constants;
             std::string w;

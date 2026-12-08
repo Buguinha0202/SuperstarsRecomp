@@ -542,6 +542,8 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
                 p && size && !written_separate())
                 written_bind(cb, p, size, std::max<uint64_t>((size + 15) & ~15ull, 0x10000));
         }
+    bool frag_ssbo_barrier = false;
+    std::vector<std::pair<const uint8_t*, uint64_t>> frag_written_ssbos;
     for (const ShaderInfo* s : shaders) {
         int st = api_stage(s->stage);
         for (const DescriptorBinding& b : s->refl.bindings) {
@@ -602,13 +604,26 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
                     PoolSlice slice{};
                     bool written = storage(s, b, st, p, size, &slice);
                     if (!written && s->stage != ShaderStage::Compute && written_overlaps(p, size)) written_count_bind();
+                    const bool frag_wr = s->stage == ShaderStage::Fragment && p && size && b.binding < 64 &&
+                                         (written_storage_bindings(s) >> b.binding & 1);
                     // At least 64 KB when robustBufferAccess2 is unavailable (Metal does not bound-check); with
                     // robustBufferAccess2, read-only storage bindings only need alignment padding.
                     const uint64_t ssbo_align = vk_robust_ssbo_align();
-                    const uint64_t min_ssbo = (!written && vk_robust_buffer_access2())
+                    const uint64_t min_ssbo = (!written && !frag_wr && vk_robust_buffer_access2())
                                                   ? std::max<uint64_t>((size + ssbo_align - 1) & ~(ssbo_align - 1), ssbo_align)
                                                   : 0x10000;
-                    info = buffer_of(cb, p, size, min_ssbo, written, true, &slice);
+                    const uint64_t padded = std::max<uint64_t>((size + 15) & ~15ull, min_ssbo);
+                    if (frag_wr) {
+                        info = frag_ssbo_bind(cb, p, size, padded, frag_ssbo_barrier);
+                        frag_written_ssbos.push_back({p, size});
+                    } else if (s->stage != ShaderStage::Compute && p && size &&
+                               frag_ssbo_read(p, size, padded, info, frag_ssbo_barrier)) {
+                        // Read directly from the persistent DEVICE_LOCAL fragment SSBO copy.
+                    } else {
+                        if (s->stage == ShaderStage::Fragment && p && size && written_overlaps(p, size))
+                            frag_ssbo_barrier = true;
+                        info = buffer_of(cb, p, size, min_ssbo, written, true, &slice);
+                    }
                     break;
                 }
                 case NvnSource::DriverConstants: {
@@ -638,6 +653,15 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
             writes.push_back(w);
         }
     }
+    if (frag_ssbo_barrier) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb,
+                               0, nullptr, 0, nullptr);
+    }
+    for (const auto& [wp, wsz] : frag_written_ssbos) frag_ssbo_mark_dirty(wp, wsz);
     const DrawTextures& t = g_textures;
     static const ResolvedTexture kEmptyResolved{};
     for (size_t k = 0; k < t.bindings.size(); k++) {
@@ -657,8 +681,10 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
         w.pImageInfo = &images.back();
         writes.push_back(w);
     }
+    std::vector<GpuImage*> written_images;
     for (const ShaderInfo* s : shaders) {
         int st = api_stage(s->stage);
+        const bool img_wr = writes_storage_image(s);
         for (const DescriptorBinding& b : s->refl.bindings) {
             if (b.set != 3) continue;
             uint64_t handle = b.nvn.source == NvnSource::ImageBinding && b.nvn.index >= 0 && b.nvn.index < 16
@@ -671,6 +697,8 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
             VkDescriptorImageInfo ii{};
             ii.imageView = storage_view(cb, texture, b.image, texture ? &view : nullptr);
             ii.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            if (img_wr && texture)
+                if (GpuImage* img = image_of(texture); img && img->storage) written_images.push_back(img);
             images.push_back(ii);
             VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             w.dstSet = set_of(3);
@@ -681,6 +709,7 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
             writes.push_back(w);
         }
     }
+    for (GpuImage* img : written_images) img->storage_dirty = true;
 }
 
 // A set with no binding in the layout is statically used by no shader, so nothing need be bound there: the runs of
@@ -756,7 +785,34 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
     for (const ShaderInfo* s : shaders)
         for (const DescriptorBinding& b : s->refl.bindings) {
             if (b.set == 2) t.bindings.push_back({s, &b});
-            if (b.set == 3) out |= kNeedBreak;  // storage images change layout
+            if (b.set == 3) {
+                GpuImage* img = nullptr;
+                if (b.nvn.source == NvnSource::ImageBinding && b.nvn.index >= 0 && b.nvn.index < 16) {
+                    if (uint64_t handle = g_state.images[api_stage(s->stage)][b.nvn.index]) {
+                        uint64_t texture = 0;
+                        SamplerInfo si;
+                        ViewInfo vw;
+                        texture_for(handle & 0xFFFFF, texture, si, &vw);
+                        if ((img = texture ? image_of(texture) : nullptr)) {
+                            if (b.image.component == ScalarType::Float && b.image.format == 0) {
+                                if (uint32_t kind = vk_int_kind(view_format(*img, vw.format)))
+                                    note_int_texture(s, b.binding, kind, 3);
+                            }
+                        }
+                    }
+                }
+                if (!img || !img->storage || img->layout != VK_IMAGE_LAYOUT_GENERAL || img->storage_dirty ||
+                    writes_storage_image(s))
+                    out |= kNeedBreak;
+            }
+            if (b.set < 2 && b.nvn.source == NvnSource::StorageBuffer && s->stage == ShaderStage::Fragment &&
+                b.nvn.index >= 0 && b.nvn.index < 16) {
+                const Range& r = g_state.storage[1][b.nvn.index];
+                const uint8_t* p = r.address ? guest_bytes(r.address) : nullptr;
+                uint64_t size = p ? std::min<uint64_t>(r.size, 16ull << 20) : 0;
+                const bool wr = b.binding < 64 && (written_storage_bindings(s) >> b.binding & 1);
+                if (wr || (p && size && (frag_ssbo_is_dirty(p, size) || written_overlaps(p, size)))) out |= kNeedBreak;
+            }
         }
     t.handles.assign(t.bindings.size(), 0);
     t.resolved.assign(t.bindings.size(), ResolvedTexture{});

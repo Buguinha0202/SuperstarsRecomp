@@ -123,6 +123,7 @@ bool patch_int_inputs(const std::vector<uint32_t>& in, const uint8_t kinds[16], 
 bool clamp_uniform_indices(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, uint64_t* bindings);
 // Storage buffer bindings the shader writes (nvn_spirv_patch.cpp).
 uint64_t written_storage_bindings(const ShaderInfo* s);
+bool writes_storage_image(const ShaderInfo* s);
 uint64_t dynamic_uniform_bindings(const ShaderInfo* s);
 // Compute: the shared memory array redeclared with the control section's size (the translator declares 48 KB, past
 // Metal's 32 KB). Fragment: the input locations in `locations` (bit mask) that the vertex stage does not write become
@@ -137,9 +138,9 @@ uint32_t unwritten_inputs(const ShaderInfo* vs, const ShaderInfo* fs);
 // returns other values). The draws record which bindings are sampled with integer views (note_int_texture, from
 // gather_textures); those bindings are then declared as integer images and every result is bitcast to float.
 uint32_t vk_int_kind(VkFormat format);  // 0 float or normalized, 1 unsigned integer, 2 signed integer
-// Records the kind of a binding (set 2) of `s`. True when it is new: modules and pipelines of `s` change.
-bool note_int_texture(const ShaderInfo* s, uint32_t binding, uint32_t kind);
-uint32_t int_texture_kind(const ShaderInfo* s, uint32_t binding);  // 0 when none recorded
+// Records the kind of a binding (set 2, or set 3 for storage images) of `s`. True when it is new.
+bool note_int_texture(const ShaderInfo* s, uint32_t binding, uint32_t kind, uint32_t set = 2);
+uint32_t int_texture_kind(const ShaderInfo* s, uint32_t binding, uint32_t set = 2);  // 0 when none recorded
 uint32_t int_texture_generation(const ShaderInfo* s);              // changes with every new record of `s`
 std::string int_texture_key(const ShaderInfo* s);                  // the records of `s`, for module caches
 std::map<uint32_t, uint32_t> int_texture_kinds(const ShaderInfo* s);  // binding -> kind

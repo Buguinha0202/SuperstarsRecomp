@@ -66,7 +66,7 @@ bool dump_presented() {
 }
 VkSemaphore g_acquired = VK_NULL_HANDLE, g_rendered = VK_NULL_HANDLE;
 VkBool32 g_depth_clip_control = VK_FALSE;
-bool g_gpl = false, g_cache_control = false;  // vk_gpl(), vk_pipeline_cache_control()
+bool g_gpl = false, g_cache_control = false, g_fragment_interlock = false;  // vk_gpl(), vk_pipeline_cache_control(), vk_fragment_interlock()
 bool g_robust_buf2 = false;
 uint64_t g_robust_ubo_align = 256, g_robust_ssbo_align = 256;
 AdvancedBlendCaps g_adv_blend{};
@@ -245,6 +245,12 @@ bool init() {
         dexts.push_back("VK_EXT_blend_operation_advanced");
         *tail = &fadv, tail = &fadv.pNext;
     }
+    VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT fil{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
+    const bool il_ext = std::getenv("NX_NO_INTERLOCK") == nullptr &&
+                        has_extension(dext, "VK_EXT_fragment_shader_interlock");
+    void** il_link = tail;
+    if (il_ext) *tail = &fil, tail = &fil.pNext;
     // VK_EXT_graphics_pipeline_library (nvn_pipeline.cpp): last in the chain, so it can be unlinked again when unused.
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT fgpl{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
@@ -253,6 +259,17 @@ bool init() {
     void** gpl_link = tail;
     if (gpl_ext) *tail = &fgpl, tail = &fgpl.pNext;
     p_vkGetPhysicalDeviceFeatures2(g_physical, &features);
+    if (il_ext && fil.fragmentShaderPixelInterlock) {
+        g_fragment_interlock = true;
+        fil.fragmentShaderSampleInterlock = VK_FALSE;
+        fil.fragmentShaderShadingRateInterlock = VK_FALSE;
+        dexts.push_back("VK_EXT_fragment_shader_interlock");
+    } else if (il_ext) {
+        *il_link = fil.pNext;
+        if (gpl_link == &fil.pNext) gpl_link = il_link;
+        if (tail == &fil.pNext) tail = il_link;
+    }
+    log("nvn/vk: VK_EXT_fragment_shader_interlock %s", g_fragment_interlock ? "active (pixel interlock)" : "off");
     {
         // NX_GPL=0: off; NX_GPL=1: on (even without fast linking); default: on with graphicsPipelineLibrary and
         // fast linking (without it a link may cost a compile, and the old path is no worse), except on AMD's
@@ -612,6 +629,7 @@ VkPhysicalDevice vk_physical() { return g_physical; }
 VkQueue vk_queue() { return g_queue; }
 uint32_t vk_queue_family() { return g_family; }
 bool vk_depth_clip_control() { return g_depth_clip_control; }
+bool vk_fragment_interlock() { return g_fragment_interlock; }
 bool vk_gpl() { return g_gpl; }
 bool vk_pipeline_cache_control() { return g_cache_control; }
 bool vk_robust_buffer_access2() { return g_robust_buf2; }

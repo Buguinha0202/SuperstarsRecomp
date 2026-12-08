@@ -31,6 +31,7 @@ struct GpuImage {
     bool texels = false;
     VkComponentMapping swizzle{};  // for sampling (attachment views stay identity)
     bool storage = false;          // created with VK_IMAGE_USAGE_STORAGE_BIT (compute shaders write it)
+    bool storage_dirty = false;    // written via StorageImage since last shader barrier
     bool mutable_format = true;
     uint64_t rendered_at = 0;      // the pass-end serial of the last pass that rendered into it (nvn_draw.cpp, G4)
     uint64_t rendered_frame = 0;   // g_frame + 1 at that pass's end (0: never rendered): may a draw into it skip a frame
@@ -145,6 +146,8 @@ void hdr_release();  // before the swapchain is destroyed
 void hold_frame_cap(int fps);  // a lower cap for a moment (0: release); the setting is untouched
 int held_frame_cap();          // the hold in force, 0: none
 bool vk_depth_clip_control();
+// VK_EXT_fragment_shader_interlock (fragmentShaderPixelInterlock) is enabled (nvn_vk.cpp).
+bool vk_fragment_interlock();
 // VK_EXT_graphics_pipeline_library is enabled and used (nvn_pipeline.cpp; NX_GPL, nvn_vk.cpp).
 bool vk_gpl();
 // VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT works (Vulkan 1.3 pipelineCreationCacheControl).

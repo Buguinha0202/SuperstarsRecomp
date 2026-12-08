@@ -29,9 +29,14 @@ enum : uint32_t {
     OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypeImage = 25, OpTypeSampledImage = 27,
     OpTypePointer = 32, OpFunction = 54, OpVariable = 59, OpLoad = 61, OpDecorate = 71, OpSampledImage = 86,
     OpImageSampleImplicitLod = 87, OpImageSampleExplicitLod = 88, OpImageSampleProjImplicitLod = 91,
-    OpImageSampleProjExplicitLod = 92, OpImageFetch = 95, OpImageGather = 96, OpImage = 100, OpBitcast = 124,
+    OpImageSampleProjExplicitLod = 92, OpImageFetch = 95, OpImageGather = 96, OpImageRead = 98, OpImageWrite = 99,
+    OpImage = 100, OpBitcast = 124,
     DecorationBinding = 33, DecorationDescriptorSet = 34, StorageUniformConstant = 0,
 };
+
+inline uint32_t int_texture_slot_key(uint32_t set, uint32_t binding) {
+    return set == 2 ? binding : ((set << 16) | binding);
+}
 
 struct Records {
     std::mutex lock;
@@ -69,28 +74,29 @@ uint32_t vk_int_kind(VkFormat f) {
     }
 }
 
-bool note_int_texture(const ShaderInfo* s, uint32_t binding, uint32_t kind) {
+bool note_int_texture(const ShaderInfo* s, uint32_t binding, uint32_t kind, uint32_t set) {
     if (!s || !kind || !enabled()) return false;
+    const uint32_t key = int_texture_slot_key(set, binding);
     Records& r = records();
     std::lock_guard lk(r.lock);
-    uint32_t& k = r.kinds[s][binding];
+    uint32_t& k = r.kinds[s][key];
     if (k == kind) return false;
     k = kind;
     r.generation[s]++;
     __atomic_add_fetch(&s->int_tex_gen, 1u, __ATOMIC_RELEASE);
     static int logged = 0;
     if (logged++ < 40)
-        log("nvn/vk: shader %s binding %u samples %s integer texture: declared as such", s->hash.c_str(), binding,
-            kind == 2 ? "a signed" : "an unsigned");
+        log("nvn/vk: shader %s set %u binding %u accesses %s integer texture: declared as such", s->hash.c_str(), set,
+            binding, kind == 2 ? "a signed" : "an unsigned");
     return true;
 }
 
-uint32_t int_texture_kind(const ShaderInfo* s, uint32_t binding) {
+uint32_t int_texture_kind(const ShaderInfo* s, uint32_t binding, uint32_t set) {
     Records& r = records();
     std::lock_guard lk(r.lock);
     auto it = r.kinds.find(s);
     if (it == r.kinds.end()) return 0;
-    auto b = it->second.find(binding);
+    auto b = it->second.find(int_texture_slot_key(set, binding));
     return b == it->second.end() ? 0 : b->second;
 }
 
@@ -137,9 +143,13 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
     std::map<uint32_t, uint32_t> sampled_of, sampled_image_type;                           // SI -> image, image -> SI
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> ptr;                                 // id -> (storage, type)
     uint32_t f32 = 0;
+    size_t first_func = in.size();
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
-        if (n.op == OpFunction) break;
+        if (n.op == OpFunction) {
+            first_func = n.at;
+            break;
+        }
         if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationBinding) binding[w[1]] = w[3];
         else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationDescriptorSet) set[w[1]] = w[3];
         else if (n.op == OpTypeInt && n.len == 4) ints[{w[2], w[3]}] = w[1], defined_at[w[1]] = n.at;
@@ -154,8 +164,8 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
             ptr[w[1]] = {w[2], w[3]};
         }
     }
-    // The variables to patch: set 2 bindings in `kinds` whose type is a sampled float image.
-    std::map<uint32_t, uint32_t> var_kind;  // variable -> kind
+    // The variables to patch: set 2 sampled float images and set 3 float storage images in `kinds`.
+    std::map<uint32_t, uint32_t> var_kind, storage_var_kind;  // variable -> kind
     size_t insert_at = in.size();
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
@@ -163,20 +173,28 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
         if (n.op != OpVariable || n.len < 4 || w[3] != StorageUniformConstant) continue;
         auto b = binding.find(w[2]);
         auto s = set.find(w[2]);
-        if (b == binding.end() || s == set.end() || s->second != 2) continue;
-        auto k = kinds.find(b->second);
+        if (b == binding.end() || s == set.end() || (s->second != 2 && s->second != 3)) continue;
+        auto k = kinds.find(int_texture_slot_key(s->second, b->second));
         if (k == kinds.end() || !k->second) continue;
         auto p = ptr.find(w[1]);
-        if (p == ptr.end() || !sampled_of.count(p->second.second)) continue;
-        auto img = image_ops.find(sampled_of[p->second.second]);
-        if (img == image_ops.end() || img->second[0] != f32) continue;  // only float declarations
-        var_kind[w[2]] = k->second;
-        insert_at = std::min(insert_at, n.at);
+        if (p == ptr.end()) continue;
+        if (s->second == 2) {
+            if (!sampled_of.count(p->second.second)) continue;
+            auto img = image_ops.find(sampled_of[p->second.second]);
+            if (img == image_ops.end() || img->second[0] != f32) continue;  // only float declarations
+            var_kind[w[2]] = k->second;
+            insert_at = std::min(insert_at, n.at);
+        } else {
+            auto img = image_ops.find(p->second.second);
+            if (img == image_ops.end() || img->second[0] != f32 || img->second[5] != 2) continue;
+            storage_var_kind[w[2]] = k->second;
+            insert_at = std::min(insert_at, n.at);
+        }
     }
-    if (var_kind.empty()) return false;
+    if (var_kind.empty() && storage_var_kind.empty()) return false;
 
     uint32_t bound = in[3];
-    std::vector<uint32_t> types;  // declarations inserted before the first patched variable
+    std::vector<uint32_t> types, vec_types;  // types: before first patched variable; vec_types: before first function
     auto reuse_ok = [&](uint32_t id) { return !defined_at.count(id) || defined_at[id] < insert_at; };
     bool ok = true;
     auto int_type = [&](uint32_t sign) {
@@ -188,9 +206,13 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
     };
     auto vec4_type = [&](uint32_t comp) {
         auto it = vecs.find({comp, 4});
-        if (it != vecs.end()) return ok &= reuse_ok(it->second), it->second;
+        if (it != vecs.end()) {
+            if (!defined_at.count(it->second) || defined_at[it->second] < first_func) return it->second;
+            ok = false;
+            return it->second;
+        }
         uint32_t id = bound++;
-        types.insert(types.end(), {(4u << 16) | OpTypeVector, id, comp, 4});
+        vec_types.insert(vec_types.end(), {(4u << 16) | OpTypeVector, id, comp, 4});
         return vecs[{comp, 4}] = id;
     };
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> new_image, new_si;  // (float image, kind) -> int image / SI
@@ -225,8 +247,8 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
         return new_si[key] = id;
     };
     // Values derived from a patched variable: id -> (kind, float image type it came from).
-    std::map<uint32_t, std::pair<uint32_t, uint32_t>> si_value, image_value;
-    std::map<uint32_t, uint32_t> var_ptr;  // patched variable -> its new pointer type
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> si_value, image_value, storage_img_value;
+    std::map<uint32_t, uint32_t> var_ptr, storage_var_ptr;  // patched variable -> its new pointer type
     for (auto [var, kind] : var_kind) {
         for (const Inst& n : insts)
             if (n.op == OpVariable && in[n.at + 2] == var) {
@@ -239,24 +261,44 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
                 break;
             }
     }
+    for (auto [var, kind] : storage_var_kind) {
+        for (const Inst& n : insts)
+            if (n.op == OpVariable && in[n.at + 2] == var) {
+                uint32_t float_image = ptr[in[n.at + 1]].second;
+                uint32_t ii = int_image(float_image, kind);
+                uint32_t p = bound++;
+                types.insert(types.end(), {(4u << 16) | OpTypePointer, p, StorageUniformConstant, ii});
+                storage_var_ptr[var] = p;
+                storage_img_value[var] = {kind, float_image};
+                break;
+            }
+    }
     for (auto [var, kind] : var_kind) vec4_type(int_type(kind == 2 ? 1 : 0));  // the results' types, declared now
+    for (auto [var, kind] : storage_var_kind) vec4_type(int_type(kind == 2 ? 1 : 0));
     if (!ok) {
         log("nvn/vk: integer texture patch skipped: a type it would reuse is declared after the variables");
         return false;
     }
     std::set<uint32_t> loaded_from_var;
     out.clear();
-    out.reserve(in.size() + types.size() + 64);
+    out.reserve(in.size() + types.size() + vec_types.size() + 64);
     out.insert(out.end(), in.begin(), in.begin() + 5);
     for (const Inst& n : insts) {
         if (n.at == insert_at) out.insert(out.end(), types.begin(), types.end());
+        if (n.at == first_func) out.insert(out.end(), vec_types.begin(), vec_types.end());
         std::vector<uint32_t> w(in.begin() + n.at, in.begin() + n.at + n.len);
         if (n.op == OpVariable && var_ptr.count(w[2])) {
             w[1] = var_ptr[w[2]];
+        } else if (n.op == OpVariable && storage_var_ptr.count(w[2])) {
+            w[1] = storage_var_ptr[w[2]];
         } else if (n.op == OpLoad && n.len >= 4 && var_ptr.count(w[3])) {
             auto [kind, fi] = si_value[w[3]];
             w[1] = int_si(fi, kind);
             si_value[w[2]] = {kind, fi};
+        } else if (n.op == OpLoad && n.len >= 4 && storage_var_ptr.count(w[3])) {
+            auto [kind, fi] = storage_img_value[w[3]];
+            w[1] = int_image(fi, kind);
+            storage_img_value[w[2]] = {kind, fi};
         } else if (n.op == OpImage && n.len >= 4 && si_value.count(w[3])) {
             auto [kind, fi] = si_value[w[3]];
             w[1] = int_image(fi, kind);
@@ -278,6 +320,19 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
             w[1] = vec4_type(int_type(kind == 2 ? 1 : 0)), w[2] = bound++;
             out.insert(out.end(), w.begin(), w.end());
             out.insert(out.end(), {(4u << 16) | OpBitcast, float_type, result, w[2]});
+            continue;
+        } else if (n.op == OpImageRead && n.len >= 5 && storage_img_value.count(w[3])) {
+            uint32_t kind = storage_img_value[w[3]].first, result = w[2], float_type = w[1];
+            w[1] = vec4_type(int_type(kind == 2 ? 1 : 0)), w[2] = bound++;
+            out.insert(out.end(), w.begin(), w.end());
+            out.insert(out.end(), {(4u << 16) | OpBitcast, float_type, result, w[2]});
+            continue;
+        } else if (n.op == OpImageWrite && n.len >= 4 && storage_img_value.count(w[1])) {
+            uint32_t kind = storage_img_value[w[1]].first, cast_id = bound++;
+            uint32_t iv4 = vec4_type(int_type(kind == 2 ? 1 : 0));
+            out.insert(out.end(), {(4u << 16) | OpBitcast, iv4, cast_id, w[3]});
+            w[3] = cast_id;
+            out.insert(out.end(), w.begin(), w.end());
             continue;
         }
         out.insert(out.end(), w.begin(), w.end());
