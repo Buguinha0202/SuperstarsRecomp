@@ -27,6 +27,9 @@
 
 No emulator, no JIT overhead — just native PC execution with crisp high-resolution visuals, rock-solid 60 FPS pacing, and one-click setup on **Windows**, **Linux**, and **Steam Deck**.
 
+> [!NOTE]
+> **SuperstarsRecomp is a solo project** developed and maintained by a single developer in their spare time — feedback, bug reports, and patience with updates are always welcome!
+
 ## Features
 
 - **Native x86-64 Execution (v1.0.0 / v1.1.0 / v1.1.1)** — Full static recompilation of core modules and 100+ dynamic NRO modules (menus, boards, Mt. Minigames, and all minigames).
