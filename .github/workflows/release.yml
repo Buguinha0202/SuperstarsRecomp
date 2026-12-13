@@ -203,6 +203,7 @@ jobs:
           if ($LASTEXITCODE -eq 0) { $exists = $true }
           if ($exists) {
             gh release upload "$tag" "$zip" --clobber
+            gh release edit "$tag" --title "SuperstarsRecomp v$ver" --notes $notes
           } else {
             $args = @("release", "create", "$tag", "$zip", "--title", "SuperstarsRecomp v$ver", "--notes", $notes)
             if ("${{ steps.ver.outputs.prerelease }}" -eq "true") {

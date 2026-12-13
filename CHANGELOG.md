@@ -6,7 +6,7 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 ## [Unreleased]
 
 ### Fixed
-- *(Add verified fixes here with `#issue`)*
+- **CI release notes race:** ensured the `windows-x64` release job applies the release title and notes via `gh release edit` when `linux-x64` creates the GitHub Release first.
 
 ### Added
 - *(Add verified features here)*
