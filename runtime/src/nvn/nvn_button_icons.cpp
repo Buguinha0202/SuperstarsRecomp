@@ -71,6 +71,7 @@ struct VariantSet {
 
 std::mutex g_lock;
 std::vector<VariantSet> g_sets;
+std::vector<std::pair<uint64_t, VariantSet>> g_retired_sets;
 std::atomic<int> g_live_style{1};  // refreshed once per frame in gpu_present() for lock-free sampled_view()
 
 uint64_t fnv1a_64(const uint8_t* data, size_t len) {
@@ -450,10 +451,32 @@ void destroy_variant_set(VariantSet& set) {
     set.src_image = VK_NULL_HANDLE;
 }
 
+void drain_retired_sets(bool allow_sync_drain) {
+    std::vector<VariantSet> dead;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        if (g_retired_sets.empty()) return;
+        const bool is_async = async_gpu();
+        if (!is_async && !allow_sync_drain) return;
+        const uint64_t completed = is_async ? frame_completed() : UINT64_MAX;
+        size_t keep = 0;
+        for (size_t i = 0; i < g_retired_sets.size(); ++i) {
+            if (g_retired_sets[i].first <= completed) {
+                dead.push_back(g_retired_sets[i].second);
+            } else {
+                g_retired_sets[keep++] = g_retired_sets[i];
+            }
+        }
+        g_retired_sets.resize(keep);
+    }
+    for (auto& s : dead) destroy_variant_set(s);
+}
+
 }  // namespace
 
 void button_icons_begin_frame() {
     g_live_style.store(plat::button_prompt_config().style, std::memory_order_relaxed);
+    drain_retired_sets(true);
 }
 
 void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
@@ -502,17 +525,24 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
     // when button_icons_view() substitutes an alternate view before sampled_view()'s own transition().
     transition(cb, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-    std::lock_guard<std::mutex> lk(g_lock);
-    for (auto& existing : g_sets) {
-        if (existing.src_image == img.image) {
-            if (VkDevice d = vk_device()) p_vkDeviceWaitIdle(d);
-            destroy_variant_set(existing);
-            existing = set;
-            log("nvn/buttons: refreshed dynamic button atlas (%s %ux%u)", matched->name, matched->width, matched->height);
-            return;
+    bool replaced = false;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        for (auto& existing : g_sets) {
+            if (existing.src_image == img.image) {
+                g_retired_sets.push_back({frame_recording_serial(), existing});
+                existing = set;
+                replaced = true;
+                break;
+            }
         }
+        if (!replaced) g_sets.push_back(set);
     }
-    g_sets.push_back(set);
+    if (replaced) {
+        drain_retired_sets(false);
+        log("nvn/buttons: refreshed dynamic button atlas (%s %ux%u)", matched->name, matched->width, matched->height);
+        return;
+    }
     log("nvn/buttons: dynamic button atlas ready (%s %ux%u -> Xbox / PlayStation / Keyboard, Nunito ExtraBold)",
         matched->name, matched->width, matched->height);
 }
@@ -526,10 +556,26 @@ VkImageView button_icons_view(const GpuImage& img, VkImageViewType want_type) {
     return VK_NULL_HANDLE;
 }
 
+void button_icons_forget_image(VkImage image) {
+    if (!image) return;
+    std::lock_guard<std::mutex> lk(g_lock);
+    for (size_t i = 0; i < g_sets.size();) {
+        if (g_sets[i].src_image == image) {
+            g_retired_sets.push_back({frame_recording_serial(), g_sets[i]});
+            g_sets[i] = g_sets.back();
+            g_sets.pop_back();
+        } else {
+            ++i;
+        }
+    }
+}
+
 void button_icons_release() {
     std::lock_guard<std::mutex> lk(g_lock);
     for (auto& s : g_sets) destroy_variant_set(s);
     g_sets.clear();
+    for (auto& [_, s] : g_retired_sets) destroy_variant_set(s);
+    g_retired_sets.clear();
 }
 
 }  // namespace nx::nvn

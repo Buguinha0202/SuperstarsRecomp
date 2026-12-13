@@ -424,6 +424,16 @@ bool ufloat_raw() {
 
 }  // namespace
 
+bool sampled_view_compatible(const GpuImage& img, const ImageShape& shape, const ViewInfo& view) {
+    VkImageViewType type = view_type(shape);
+    uint32_t min_layer = std::min(view.min_layer, img.layers - 1);
+    uint32_t layers = std::min(view.layers ? view.layers : img.layers - min_layer, img.layers - min_layer);
+    if (type == VK_IMAGE_VIEW_TYPE_2D || type == VK_IMAGE_VIEW_TYPE_1D) layers = 1;
+    if (type == VK_IMAGE_VIEW_TYPE_CUBE) layers = 6;
+    if (type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) layers -= layers % 6;
+    return view_compatible(img, type, layers);
+}
+
 void record_pipeline_key(const PipelineKey& key) {
     if (!key.vs || key.vs->hash.size() != 16 || (key.fs && key.fs->hash.size() != 16)) return;
     load_pipeline_keys();
@@ -536,7 +546,18 @@ const ProgramLayout& program_layout(const std::vector<const ShaderInfo*>& stages
             auto& vb = sets[b.set][b.binding];
             vb.binding = b.binding;
             vb.descriptorType = VkDescriptorType(b.type);
-            vb.descriptorCount = (b.set == 2 || b.set == 3) ? 1u : std::max(1u, b.count);
+            uint32_t count = std::max(1u, b.count);
+            if ((b.set == 2 || b.set == 3) && (b.count == 0 || b.count > 1)) {
+                if (descriptor_array_shrunk(s, b.set, b.binding)) {
+                    count = 1u;
+                } else {
+                    static std::set<std::pair<std::string, uint64_t>> unshrunk_logged;
+                    if (unshrunk_logged.insert({s->hash, (uint64_t(b.set) << 32) | b.binding}).second)
+                        log("nvn/vk: shader %s set %u binding %u array (count=%u) not shrunk; keeping descriptorCount=%u",
+                            s->hash.c_str(), b.set, b.binding, b.count, count);
+                }
+            }
+            vb.descriptorCount = std::max(vb.descriptorCount, count);
             vb.stageFlags |= stage_bit(s->stage);
         }
     ProgramLayout pl;
@@ -1484,12 +1505,13 @@ uint64_t g_not_ready[6];  // why sampled_ready said no: no image, dirty, texel w
 
 bool sampled_ready(uint64_t texture) {
     Texture* t = get<Texture>(texture);
-    if (!t || !t->image) return g_not_ready[0]++, false;  // no image yet (missing textures are the caller's)
+    if (!t) return g_not_ready[0]++, false;
+    std::shared_ptr<GpuImage> img_sp = texture_get_image(*t);
+    if (!img_sp) return g_not_ready[0]++, false;  // no image yet (missing textures are the caller's)
     check_linear_content(*t);
-    if (t->dirty && !t->image->rendered) return g_not_ready[1]++, false;
+    if (t->dirty && !img_sp->rendered) return g_not_ready[1]++, false;
     if (t->has_writes.load(std::memory_order_acquire)) return g_not_ready[2]++, false;  // no lock (nvn.h)
-    const GpuImage& img = *t->image;
-    if (img.is_button_atlas && img.uploaded) return true;
+    const GpuImage& img = *img_sp;
     bool ok = img.rendered ? img.layout == VK_IMAGE_LAYOUT_GENERAL
                            : img.uploaded && img.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     if (!ok) g_not_ready[img.rendered ? 3 : !img.uploaded ? 4 : 5]++;
@@ -1578,7 +1600,7 @@ VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape&
         if (VkImageView twin = compare_twin_view(cb, *img, view_type(shape))) return twin;
     if (img->is_button_atlas)
         if (VkImageView alt = button_icons_view(*img, view_type(shape))) {
-            if (img->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            if (!img->rendered && img->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
                 transition(cb, *img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             return alt;
@@ -1721,6 +1743,7 @@ void forget_image_views(const GpuImage& img) {
     present_pass_forget_image(img.image);
     frame_gen_forget_image(img.image);
     compare_twin_forget_image(img.image);
+    button_icons_forget_image(img.image);
 }
 
 }  // namespace nx::nvn

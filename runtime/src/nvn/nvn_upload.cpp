@@ -324,6 +324,21 @@ bool vk_1d_images() {
     return on;
 }
 
+void encode_bc3_image(const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t slices, uint8_t* out) {
+    const uint32_t bw = (width + 3) / 4;
+    const uint32_t bh = (height + 3) / 4;
+    const uint64_t src_slice = uint64_t(width) * height * 4;
+    const uint64_t dst_slice = uint64_t(bw) * bh * 16;
+    for (uint32_t s = 0; s < slices; ++s) {
+        const uint8_t* image = rgba + uint64_t(s) * src_slice;
+        uint8_t* blocks = out + uint64_t(s) * dst_slice;
+        for (uint32_t y = 0; y < bh; ++y)
+            for (uint32_t x = 0; x < bw; ++x)
+                encode_bc3_block(image, width * 4, width, height, x * 4, y * 4,
+                                 blocks + (uint64_t(y) * bw + x) * 16);
+    }
+}
+
 void clear_image(VkCommandBuffer cb, GpuImage& img, bool magenta) {
     transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageSubresourceRange r{img.aspect, 0, img.levels, 0, img.layers};

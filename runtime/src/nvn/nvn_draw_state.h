@@ -88,6 +88,7 @@ bool static_buf_upload(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint
 bool static_buf_upload_immutable(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align,
                                  Upload& out);
 void static_buf_begin_submit();
+void static_buf_drain_invalidations();
 void dedup_reset();                                     // at each submit
 void dedup_begin_append();                              // between coalesced submits: hardware dirty-page invalidation
 void dedup_invalidate(const uint8_t* p, uint64_t size);  // guest bytes written during the replay
@@ -110,6 +111,8 @@ VkDescriptorBufferInfo frag_ssbo_bind(VkCommandBuffer cb, const uint8_t* p, uint
 void frag_ssbo_mark_dirty(const uint8_t* p, uint64_t size);
 bool frag_ssbo_read(const uint8_t* p, uint64_t size, uint64_t padded, VkDescriptorBufferInfo& out, bool& need_barrier);
 bool frag_ssbo_is_dirty(const uint8_t* p, uint64_t size);
+void frag_ssbo_invalidate(uint64_t host_addr, uint64_t size);
+void frag_ssbo_drain_invalidations();
 // A draw's vertex buffers (the streams `vs` reads) and index buffer; false: its indices are not in guest memory.
 struct DrawInputs {
     Upload vertex[15], index;

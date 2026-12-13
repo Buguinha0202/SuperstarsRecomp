@@ -225,12 +225,30 @@ struct Texture : Object {
     // is hashed at most once per submit that samples them, and a change means an upload.
     uint64_t content_hash = 0, hashed_submit = 0;
     bool watched = false;  // large ones: a write watch instead of the hash (write_watch.cpp)
-    std::shared_ptr<GpuImage> image;  // made on first use by the GPU
+    std::shared_ptr<GpuImage> image;  // made on first use by the GPU (guarded by texture_image_lock)
+    std::atomic<bool> has_image{false};
     std::atomic<uint64_t> last_sampled{0};  // host ns of the last draw that sampled it (kept textures, nvn_objects.cpp)
     bool alloc_failed = false;  // set under gpu_lock() when all Vulkan memory types failed
     uint64_t alloc_retry_frees = 0, alloc_failed_frame = 0;
     ~Texture();  // nvn_vk.cpp: the image is freed once the GPU is done with it
 };
+
+void retire_image(std::shared_ptr<GpuImage> img);
+std::mutex& texture_image_lock();  // leaf lock guarding Texture::image
+inline std::shared_ptr<GpuImage> texture_get_image(const Texture& t) {
+    std::lock_guard lk(texture_image_lock());
+    return t.image;
+}
+inline std::shared_ptr<GpuImage> texture_swap_image(Texture& t, std::shared_ptr<GpuImage> next) {
+    std::lock_guard lk(texture_image_lock());
+    std::shared_ptr<GpuImage> prev = std::move(t.image);
+    t.image = std::move(next);
+    t.has_image.store(t.image != nullptr, std::memory_order_release);
+    return prev;
+}
+inline std::shared_ptr<GpuImage> texture_take_image(Texture& t) {
+    return texture_swap_image(t, nullptr);
+}
 
 struct Window : Object {
     std::vector<uint64_t> textures;  // guest NVNtexture*

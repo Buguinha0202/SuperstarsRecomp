@@ -112,6 +112,7 @@ void button_icons_begin_frame();
 void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
                             const uint8_t* linear_blocks, size_t linear_size);
 VkImageView button_icons_view(const GpuImage& img, VkImageViewType want_type = VK_IMAGE_VIEW_TYPE_2D);
+void button_icons_forget_image(VkImage image);
 void button_icons_release();
 // nvn_sampler.cpp: anisotropic filtering (0 the game's, 2..16) and texture MIP LOD sharpness (0..3); live.
 void set_anisotropy(int level);
@@ -275,8 +276,11 @@ bool ubwc_flags();  // MUTABLE_FORMAT only with a format list (nvn_caps.cpp; And
 void frame_init(VkCommandPool pool, uint32_t family, VkBuffer ring, uint8_t* ring_ptr, uint64_t ring_size);
 VkCommandBuffer frame_begin(bool replay);  // NX_ASYNC_GPU, replay: submits with write-backs retired first
 VkSemaphore frame_acquire_semaphore();
-VkSemaphore frame_rendered_semaphore(uint32_t image);
-void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> write_backs, bool wait_done);
+VkSemaphore frame_acquire_present_semaphore(uint32_t image, VkSemaphore* out_prev);
+void frame_release_present_semaphore(VkSemaphore sem);
+void frame_reset_present_semaphores();
+void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> write_backs, bool wait_done,
+                  VkSemaphore retire_present_sem = VK_NULL_HANDLE);
 void frame_wait_all();
 uint64_t frame_upload_used();
 uint64_t frame_ring_size();  // the slots' upload ring (0: synchronous submits, no ring)
@@ -307,6 +311,7 @@ void free_retired_images(uint64_t completed);
 // A GPU-written image of a destroyed texture with the same memory and shape (nvn_frames.cpp), or null.
 std::shared_ptr<GpuImage> reuse_image(const Texture& t);  // images of textures destroyed before submit `completed` + 1
 void retire_image(std::shared_ptr<GpuImage> img);         // defer destruction of a replaced image until submits finish
+void retire_buffer(VkBuffer buffer, VkDeviceMemory memory);
 
 // nvn_debug.cpp: NX_DUMP_FRAMES, the presented texture read back (recorded into the present's command buffer, written
 // after its fence).

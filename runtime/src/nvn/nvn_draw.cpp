@@ -69,19 +69,13 @@ bool intel_placeholder_color_on() {
     return on;
 }
 
-struct IntelPlaceholderColor {
-    VkImage image = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-    uint32_t width = 0, height = 0;
-    uint64_t allocation_size = 0;
-};
-
 VkImageView intel_placeholder_color_view(VkCommandBuffer cb, uint32_t width, uint32_t height) {
-    static IntelPlaceholderColor target;
-    if (target.view && target.width >= width && target.height >= height) return target.view;
-    width = std::max(width, target.width);
-    height = std::max(height, target.height);
+    static std::shared_ptr<GpuImage> target;
+    if (target && target->view && target->width >= width && target->height >= height) return target->view;
+    if (target) {
+        width = std::max(width, target->width);
+        height = std::max(height, target->height);
+    }
 
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
@@ -127,16 +121,24 @@ VkImageView intel_placeholder_color_view(VkCommandBuffer cb, uint32_t width, uin
         return VK_NULL_HANDLE;
     }
 
-    // A larger target replaces the previous one only after its earlier submissions and cached framebuffers retire.
-    if (target.image) {
-        p_vkDeviceWaitIdle(vk_device());
-        forget_framebuffers(target.view);
-        p_vkDestroyImageView(vk_device(), target.view, nullptr);
-        p_vkDestroyImage(vk_device(), target.image, nullptr);
-        p_vkFreeMemory(vk_device(), target.memory, nullptr);
-        gpu_image_memory_freed(target.allocation_size);
-    }
-    target = {image, memory, view, width, height, req.size};
+    auto next = std::make_shared<GpuImage>();
+    next->image = image;
+    next->memory = memory;
+    next->view = view;
+    next->format = VK_FORMAT_R8_UNORM;
+    next->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    next->width = width;
+    next->height = height;
+    next->levels = 1;
+    next->layers = 1;
+    next->depth = 1;
+    next->view_type = VK_IMAGE_VIEW_TYPE_2D;
+    next->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    next->allocation_size = req.size;
+
+    // Defer destruction of the previous placeholder until earlier submits using it have retired.
+    if (target) retire_image(std::move(target));
+    target = std::move(next);
 
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -147,6 +149,7 @@ VkImageView intel_placeholder_color_view(VkCommandBuffer cb, uint32_t width, uin
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
                            0, nullptr, 0, nullptr, 1, &barrier);
+    target->layout = VK_IMAGE_LAYOUT_GENERAL;
     log("nvn/vk: Intel placeholder color target ready (%ux%u, R8_UNORM)", width, height);
     return view;
 }
@@ -1278,6 +1281,7 @@ void draw_begin_submit() {
     clears_begin_submit();
     g_submit_ns = plat::monotonic_ns();
     static_buf_begin_submit();
+    frag_ssbo_drain_invalidations();
     dedup_reset();
     written_reset();
     pipeline_begin_submit();
@@ -1285,6 +1289,8 @@ void draw_begin_submit() {
 
 void draw_append_submit() {
     submit_lists_reset();
+    frag_ssbo_drain_invalidations();
+    static_buf_drain_invalidations();
     dedup_reset();
     pipeline_begin_submit();
 }

@@ -29,7 +29,8 @@ std::string format_fs_image_slot(int slot) {
     ViewInfo vw;
     texture_for(h & 0xFFFFF, tex, si, &vw);
     Texture* tx = tex ? get<Texture>(tex) : nullptr;
-    GpuImage* gi = tx ? tx->image.get() : nullptr;
+    std::shared_ptr<GpuImage> gi_sp = tx ? texture_get_image(*tx) : nullptr;
+    GpuImage* gi = gi_sp.get();
     char b[256];
     std::snprintf(b, sizeof b,
                   "img%d=%llx:%llx(tx=%ux%u f%#x | gi=%ux%u vk=%d sc=%.3g st=%d rt=%d lay=%d | vw f%#x L%u+%u)",
@@ -146,7 +147,8 @@ void trace_cube_draw(const Targets& t, const ShaderInfo* vs, const ShaderInfo* f
         ViewInfo v;
         texture_for(handles[k], texture, si, &v);
         Texture* tx = texture ? get<Texture>(texture) : nullptr;
-        GpuImage* img = tx ? tx->image.get() : nullptr;
+        std::shared_ptr<GpuImage> img_sp = tx ? texture_get_image(*tx) : nullptr;
+        GpuImage* img = img_sp.get();
         bool self = img && std::find(targets, targets + 8, img) != targets + 8;
         char b[160];
         std::snprintf(b, sizeof b, " t%zu=%llx:%llx(%ux%ux%u L%u target %u f%x view L%u+%u layer %u%s%s%s)", k,
@@ -267,9 +269,10 @@ bool snap_follow(const Targets& t, const ShaderInfo* vs, const ShaderInfo* fs, c
         SamplerInfo si;
         texture_for(handles[k], texture, si);
         Texture* tx = texture ? get<Texture>(texture) : nullptr;
+        std::shared_ptr<GpuImage> gi_sp = tx ? texture_get_image(*tx) : nullptr;
         char b[96];
         std::snprintf(b, sizeof b, " t%zu=%llx(%ux%u f%x%s)", k, (unsigned long long)texture, tx ? tx->width : 0,
-                      tx ? tx->height : 0, tx ? tx->format : 0, tx && tx->image && tx->image->rendered ? " rt" : "");
+                      tx ? tx->height : 0, tx ? tx->format : 0, gi_sp && gi_sp->rendered ? " rt" : "");
         tex += b;
     }
     log("follow: draw %llu vs %s fs %s%s", (unsigned long long)g_stats.done, vs->hash.c_str(), fs ? fs->hash.c_str() : "-",
@@ -758,6 +761,7 @@ void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, con
             ViewInfo vw;
             texture_for(handles[k], texture, si, &vw);
             Texture* tx = texture ? get<Texture>(texture) : nullptr;
+            std::shared_ptr<GpuImage> gi_sp = tx ? texture_get_image(*tx) : nullptr;
             char b[96];
             if (std::getenv("NX_TRACE_GLYPHS") || std::getenv("NX_TRACE_SAMPLERS"))  // NX_TRACE_SAMPLERS: only these
                 log("  sampler for t%zu: min %u mag %u wrap %u/%u/%u compare %u/%u reduction %u lod %g..%g bias %g aniso %g; "
@@ -769,7 +773,7 @@ void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, con
                     tx ? tx->pool_swizzle.load() : 0);
             std::snprintf(b, sizeof b, " t%zu=%llx:%llx(%ux%u f%x%s)", k, (unsigned long long)handles[k],
                           (unsigned long long)texture, tx ? tx->width : 0, tx ? tx->height : 0, tx ? tx->format : 0,
-                          tx && tx->image && tx->image->rendered ? " rt" : "");
+                          gi_sp && gi_sp->rendered ? " rt" : "");
             tex += b;
         }
         if (std::getenv("NX_TRACE_VS_BLOCKS"))

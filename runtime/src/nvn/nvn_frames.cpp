@@ -70,6 +70,7 @@ struct Slot {
     int split_part = -1;                  // pipelined: the part that ends with the last dispatch
     bool ok = true;                       // the current part is recording (a failed begin leaves nothing to queue)
     VkSemaphore acquired = VK_NULL_HANDLE;          // a present's swapchain image
+    VkSemaphore retire_present_sem = VK_NULL_HANDLE;  // previous present's signal semaphore retired on this slot's fence
     std::vector<VkDescriptorPool> descriptors;  // made on first use, grown on overflow (presents need none)
     uint32_t descriptor_pool_idx = 0;
     bool descriptors_used = false;
@@ -86,7 +87,8 @@ struct Slot {
 Slot g_slots[kMaxSlots];
 uint32_t g_slot_count = 0, g_next = 0;
 Slot* g_current = nullptr;               // the slot being recorded
-VkSemaphore g_rendered[kMaxSlots] = {};  // per swapchain image: signaled for its present
+std::vector<VkSemaphore> g_present_sem_by_image;
+std::vector<VkSemaphore> g_free_present_sems;
 std::atomic<uint64_t> g_submitted{0}, g_completed{0};
 std::atomic<uint64_t> g_barrier{0};  // NX_ASYNC_GPU: the last submit with write-backs, retired before the next replay
 FrameTimes g_times;
@@ -211,6 +213,10 @@ bool retire_oldest() {
         s->descriptors_used = false;
     }
     g_tail = std::max(g_tail, s->ring_end);
+    if (s->retire_present_sem) {
+        frame_release_present_semaphore(s->retire_present_sem);
+        s->retire_present_sem = VK_NULL_HANDLE;
+    }
     g_completed = s->serial;
     s->serial = 0;
     // Pipelined: gpu_submit and gpu_present free the images, where the synchronous path does (the reuse clock ticks
@@ -507,6 +513,7 @@ VkCommandBuffer frame_begin(bool replay) {
     g_next = (g_next + 1) % g_slot_count;
     g_begin = g_head;
     s.replay = replay, s.part = s.queued = s.waited = 0, s.split_part = -1, s.ok = true;
+    s.retire_present_sem = VK_NULL_HANDLE;
     s.descriptor_pool_idx = 0;
     s.descriptors_count = 0;
     s.begin_ns = plat::monotonic_ns();
@@ -574,16 +581,34 @@ VkSemaphore frame_acquire_semaphore() {  // the next slot's (frame_begin takes t
     return s.acquired;
 }
 
-VkSemaphore frame_rendered_semaphore(uint32_t image) {
-    if (image >= kMaxSlots) image = kMaxSlots - 1;
-    if (!g_rendered[image]) {
+VkSemaphore frame_acquire_present_semaphore(uint32_t image, VkSemaphore* out_prev) {
+    if (image >= g_present_sem_by_image.size()) g_present_sem_by_image.resize(image + 1, VK_NULL_HANDLE);
+    if (out_prev) *out_prev = g_present_sem_by_image[image];
+    VkSemaphore fresh = VK_NULL_HANDLE;
+    if (!g_free_present_sems.empty()) {
+        fresh = g_free_present_sems.back();
+        g_free_present_sems.pop_back();
+    } else {
         VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        p_vkCreateSemaphore(vk_device(), &sci, nullptr, &g_rendered[image]);
+        p_vkCreateSemaphore(vk_device(), &sci, nullptr, &fresh);
     }
-    return g_rendered[image];
+    g_present_sem_by_image[image] = fresh;
+    return fresh;
 }
 
-void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> write_backs, bool wait_done) {
+void frame_release_present_semaphore(VkSemaphore sem) {
+    if (sem) g_free_present_sems.push_back(sem);
+}
+
+void frame_reset_present_semaphores() {
+    VkDevice d = vk_device();
+    for (VkSemaphore sem : g_present_sem_by_image)
+        if (sem && d) p_vkDestroySemaphore(d, sem, nullptr);
+    g_present_sem_by_image.clear();
+}
+
+void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> write_backs, bool wait_done,
+                  VkSemaphore retire_present_sem) {
     if (!g_current) return;
     Slot& s = *g_current;
     g_current = nullptr;
@@ -596,7 +621,12 @@ void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> w
     const bool need_host_read =
         (!write_backs.empty() && !split_covered_wb) || (!s.replay && frame_dump_every() != 0);
     const bool has_last = s.ok && submit_part(s.cbs[s.part], s.fences[s.part], wait, signal, need_host_read);
-    if (has_last) s.queued |= 1u << s.part;
+    if (has_last) {
+        s.queued |= 1u << s.part;
+        s.retire_present_sem = retire_present_sem;
+    } else if (retire_present_sem) {
+        frame_release_present_semaphore(retire_present_sem);
+    }
     if (!s.queued) return;  // nothing ran: no results to copy back, the slot stays free
     s.serial = ++g_submitted;
     s.ring_end = g_head;
@@ -798,7 +828,10 @@ void free_retired_images(uint64_t completed) {
         if (janitor_on()) {
             // Offload WDDM/Vulkan memory frees off the render thread to prevent scene-transition 1% low hitches.
             janitor_run([d, staging = std::move(staging), retired_imgs = std::move(retired_imgs)] {
-                for (const auto& [b, m] : staging) p_vkDestroyBuffer(d, b, nullptr), p_vkFreeMemory(d, m, nullptr);
+                for (const auto& [b, m] : staging) {
+                    if (b) p_vkDestroyBuffer(d, b, nullptr);
+                    if (m) p_vkFreeMemory(d, m, nullptr);
+                }
                 for (const auto& h : retired_imgs) {
                     if (h.view) p_vkDestroyImageView(d, h.view, nullptr);
                     if (h.image) p_vkDestroyImage(d, h.image, nullptr);
@@ -806,7 +839,10 @@ void free_retired_images(uint64_t completed) {
                 }
             });
         } else {
-            for (const auto& [b, m] : staging) p_vkDestroyBuffer(d, b, nullptr), p_vkFreeMemory(d, m, nullptr);
+            for (const auto& [b, m] : staging) {
+                if (b) p_vkDestroyBuffer(d, b, nullptr);
+                if (m) p_vkFreeMemory(d, m, nullptr);
+            }
             for (const auto& h : retired_imgs) {
                 if (h.view) p_vkDestroyImageView(d, h.view, nullptr);
                 if (h.image) p_vkDestroyImage(d, h.image, nullptr);
@@ -819,18 +855,24 @@ void free_retired_images(uint64_t completed) {
 // Images of destroyed textures are freed once no submit can use them: the one being recorded now included (a replay
 // on another thread may hold it), hence the serial after the last submitted. Before the graveyard no image was ever
 // freed: the opening creates textures continuously and the process reached 85 GB (the machine froze).
+std::mutex& texture_image_lock() {
+    static std::mutex m;
+    return m;
+}
+
 Texture::~Texture() {
     if (watched) plat::write_watch_remove(memory);
-    if (!image) return;
+    std::shared_ptr<GpuImage> img = texture_take_image(*this);
+    if (!img) return;
     std::lock_guard lk(g_grave_lock);
-    if (image->rendered && image->image && memory) {
+    if (img->rendered && img->image && memory) {
         auto& slot = g_reusable[reuse_key(*this)];
         if (slot.image) {
             g_reusable_bytes -= std::min(g_reusable_bytes, slot.image->allocation_size);
             g_grave.push_back({std::max(slot.safe_serial, g_submitted + 1), std::move(slot.image)});
         }
-        const uint64_t image_bytes = image->allocation_size;
-        slot = {g_reuse_clock, g_submitted + 1, std::move(image)};
+        const uint64_t image_bytes = img->allocation_size;
+        slot = {g_reuse_clock, g_submitted + 1, std::move(img)};
         g_reusable_bytes += image_bytes;
         size_t evicted = 0;
         uint64_t evicted_bytes = 0;
@@ -852,7 +894,7 @@ Texture::~Texture() {
                 evicted, double(evicted_bytes) / (1ull << 20));
         return;
     }
-    g_grave.push_back({g_submitted + 1, std::move(image)});
+    g_grave.push_back({g_submitted + 1, std::move(img)});
 }
 
 // A host-visible buffer of its own for one big texture upload: the ring is 256 MB, and a scene load with ASTC decoded
@@ -910,6 +952,12 @@ void retire_image(std::shared_ptr<GpuImage> img) {
     if (!img || !img->image) return;
     std::lock_guard lk(g_grave_lock);
     g_grave.push_back({g_submitted + 1, std::move(img)});
+}
+
+void retire_buffer(VkBuffer buffer, VkDeviceMemory memory) {
+    if (!buffer && !memory) return;
+    std::lock_guard lk(g_grave_lock);
+    g_staging.push_back({g_submitted + 1, buffer, memory});
 }
 
 }  // namespace nx::nvn

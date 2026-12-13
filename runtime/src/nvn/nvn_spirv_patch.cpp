@@ -487,8 +487,17 @@ bool init_vertex_outputs(const std::vector<uint32_t>& in, std::vector<uint32_t>&
 // bindless pools. Updating 4096 descriptors per binding in every set costs ~9-10 ms/frame CPU, while leaving [1..4095]
 // uninitialized causes GPU write-invalid hangs. Since runtime currently binds at most one texture/sampler per binding,
 // shrink every UniformConstant array variable with length > 1 to length 1 and clamp its access chain index to 0.
-bool shrink_descriptor_arrays(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
-    enum : uint32_t { OpTypeArray = 28, OpConstant = 43, StorageUniformConstant = 0 };
+bool shrink_descriptor_arrays_impl(const std::vector<uint32_t>& in, std::vector<uint32_t>& out,
+                                   std::set<std::pair<uint32_t, uint32_t>>* shrunk_bindings) {
+    enum : uint32_t {
+        OpTypeArray = 28,
+        OpTypeRuntimeArray = 29,
+        OpConstant = 43,
+        OpSpecConstant = 50,
+        DecorationBinding = 33,
+        DecorationDescriptorSet = 34,
+        StorageUniformConstant = 0
+    };
     if (in.size() < 5) return false;
     std::vector<Inst> insts;
     for (size_t i = 5; i < in.size();) {
@@ -498,21 +507,31 @@ bool shrink_descriptor_arrays(const std::vector<uint32_t>& in, std::vector<uint3
         i += len;
     }
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> constant, array, ptr;  // id -> (type, value) / (elem, len id) / (storage, pointee)
+    std::map<uint32_t, uint32_t> runtime_array;  // id -> elem_type
+    std::map<uint32_t, uint32_t> var_set, var_binding;
+    uint32_t uint32_type = 0;
     struct ArrayVar { uint32_t elem_type, len_type; };
     std::map<uint32_t, ArrayVar> vars;
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
-        if (n.op == OpConstant && n.len == 4) constant[w[2]] = {w[1], w[3]};
-        else if (n.op == 28 /* OpTypeArray */ && n.len == 4) array[w[1]] = {w[2], w[3]};
+        if (n.op == OpTypeInt && n.len == 4 && w[2] == 32 && w[3] == 0 && !uint32_type) uint32_type = w[1];
+        else if ((n.op == OpConstant || n.op == OpSpecConstant) && n.len == 4) constant[w[2]] = {w[1], w[3]};
+        else if (n.op == OpTypeArray && n.len == 4) array[w[1]] = {w[2], w[3]};
+        else if (n.op == OpTypeRuntimeArray && n.len == 3) runtime_array[w[1]] = w[2];
         else if (n.op == OpTypePointer && n.len == 4) ptr[w[1]] = {w[2], w[3]};
-        else if (n.op == OpVariable && n.len >= 4 && w[3] == StorageUniformConstant) {
+        else if (n.op == OpDecorate && n.len >= 4) {
+            if (w[2] == DecorationDescriptorSet) var_set[w[1]] = w[3];
+            else if (w[2] == DecorationBinding) var_binding[w[1]] = w[3];
+        } else if (n.op == OpVariable && n.len >= 4 && w[3] == StorageUniformConstant) {
             auto p = ptr.find(w[1]);
             if (p == ptr.end()) continue;
-            auto a = array.find(p->second.second);
-            if (a == array.end()) continue;
-            auto c = constant.find(a->second.second);
-            if (c == constant.end() || c->second.second <= 1) continue;
-            vars[w[2]] = {a->second.first, c->second.first};
+            if (auto a = array.find(p->second.second); a != array.end()) {
+                auto c = constant.find(a->second.second);
+                if (c == constant.end() || c->second.second <= 1) continue;
+                vars[w[2]] = {a->second.first, c->second.first};
+            } else if (auto ra = runtime_array.find(p->second.second); ra != runtime_array.end()) {
+                vars[w[2]] = {ra->second, uint32_type};
+            }
         }
     }
     if (vars.empty()) return false;
@@ -525,6 +544,13 @@ bool shrink_descriptor_arrays(const std::vector<uint32_t>& in, std::vector<uint3
         }
     }
     if (vars.empty()) return false;
+    if (shrunk_bindings) {
+        for (const auto& [var_id, _] : vars) {
+            auto bs = var_set.find(var_id);
+            auto bb = var_binding.find(var_id);
+            if (bs != var_set.end() && bb != var_binding.end()) shrunk_bindings->insert({bs->second, bb->second});
+        }
+    }
     uint32_t bound = in[3];
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> zero_one;  // len_type -> (zero_id, one_id)
     std::map<uint32_t, uint32_t> var_zero;                      // var_id -> zero_id
@@ -532,7 +558,14 @@ bool shrink_descriptor_arrays(const std::vector<uint32_t>& in, std::vector<uint3
     for (const Inst& n : insts) {
         std::vector<uint32_t> w(in.begin() + n.at, in.begin() + n.at + n.len);
         if (n.op == OpVariable && vars.count(w[2])) {
-            const ArrayVar av = vars[w[2]];
+            ArrayVar av = vars[w[2]];
+            if (!av.len_type) {
+                if (!uint32_type) {
+                    uint32_type = bound++;
+                    out.insert(out.end(), {(4u << 16) | OpTypeInt, uint32_type, 32u, 0u});
+                }
+                av.len_type = uint32_type;
+            }
             auto it = zero_one.find(av.len_type);
             if (it == zero_one.end()) {
                 uint32_t z = bound++, o = bound++;
@@ -552,6 +585,25 @@ bool shrink_descriptor_arrays(const std::vector<uint32_t>& in, std::vector<uint3
     }
     out[3] = bound;
     return true;
+}
+
+bool shrink_descriptor_arrays(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
+    return shrink_descriptor_arrays_impl(in, out, nullptr);
+}
+
+bool descriptor_array_shrunk(const ShaderInfo* s, uint32_t set, uint32_t binding) {
+    if (!s) return false;
+    static std::mutex lock;
+    static std::map<const ShaderInfo*, std::set<std::pair<uint32_t, uint32_t>>> cache;
+    std::lock_guard lk(lock);
+    auto it = cache.find(s);
+    if (it == cache.end()) {
+        std::set<std::pair<uint32_t, uint32_t>> shrunk;
+        std::vector<uint32_t> unused;
+        shrink_descriptor_arrays_impl(s->spirv, unused, &shrunk);
+        it = cache.emplace(s, std::move(shrunk)).first;
+    }
+    return it->second.count({set, binding}) != 0;
 }
 
 std::vector<uint32_t> patched_spirv(const ShaderInfo* s, const uint8_t* kinds, uint32_t unwritten, bool* int_inputs) {

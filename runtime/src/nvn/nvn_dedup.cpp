@@ -156,7 +156,7 @@ void static_invalidate_range_now(uintptr_t addr, uint64_t size) {
     }
 }
 
-void static_drain_pool_regs() {
+void static_drain_pool_regs(bool also_dedup = false) {
     if (g_pool_reg_pending.load(std::memory_order_acquire) == 0) return;
     std::vector<std::pair<uint64_t, uint64_t>> batch;
     {
@@ -176,6 +176,7 @@ void static_drain_pool_regs() {
         if (!exists) {
             bool ok = plat::write_watch_hw_reset(base, size);
             g_watched_pools.push_back({base, size, g_static_submit, !ok});
+            if (also_dedup) dedup_invalidate_only(reinterpret_cast<const uint8_t*>(base), size);
         }
     }
 }
@@ -460,12 +461,14 @@ bool poll_watched_pools(bool also_dedup) {
 }
 
 void dedup_begin_append() {
-    static_drain_pool_regs();
+    static_drain_pool_regs(true);
     static_drain_invalidations(true);
     // Use hardware write-watch to invalidate only CPU-modified pages between coalesced submits; fall back to full
     // dedup_reset() if hardware write-watch is unavailable or any CPU_UNCACHED pool failed to arm.
     if (!poll_watched_pools(true)) dedup_reset();
 }
+
+void static_buf_drain_invalidations() { static_drain_invalidations(false); }
 
 void static_buf_begin_submit() {
     ++g_static_submit;
@@ -598,6 +601,7 @@ namespace nx::nvn {
 
 void static_buf_invalidate(uint64_t host_addr, uint64_t size) {
     if (!host_addr || !size) return;
+    replay::frag_ssbo_invalidate(host_addr, size);
     std::lock_guard lk(replay::g_inval_lock);
     replay::g_inval_queue.emplace_back(uintptr_t(host_addr), size);
     replay::g_inval_pending.fetch_add(1, std::memory_order_release);

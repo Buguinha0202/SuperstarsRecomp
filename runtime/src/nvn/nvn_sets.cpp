@@ -654,12 +654,13 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
         }
     }
     if (frag_ssbo_barrier) {
+        draw_end_rendering(cb, 1);
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb,
-                               0, nullptr, 0, nullptr);
+                               VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
+                               nullptr, 0, nullptr);
     }
     for (const auto& [wp, wsz] : frag_written_ssbos) frag_ssbo_mark_dirty(wp, wsz);
     const DrawTextures& t = g_textures;
@@ -795,11 +796,11 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
             if (b.set == 2) t.bindings.push_back({s, &b});
             if (b.set == 3) {
                 GpuImage* img = nullptr;
+                ViewInfo vw{};
                 if (b.nvn.source == NvnSource::ImageBinding && b.nvn.index >= 0 && b.nvn.index < 16) {
                     if (uint64_t handle = g_state.images[api_stage(s->stage)][b.nvn.index]) {
                         uint64_t texture = 0;
                         SamplerInfo si;
-                        ViewInfo vw;
                         texture_for(handle & 0xFFFFF, texture, si, &vw);
                         if ((img = texture ? image_of(texture) : nullptr)) {
                             if (b.image.component == ScalarType::Float && b.image.format == 0) {
@@ -810,15 +811,17 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
                     }
                 }
                 if (!img || !img->storage || img->layout != VK_IMAGE_LAYOUT_GENERAL || img->storage_dirty ||
-                    writes_storage_image(s))
+                    writes_storage_image(s) || !sampled_view_compatible(*img, b.image, vw))
                     out |= kNeedBreak;
             }
-            if (b.set < 2 && b.nvn.source == NvnSource::StorageBuffer && s->stage == ShaderStage::Fragment &&
+            if (b.set < 2 && b.nvn.source == NvnSource::StorageBuffer && s->stage != ShaderStage::Compute &&
                 b.nvn.index >= 0 && b.nvn.index < 16) {
-                const Range& r = g_state.storage[1][b.nvn.index];
+                const int st = api_stage(s->stage);
+                const Range& r = g_state.storage[st][b.nvn.index];
                 const uint8_t* p = r.address ? guest_bytes(r.address) : nullptr;
                 uint64_t size = p ? std::min<uint64_t>(r.size, 16ull << 20) : 0;
-                const bool wr = b.binding < 64 && (written_storage_bindings(s) >> b.binding & 1);
+                const bool wr = s->stage == ShaderStage::Fragment && b.binding < 64 &&
+                                (written_storage_bindings(s) >> b.binding & 1);
                 if (wr || (p && size && (frag_ssbo_is_dirty(p, size) || written_overlaps(p, size)))) out |= kNeedBreak;
             }
         }
@@ -886,6 +889,12 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
         // was rendered stored first: a fresh pass. SetRenderTargets used to end every pass, which did this by chance
         // (docs/nvn/DEBUG.md #35). Only when a draw of this pass wrote it (pass_wrote, nvn_draw.cpp).
         GpuImage* sampled = (b->image.depth && img) ? latest_overlapping_shadow_image(texture, img) : img;
+        if (!sampled) {
+            if (!dummy_ready(b->image)) out |= kNeedBreak;
+        } else {
+            if (sampled != img && sampled->layout != VK_IMAGE_LAYOUT_GENERAL) out |= kNeedBreak;
+            if (!sampled_view_compatible(*sampled, b->image, r.view) && !dummy_ready(b->image)) out |= kNeedBreak;
+        }
         if (pass_wrote(sampled)) out |= kNeedBreak;
         if (b->image.depth && sampled) {  // a stale depth-compare twin is copied first (nvn_compare_twin.cpp)
             if (compare_twin_wanted(*sampled) && !compare_twin_ready(*sampled)) out |= kNeedBreak;

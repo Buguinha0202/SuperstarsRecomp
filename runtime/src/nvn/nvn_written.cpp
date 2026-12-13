@@ -6,11 +6,14 @@
 // readers of a range bind that copy; ranges that meet are merged into a new copy on the GPU (vkCmdCopyBuffer, so in
 // command order); each range is written back once. NX_COMPUTE_SEPARATE=1: the previous behaviour.
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nvn_draw_state.h"
@@ -350,9 +353,13 @@ struct FragSsbo {
     bool dirty = false;
 };
 std::vector<FragSsbo> g_frag_ssbos;
+std::mutex g_frag_inval_lock;
+std::vector<std::pair<uintptr_t, uint64_t>> g_frag_inval_queue;
+std::atomic<uint32_t> g_frag_inval_pending{0};
 
 bool alloc_frag_ssbo(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64_t cap, FragSsbo& out) {
     if (!vk_device() || !p || !size || !cap) return false;
+    draw_end_rendering(cb, 1);
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = cap;
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
@@ -398,7 +405,7 @@ bool alloc_frag_ssbo(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64
     bb.offset = 0;
     bb.size = cap;
     p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
+                           VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
                            1, &bb, 0, nullptr);
     out = {p, size, cap, buf, mem, false};
     return true;
@@ -419,8 +426,41 @@ const FragSsbo* find_frag_ssbo(const uint8_t* p, uint64_t size, uint64_t padded,
 
 }  // namespace
 
+void frag_ssbo_invalidate(uint64_t host_addr, uint64_t size) {
+    if (!host_addr || !size) return;
+    std::lock_guard lk(g_frag_inval_lock);
+    g_frag_inval_queue.emplace_back(uintptr_t(host_addr), size);
+    g_frag_inval_pending.fetch_add(1, std::memory_order_release);
+}
+
+void frag_ssbo_drain_invalidations() {
+    if (g_frag_inval_pending.load(std::memory_order_acquire) == 0) return;
+    std::vector<std::pair<uintptr_t, uint64_t>> batch;
+    {
+        std::lock_guard lk(g_frag_inval_lock);
+        batch.swap(g_frag_inval_queue);
+        g_frag_inval_pending.store(0, std::memory_order_release);
+    }
+    if (g_frag_ssbos.empty()) return;
+    for (const auto& [addr, size] : batch) {
+        const uintptr_t end = addr + size;
+        for (size_t i = 0; i < g_frag_ssbos.size();) {
+            const FragSsbo& e = g_frag_ssbos[i];
+            const uintptr_t ep = reinterpret_cast<uintptr_t>(e.p);
+            if (ep < end && addr < ep + e.size) {
+                retire_buffer(e.buffer, e.memory);
+                g_frag_ssbos[i] = g_frag_ssbos.back();
+                g_frag_ssbos.pop_back();
+            } else {
+                ++i;
+            }
+        }
+    }
+}
+
 VkDescriptorBufferInfo frag_ssbo_bind(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64_t padded,
                                       bool& need_barrier) {
+    frag_ssbo_drain_invalidations();
     FragSsbo* entry = nullptr;
     if (find_frag_ssbo(p, size, padded, entry)) {
         if (entry->dirty) {
@@ -448,6 +488,7 @@ void frag_ssbo_mark_dirty(const uint8_t* p, uint64_t size) {
 }
 
 bool frag_ssbo_is_dirty(const uint8_t* p, uint64_t size) {
+    frag_ssbo_drain_invalidations();
     if (!p || !size) return false;
     for (const FragSsbo& e : g_frag_ssbos)
         if (e.dirty && p < e.p + e.size && e.p < p + size) return true;
@@ -455,6 +496,7 @@ bool frag_ssbo_is_dirty(const uint8_t* p, uint64_t size) {
 }
 
 bool frag_ssbo_read(const uint8_t* p, uint64_t size, uint64_t padded, VkDescriptorBufferInfo& out, bool& need_barrier) {
+    frag_ssbo_drain_invalidations();
     if (!p || !size) return false;
     FragSsbo* entry = nullptr;
     if (!find_frag_ssbo(p, size, padded, entry)) return false;

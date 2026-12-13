@@ -1,0 +1,70 @@
+# Changelog
+
+All notable changes to **SuperstarsRecomp** are documented in this file.
+Whenever a fix or feature is verified locally, add 1 bullet under `## [Unreleased]` with its `#issue` number (if applicable) and commit atomically.
+
+## [Unreleased]
+
+### Fixed
+- **Vulkan/NVN GPU hang, UAF & sync fixes (`#5`, `#9`, `#10`, `#11`, `#12`, `#14`, `#18`, `#19`, `#21`):** moved dummy view fallbacks, `FragSsbo` pipeline barriers, and button atlas layout transitions out of active render passes; replaced blocking `vkDeviceWaitIdle()` destruction in Intel depth-only placeholder views and button atlas uploads with deferred retirement; switched present semaphores to dynamic per-image acquisition with fence-retired cleanup (`VUID-vkQueueSubmit-pSignalSemaphores-00067`); fixed host-format sizing and 3D depth bounds/underflow in `replay_copy_buf_to_tex()`; synchronized `Texture::image` access and deferred snapshot resets under a dedicated lock; wired pool/static-buffer invalidation into `FragSsbo` cache; and tightened `descriptor_array_shrunk()` layout counts (`OpSpecConstant` / `OpTypeRuntimeArray`). Validated locally with Vulkan Validation Layers + NV checkpoints and verified at 60 FPS across `nro_hsmg439`, `nro_hsmg501`, `nro_hsmg203`, `nro_hsbd01`, and `nro_hsmg428`.
+
+### Added
+- *(Add verified features here)*
+
+## [0.6.0] - 2026-12-13
+
+### Added
+- **1-Click Discord Crash & Bug Reporting:** Automatic unexpected-exit detection (`session.lock`), sanitized diagnostic reports in `crash_reports/`, and 1-click upload via the Vercel bridge (`tools/report-bridge/`) from the Crash Recovery modal or `F1 → System → Diagnostics & Saves`.
+- **Dynamic Discord Rich Presence:** Live display for all 105 minigames, all 5 boards, Mt. Minigames modes, Village Square locations, and Online Lobby player counts.
+- **In-Game Save Backup Manager & Emulator Save Importer:** Restore from the last 5 automatic snapshots (`save_backups/`) or import saves from Eden, Yuzu, Suyu, Sudachi, Citron, Ryujinx, Ryubing, or a custom folder.
+- **Launcher Update Screen with Changelog:** Automatic release update prompt displaying formatted release notes and download/install progress.
+- **GPU Hang Diagnostics:** Added `GpuPhaseScope`, batch/set/upload context, `device_fault`, and `nv_checkpoints` logging in `runtime/src/nvn/nvn_vk.cpp` to pinpoint remaining GPU hangs (`#9`–`#12`, `#14`, `#18`, `#19`, `#21`).
+
+### Fixed
+- **Tiled Light-List 16×16 Artifacts (#7):** Fixed dark/coloured 16×16 squares in *Hot Rope Jump* and *Spotlight Swim* at locked 60 FPS (`85c5db2`) and improved integer-texture SPIR-V patching (including *Mario's Puzzle Party*).
+- **Resolution-Switch GPU Hang (#13) & Missing Textures (#16):** Stabilized descriptor array handling (`shrink_descriptor_arrays`) and repeated live resolution changes.
+- **Opening GPU Hang (#20, #24):** Resolved `nro_op` hang reports.
+- **Controller Hotplug & 2nd Controller Detection (#22):** Re-signaled `npad` style-set updates on plug/unplug and refined keyboard/controller player assignment.
+- **Broader CPU Compatibility (x86-64-v2):** Lowered baseline target from AVX2 to `x86-64-v2` (SSE4.2 + CMPXCHG16B) to prevent illegal-instruction crashes on older CPUs.
+- **Concurrency & Online P2P Stability:** Fixed guest spinlock hoisting under `-O2` (`nx::ld`) and added bidirectional P2P endpoint detection with a 5s pong freshness window.
+- **Faster One-Time Setup & RecompLauncher:** Single-pass shader extraction, faster NRO/ExeFS compilation, RecompLauncher manifest fixes, and optional `prod.keys` for already-extracted `exefs/romfs` folders.
+
+## [0.5.1] - 2026-12-07
+- Added crash recovery modal (`crash_recovery.cpp`), automatic save backups (`save_backups/`), and adaptive on-screen keyboard (`swkbd`).
+- Fixed Online Mode crash after `swkbd` (`#8`) and Linux/Steam Deck portable sysroot linker scripts (`#2`, `#6`, `bd61799`).
+
+## [0.5.0] - 2026-12-06
+- Added NVIDIA DLSS/DLAA, native FSR 3 / Temporal AA, updated graphics presets, Ultrawide fixes, zero-config Online Multiplayer (`v0.5.0-beta.1`), faster updater, and Linux CI fixes.
+
+## [0.4.4] - 2026-12-04
+- Added built-in public Online Lobby & UDP Relay server (`77.113.253.141:49153`, no VPN required) and Linux packaging/input fixes.
+
+## [0.4.3] - 2026-12-04
+- Fixed RecompLauncher Windows Easy Setup script path, per-game `prod.keys` picker, and Title ID verification (PR `#1`).
+
+## [0.4.2] - 2026-12-03
+- Fixed Local Play / LAN / Online Lobby discovery, joining & `StateChangeEvent`; added Launcher Updates panel and Linux CI `libxtst-dev` fix.
+
+## [0.4.1] - 2026-12-03
+- Fixed Local Play room creation/joining (LDN layout, IPv4 byte order, sockets, `GetSecurityParameter`) and Linux thread priority stubs.
+
+## [0.4.0] - 2026-12-03
+- Added dynamic in-game button prompts (Nintendo / Xbox / PlayStation / Keyboard), 2× optical-flow Frame Generation, major performance fixes, and dedicated Online tab.
+
+## [0.3.0] - 2026-12-02
+- Added Online Lobby & Relay, NIS/CAS/SMAA upscaling, Linux/Steam Deck AppImage, and optional launcher updates.
+
+## [0.2.3] - 2026-12-02
+- Added 4-tap supersampling, live internal resolution scaling, editable player name, PlayStation controller detection, and fixed launcher resize crash.
+
+## [0.2.2] - 2026-12-02
+- Fixed window size overflow (`4096×1728`), DPI order, and aspect-preserving 16:9 pillarboxing.
+
+## [0.2.1] - 2026-12-01
+- Added full RecompLauncher schema validation, root `recomplauncher.json`, and official badge.
+
+## [0.2.0] - 2026-12-01
+- Added 120 FPS Frame Gen prototype, Ryujinx-style controller mapper, Ultrawide prototype, LAN LDN, `swkbd`, v1.1.x support, and Discord RPC.
+
+## [0.1.0] - 2026-12-01
+- Initial public release of **SuperstarsRecomp** (static recompilation, Vulkan NVN `NEAR_IS_ZERO` depth, raw SDK 11/12 compute shaders, DRS lock, and native Windows `.nsp`/`.xci` launcher).

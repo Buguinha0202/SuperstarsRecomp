@@ -16,6 +16,7 @@
 
 #include <nx/game.h>
 
+#include "nvn_astc.h"
 #include "nvn_pipeline.h"
 #include "nvn_vk.h"
 #include "nvn_ultrawide.h"
@@ -66,6 +67,65 @@ void general_barrier(VkCommandBuffer cb, const GpuImage& img) {
 
 // Half-open ranges [a0, a0 + an) and [b0, b0 + bn) intersect.
 bool ranges_meet(int64_t a0, int64_t an, int64_t b0, int64_t bn) { return a0 < b0 + bn && b0 < a0 + an; }
+
+bool vk_host_format_block(VkFormat f, uint32_t& bw, uint32_t& bh, uint32_t& bpb) {
+    if (uint32_t b = vk_block_bytes(f)) {
+        bw = bh = 1, bpb = b;
+        return true;
+    }
+    switch (f) {
+        case VK_FORMAT_D32_SFLOAT_S8_UINT: bw = 1, bh = 1, bpb = 4; return true;  // depth aspect only
+        case VK_FORMAT_BC1_RGB_UNORM_BLOCK: case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+        case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+        case VK_FORMAT_BC4_UNORM_BLOCK: case VK_FORMAT_BC4_SNORM_BLOCK:
+            bw = 4, bh = 4, bpb = 8; return true;
+        case VK_FORMAT_BC2_UNORM_BLOCK: case VK_FORMAT_BC2_SRGB_BLOCK:
+        case VK_FORMAT_BC3_UNORM_BLOCK: case VK_FORMAT_BC3_SRGB_BLOCK:
+        case VK_FORMAT_BC5_UNORM_BLOCK: case VK_FORMAT_BC5_SNORM_BLOCK:
+        case VK_FORMAT_BC6H_UFLOAT_BLOCK: case VK_FORMAT_BC6H_SFLOAT_BLOCK:
+        case VK_FORMAT_BC7_UNORM_BLOCK: case VK_FORMAT_BC7_SRGB_BLOCK:
+            bw = 4, bh = 4, bpb = 16; return true;
+        case VK_FORMAT_ASTC_4x4_UNORM_BLOCK: case VK_FORMAT_ASTC_4x4_SRGB_BLOCK:
+            bw = 4, bh = 4, bpb = 16; return true;
+        case VK_FORMAT_ASTC_5x4_UNORM_BLOCK: case VK_FORMAT_ASTC_5x4_SRGB_BLOCK:
+            bw = 5, bh = 4, bpb = 16; return true;
+        case VK_FORMAT_ASTC_5x5_UNORM_BLOCK: case VK_FORMAT_ASTC_5x5_SRGB_BLOCK:
+            bw = 5, bh = 5, bpb = 16; return true;
+        case VK_FORMAT_ASTC_6x5_UNORM_BLOCK: case VK_FORMAT_ASTC_6x5_SRGB_BLOCK:
+            bw = 6, bh = 5, bpb = 16; return true;
+        case VK_FORMAT_ASTC_6x6_UNORM_BLOCK: case VK_FORMAT_ASTC_6x6_SRGB_BLOCK:
+            bw = 6, bh = 6, bpb = 16; return true;
+        case VK_FORMAT_ASTC_8x5_UNORM_BLOCK: case VK_FORMAT_ASTC_8x5_SRGB_BLOCK:
+            bw = 8, bh = 5, bpb = 16; return true;
+        case VK_FORMAT_ASTC_8x6_UNORM_BLOCK: case VK_FORMAT_ASTC_8x6_SRGB_BLOCK:
+            bw = 8, bh = 6, bpb = 16; return true;
+        case VK_FORMAT_ASTC_8x8_UNORM_BLOCK: case VK_FORMAT_ASTC_8x8_SRGB_BLOCK:
+            bw = 8, bh = 8, bpb = 16; return true;
+        case VK_FORMAT_ASTC_10x5_UNORM_BLOCK: case VK_FORMAT_ASTC_10x5_SRGB_BLOCK:
+            bw = 10, bh = 5, bpb = 16; return true;
+        case VK_FORMAT_ASTC_10x6_UNORM_BLOCK: case VK_FORMAT_ASTC_10x6_SRGB_BLOCK:
+            bw = 10, bh = 6, bpb = 16; return true;
+        case VK_FORMAT_ASTC_10x8_UNORM_BLOCK: case VK_FORMAT_ASTC_10x8_SRGB_BLOCK:
+            bw = 10, bh = 8, bpb = 16; return true;
+        case VK_FORMAT_ASTC_10x10_UNORM_BLOCK: case VK_FORMAT_ASTC_10x10_SRGB_BLOCK:
+            bw = 10, bh = 10, bpb = 16; return true;
+        case VK_FORMAT_ASTC_12x10_UNORM_BLOCK: case VK_FORMAT_ASTC_12x10_SRGB_BLOCK:
+            bw = 12, bh = 10, bpb = 16; return true;
+        case VK_FORMAT_ASTC_12x12_UNORM_BLOCK: case VK_FORMAT_ASTC_12x12_SRGB_BLOCK:
+            bw = 12, bh = 12, bpb = 16; return true;
+        default: bw = 1, bh = 1, bpb = 0; return false;
+    }
+}
+
+void widen_r11g11b10_copy(const uint8_t* src, uint8_t* dst, uint64_t texels) {
+    for (uint64_t k = 0; k < texels; ++k) {
+        uint32_t v;
+        std::memcpy(&v, src + k * 4, 4);
+        uint16_t h[4] = {uint16_t((v & 0x7FF) << 4), uint16_t(((v >> 11) & 0x7FF) << 4),
+                         uint16_t(((v >> 22) & 0x3FF) << 5), 0x3C00};
+        std::memcpy(dst + k * 8, h, 8);
+    }
+}
 
 uint64_t g_same_image = 0, g_same_overlap = 0;
 
@@ -386,38 +446,115 @@ void replay_copy_buf_to_tex(VkCommandBuffer cb, const Cmd& c, const CmdList& lis
     uint32_t z = uint32_t(std::max(0, info.dst[2]));
     uint32_t lw = std::max(1u, dst->width >> level);
     uint32_t lh = std::max(1u, dst->height >> level);
-    if (x >= lw || y >= lh) return;
+    uint32_t ld = is3d ? std::max(1u, dst->depth >> level) : dst->layers;
+    uint32_t base_z = is3d ? z : z + info.dst_view.min_layer;
+    if (x >= lw || y >= lh || base_z >= ld) return;
     w = std::min(w, lw - x);
     h = std::min(h, lh - y);
+    d = std::min(d, ld - base_z);
     uint32_t cols = (w + bw - 1) / bw;
     uint32_t rows = (h + bh - 1) / bh;
     uint64_t tight_row = uint64_t(cols) * bpb;
     uint64_t src_row = g_copy_row_stride ? g_copy_row_stride : tight_row;
     uint64_t src_slice = g_copy_image_stride ? g_copy_image_stride : src_row * rows;
-    if (pool_off + src_slice * (d - 1) + src_row * (rows - 1) + tight_row > mp->size) return;
+    if (pool_off > mp->size) return;
+    uint64_t src_need = src_slice * (d - 1) + src_row * (rows - 1) + tight_row;
+    if (src_need > mp->size - pool_off) return;
 
-    uint64_t dst_row = dst->alpha_from_r ? uint64_t(w) * 4 : tight_row;
-    uint64_t total = dst_row * rows * d;
-    if (!total) return;
-    Upload u = total > (4ull << 20) ? staging_alloc(total) : upload_alloc(total, 16);
-    if (!u.ptr) return;
+    uint32_t host_bw = 1, host_bh = 1, host_bpb = 0;
+    if (!vk_host_format_block(dst->format, host_bw, host_bh, host_bpb) || host_bpb == 0) {
+        static std::set<VkFormat> logged_fmt;
+        if (logged_fmt.insert(dst->format).second)
+            log("nvn/vk: copy_buf_to_tex skipped for unsupported host VkFormat %d (tx format %#x)", int(dst->format), tx->format);
+        return;
+    }
+    if ((host_bw > 1 || host_bh > 1) &&
+        (x % host_bw != 0 || y % host_bh != 0 || (w % host_bw != 0 && x + w != lw) || (h % host_bh != 0 && y + h != lh))) {
+        static std::set<uint32_t> logged_align;
+        if (logged_align.insert(tx->format).second)
+            log("nvn/vk: copy_buf_to_tex unaligned compressed region (%u,%u %ux%u in %ux%u fmt %#x): skipped",
+                x, y, w, h, lw, lh, tx->format);
+        return;
+    }
+    uint64_t host_cols = (w + host_bw - 1) / host_bw;
+    uint64_t host_rows = (h + host_bh - 1) / host_bh;
+    uint64_t host_need = host_cols * host_rows * host_bpb * d;
 
-    for (uint32_t slice = 0; slice < d; slice++) {
-        const uint8_t* sp = src + slice * src_slice;
-        uint8_t* dp = u.ptr + slice * dst_row * rows;
-        for (uint32_t r = 0; r < rows; r++) {
-            const uint8_t* sr = sp + r * src_row;
-            uint8_t* dr = dp + r * dst_row;
-            if (dst->alpha_from_r) {
+    const bool widen_r11 = !dst->alpha_from_r && tx->format == 0x3f && dst->format == VK_FORMAT_R16G16B16A16_SFLOAT;
+    const bool decode_bc = !dst->alpha_from_r && bc_host_decode(tx->format);
+    const bool decode_astc = !dst->alpha_from_r && astc_decoded(tx->format);
+    const bool astc_to_bc3 = decode_astc && (dst->format == VK_FORMAT_BC3_UNORM_BLOCK || dst->format == VK_FORMAT_BC3_SRGB_BLOCK);
+
+    Upload u{};
+    uint64_t total = 0;
+    auto alloc_stage = [&](uint64_t bytes) -> bool {
+        total = bytes;
+        if (!total || total < host_need) return false;
+        u = total > (4ull << 20) ? staging_alloc(total) : upload_alloc(total, 16);
+        return u.ptr != nullptr;
+    };
+
+    if (dst->alpha_from_r) {
+        if (!alloc_stage(uint64_t(w) * 4 * h * d)) return;
+        for (uint32_t slice = 0; slice < d; slice++) {
+            const uint8_t* sp = src + slice * src_slice;
+            uint8_t* dp = u.ptr + slice * uint64_t(w) * 4 * h;
+            for (uint32_t r = 0; r < h; r++) {
+                const uint8_t* sr = sp + r * src_row;
+                uint8_t* dr = dp + r * uint64_t(w) * 4;
                 for (uint32_t px = 0; px < w; px++) {
                     dr[px * 4 + 0] = 255;
                     dr[px * 4 + 1] = 255;
                     dr[px * 4 + 2] = 255;
                     dr[px * 4 + 3] = sr[px];
                 }
-            } else {
-                std::memcpy(dr, sr, size_t(tight_row));
             }
+        }
+    } else if (widen_r11) {
+        if (!alloc_stage(uint64_t(w) * 8 * h * d)) return;
+        for (uint32_t slice = 0; slice < d; slice++) {
+            const uint8_t* sp = src + slice * src_slice;
+            uint8_t* dp = u.ptr + slice * uint64_t(w) * 8 * h;
+            for (uint32_t r = 0; r < h; r++)
+                widen_r11g11b10_copy(sp + r * src_row, dp + r * uint64_t(w) * 8, w);
+        }
+    } else if (decode_bc || decode_astc) {
+        std::vector<uint8_t> packed(tight_row * rows * d);
+        for (uint32_t slice = 0; slice < d; slice++) {
+            const uint8_t* sp = src + slice * src_slice;
+            uint8_t* dp = packed.data() + slice * tight_row * rows;
+            for (uint32_t r = 0; r < rows; r++)
+                std::memcpy(dp + r * tight_row, sp + r * src_row, size_t(tight_row));
+        }
+        if (decode_bc) {
+            uint32_t tb = bc_decoded_bytes(tx->format);
+            if (!alloc_stage(uint64_t(w) * h * d * tb)) return;
+            bc_decode(tx->format, packed.data(), w, h, d, u.ptr);
+        } else if (astc_to_bc3) {
+            std::vector<uint8_t> rgba(uint64_t(w) * h * d * 4);
+            astc_decode_image(packed.data(), w, h, d, bw, bh, tx->format >= 0x87, rgba.data());
+            uint64_t bc3_bytes = uint64_t((w + 3) / 4) * ((h + 3) / 4) * 16 * d;
+            if (!alloc_stage(bc3_bytes)) return;
+            encode_bc3_image(rgba.data(), w, h, d, u.ptr);
+        } else {
+            if (!alloc_stage(uint64_t(w) * h * d * 4)) return;
+            astc_decode_image(packed.data(), w, h, d, bw, bh, tx->format >= 0x87, u.ptr);
+        }
+    } else {
+        uint64_t raw_bytes = tight_row * rows * d;
+        if (!raw_bytes || raw_bytes < host_need) {
+            static std::set<std::pair<uint32_t, VkFormat>> logged_short;
+            if (logged_short.insert({tx->format, dst->format}).second)
+                log("nvn/vk: copy_buf_to_tex short (%llu < %llu bytes, tx fmt %#x -> VkFormat %d): skipped",
+                    (unsigned long long)raw_bytes, (unsigned long long)host_need, tx->format, int(dst->format));
+            return;
+        }
+        if (!alloc_stage(raw_bytes)) return;
+        for (uint32_t slice = 0; slice < d; slice++) {
+            const uint8_t* sp = src + slice * src_slice;
+            uint8_t* dp = u.ptr + slice * tight_row * rows;
+            for (uint32_t r = 0; r < rows; r++)
+                std::memcpy(dp + r * tight_row, sp + r * src_row, size_t(tight_row));
         }
     }
 
@@ -428,10 +565,10 @@ void replay_copy_buf_to_tex(VkCommandBuffer cb, const Cmd& c, const CmdList& lis
                                              ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT)
                                              : dst->aspect;
     region.imageSubresource.mipLevel = level;
-    region.imageSubresource.baseArrayLayer = is3d ? 0u : std::min(z + info.dst_view.min_layer, dst->layers - 1);
-    region.imageSubresource.layerCount = is3d ? 1u : std::min(d, dst->layers - region.imageSubresource.baseArrayLayer);
+    region.imageSubresource.baseArrayLayer = is3d ? 0u : base_z;
+    region.imageSubresource.layerCount = is3d ? 1u : d;
     region.imageOffset = {int32_t(x), int32_t(y), is3d ? int32_t(z) : 0};
-    region.imageExtent = {w, h, is3d ? std::min(d, std::max(1u, dst->depth >> level) - z) : 1u};
+    region.imageExtent = {w, h, is3d ? d : 1u};
     if (gpu_checkpoints_on()) {
         char dim[20];
         std::snprintf(dim, sizeof dim, "%ux%u", w, h);

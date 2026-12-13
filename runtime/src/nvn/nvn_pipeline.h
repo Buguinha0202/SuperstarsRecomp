@@ -151,6 +151,7 @@ bool zero_function_locals(const std::vector<uint32_t>& in, std::vector<uint32_t>
 // nvn_spirv_unused.cpp: declarations no shader uses that trip a device feature or limit (interlock, cull distance).
 bool strip_unused_interlock(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);
 bool drop_unused_cull_distance(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);
+bool descriptor_array_shrunk(const ShaderInfo* s, uint32_t set, uint32_t binding);
 // The code of a stage's module: its SPIR-V with every patch above that applies (`kinds` as patch_int_inputs, or
 // null; `unwritten` as default_unwritten_inputs). `int_inputs` gets whether patch_int_inputs changed it.
 std::vector<uint32_t> patched_spirv(const ShaderInfo* s, const uint8_t* kinds, uint32_t unwritten, bool* int_inputs);
@@ -176,6 +177,7 @@ GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture);
 // nvn_upload.cpp: the texture's pool memory untiled (or taken row by row, pitch-linear) into the image, every level
 // and layer; cleared instead when the copies would read past what was staged. Marks it uploaded.
 void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img);
+void encode_bc3_image(const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t slices, uint8_t* out);
 // Every level and layer to zero (colour; magenta with `magenta`), depth and stencil to 0. Leaves TRANSFER_DST.
 void clear_image(VkCommandBuffer cb, GpuImage& img, bool magenta = false);
 // A single level and layer of an image, for rendering to.
@@ -192,6 +194,7 @@ bool sampled_ready(uint64_t texture);
 void pipeline_begin_submit();  // per-submit state (the content checks of pitch-linear textures)
 VkImageViewType view_type(const ImageShape& shape);  // the view type a shader's image declaration samples
 bool dummy_ready(const ImageShape& shape);
+bool sampled_view_compatible(const GpuImage& img, const ImageShape& shape, const ViewInfo& view);
 // A 1x1 black texture of the shape, for bindings with nothing behind them.
 VkImageView dummy_view(VkCommandBuffer cb, const ImageShape& shape);
 // nvn_compare_twin.cpp: a D32 copy of an R32F colour image sampled with a depth-compare sampler, for GPUs without

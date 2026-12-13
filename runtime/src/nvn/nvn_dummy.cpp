@@ -30,12 +30,13 @@ VkImageView dummy_view(VkCommandBuffer cb, const ImageShape& shape) {
     auto& d = dummies()[{type, shape.depth}];
     if (d.image) return d.view;
     bool cube = type == VK_IMAGE_VIEW_TYPE_CUBE || type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+    bool depth_fmt = shape.depth && type != VK_IMAGE_VIEW_TYPE_3D;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     ci.imageType = type == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D
                    : (type == VK_IMAGE_VIEW_TYPE_1D || type == VK_IMAGE_VIEW_TYPE_1D_ARRAY) ? VK_IMAGE_TYPE_1D
                                                                                             : VK_IMAGE_TYPE_2D;
-    ci.format = shape.depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    ci.format = depth_fmt ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     ci.extent = {1, 1, 1};
     ci.mipLevels = 1;
     ci.arrayLayers = cube ? 6 : 1;
@@ -50,7 +51,7 @@ VkImageView dummy_view(VkCommandBuffer cb, const ImageShape& shape) {
     p_vkAllocateMemory(vk_device(), &ai, nullptr, &d.memory);
     p_vkBindImageMemory(vk_device(), d.image, d.memory, 0);
     d.format = ci.format;
-    d.aspect = shape.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    d.aspect = depth_fmt ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     d.layers = ci.arrayLayers;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = d.image;
@@ -60,7 +61,7 @@ VkImageView dummy_view(VkCommandBuffer cb, const ImageShape& shape) {
     p_vkCreateImageView(vk_device(), &vi, nullptr, &d.view);
     transition(cb, d, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageSubresourceRange r{d.aspect, 0, 1, 0, ci.arrayLayers};
-    if (shape.depth) {
+    if (depth_fmt) {
         VkClearDepthStencilValue v{1.0f, 0};
         p_vkCmdClearDepthStencilImage(cb, d.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &r);
     } else {

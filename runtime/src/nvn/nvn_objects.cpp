@@ -256,7 +256,7 @@ void MemoryPoolFlushMappedRange(CPU& c) {
         auto o = objects().find(guest);
         auto* t = o == objects().end() ? nullptr : dynamic_cast<Texture*>(o->second.get());
         if (!t || t->offset >= off + size || t->offset + t->storage_size <= off) continue;
-        if (t->image) t->dirty = true;  // rendered images ignore it (nvn_pipeline.cpp)
+        if (t->has_image.load(std::memory_order_acquire)) t->dirty.store(true, std::memory_order_release);  // rendered images ignore it (nvn_pipeline.cpp)
     }
 }
 // The CPU is about to read what the GPU wrote: with NX_ASYNC_GPU, compute results still in flight are waited for.
@@ -673,14 +673,25 @@ void hand_image_to_snapshots(uint64_t guest) {  // under objects_lock: the textu
     if (s == g_snapshots_of.end()) return;
     auto o = objects().find(guest);
     auto* t = o == objects().end() ? nullptr : dynamic_cast<Texture*>(o->second.get());
+    std::shared_ptr<GpuImage> inherited = (t && (t->target == 8 || t->target == 9)) ? texture_get_image(*t) : nullptr;
     uint64_t now = plat::monotonic_ns();
-    for (uint64_t key : s->second) {
-        auto so = objects().find(key);
-        auto* snap = so == objects().end() ? nullptr : dynamic_cast<Texture*>(so->second.get());
-        // Cubes and cube arrays only (the light probes): inheriting every image kept ~450 per second alive.
-        if (!snap || !t || !t->image || snap->image || (t->target != 8 && t->target != 9)) continue;
-        snap->image = t->image;
-        g_snapshot_images.push_back({key, now});
+    if (inherited) {
+        for (uint64_t key : s->second) {
+            auto so = objects().find(key);
+            auto* snap = so == objects().end() ? nullptr : dynamic_cast<Texture*>(so->second.get());
+            // Cubes and cube arrays only (the light probes): inheriting every image kept ~450 per second alive.
+            if (!snap) continue;
+            bool assigned = false;
+            {
+                std::lock_guard lk(texture_image_lock());
+                if (!snap->image) {
+                    snap->image = inherited;
+                    snap->has_image.store(true, std::memory_order_release);
+                    assigned = true;
+                }
+            }
+            if (assigned) g_snapshot_images.push_back({key, now});
+        }
     }
     g_snapshots_of.erase(s);
     // A copy holding an image nothing sampled for 2 s lets it go (their slots are rarely re-registered).
@@ -688,9 +699,11 @@ void hand_image_to_snapshots(uint64_t guest) {  // under objects_lock: the textu
         auto [key, since] = g_snapshot_images.front();
         auto so = objects().find(key);
         auto* snap = so == objects().end() ? nullptr : dynamic_cast<Texture*>(so->second.get());
-        if (snap && std::max<uint64_t>(since, snap->last_sampled) + 2'000'000'000ull > now) break;
+        if (snap && std::max<uint64_t>(since, snap->last_sampled.load(std::memory_order_relaxed)) + 2'000'000'000ull > now) break;
         g_snapshot_images.pop_front();
-        if (snap) snap->image.reset();
+        if (snap) {
+            if (auto old = texture_take_image(*snap)) retire_image(std::move(old));
+        }
     }
 }
 

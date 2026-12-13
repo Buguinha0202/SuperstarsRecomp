@@ -190,32 +190,33 @@ void track_shadow_image(const std::shared_ptr<GpuImage>& img) {
 GpuImage* image_of(uint64_t guest) {
     Texture* t = get<Texture>(guest);
     if (!t) return nullptr;
+    std::shared_ptr<GpuImage> cur = texture_get_image(*t);
     const bool is_rt = (t->flags & 0x8) || t->render_target.load(std::memory_order_relaxed);
     const uint32_t cur_w = internal_resolution_target_width();
     const int cur_sh = shadow_scale_multiplier();
     // O(1) fast path: skip render_scale_for() when internal resolution & shadow scale have not changed.
-    if (t->image && t->image->scale_target_w == cur_w && t->image->scale_shadow == cur_sh &&
-        t->image->scale_rt == is_rt)
-        return t->image.get();
+    if (cur && cur->scale_target_w == cur_w && cur->scale_shadow == cur_sh && cur->scale_rt == is_rt)
+        return cur.get();
     // Live internal resolution switching: if a render target's target scale changed (e.g. user changed
     // Internal Resolution in F1 -> Video), retire the old image safely into the graveyard and recreate it
     // at the new scale on the next use without needing a restart.
-    const bool may_rescale = is_rt || (t->image && std::fabs(t->image->render_scale - 1.0f) > 0.001f);
+    const bool may_rescale = is_rt || (cur && std::fabs(cur->render_scale - 1.0f) > 0.001f);
     const float target_scale = may_rescale ? render_scale_for(*t) : 1.0f;
-    if (t->image) {
-        if (!may_rescale || std::fabs(t->image->render_scale - target_scale) <= 0.001f) {
-            t->image->scale_target_w = cur_w;
-            t->image->scale_shadow = cur_sh;
-            t->image->scale_rt = is_rt;
-            return t->image.get();
+    if (cur) {
+        if (!may_rescale || std::fabs(cur->render_scale - target_scale) <= 0.001f) {
+            cur->scale_target_w = cur_w;
+            cur->scale_shadow = cur_sh;
+            cur->scale_rt = is_rt;
+            return cur.get();
         }
         static uint32_t last_logged_target = UINT32_MAX;
         if (cur_w != last_logged_target) {
             last_logged_target = cur_w;
             log("nvn/vk: live internal resolution switch -> target width %u (scale %.3f -> %.3f)",
-                cur_w, t->image->render_scale, target_scale);
+                cur_w, cur->render_scale, target_scale);
         }
-        retire_image(std::move(t->image));
+        cur.reset();
+        if (auto prev = texture_take_image(*t)) retire_image(std::move(prev));
     }
     if (t->alloc_failed) {
         const uint64_t now_frame = g_frame.load(std::memory_order_relaxed);
@@ -244,16 +245,20 @@ GpuImage* image_of(uint64_t guest) {
                 if (++shares % 1000 == 1) log("nvn/vk: %llu textures shared an image with another", (unsigned long long)shares);
                 shared->pool = t->pool, shared->pool_offset = t->offset, shared->pool_size = t->storage_size;
                 t->alloc_failed = false;
-                t->image = shared;
+                if (auto prev = texture_swap_image(*t, shared)) retire_image(std::move(prev));
                 return shared.get();
             }
-    if ((t->image = reuse_image(*t)); t->image && std::fabs(t->image->render_scale - image_scale) <= 0.001f && t->image->uw == t->uw) {
-        t->alloc_failed = false;
-        t->image->pool = t->pool, t->image->pool_offset = t->offset, t->image->pool_size = t->storage_size;
-        track_shadow_image(t->image);
-        return t->image.get();
+    if (auto reused = reuse_image(*t)) {
+        if (std::fabs(reused->render_scale - image_scale) <= 0.001f && reused->uw == t->uw) {
+            t->alloc_failed = false;
+            reused->pool = t->pool, reused->pool_offset = t->offset, reused->pool_size = t->storage_size;
+            track_shadow_image(reused);
+            GpuImage* ret = reused.get();
+            if (auto prev = texture_swap_image(*t, std::move(reused))) retire_image(std::move(prev));
+            return ret;
+        }
+        retire_image(std::move(reused));
     }
-    if (t->image) retire_image(std::move(t->image));
     auto img = std::make_shared<GpuImage>();
     img->uw = t->uw;
     img->format = bc_host_decode(t->format) ? bc_decoded_format(t->format) : vk_format(t->format);  // nvn_bc.cpp
@@ -506,7 +511,7 @@ GpuImage* image_of(uint64_t guest) {
         log("nvn/vk: image %llu for texture %llx (memory %llx): %ux%u x%u layers, %u levels, target %u format %#x -> %d",
             (unsigned long long)created, (unsigned long long)guest, (unsigned long long)t->memory,
             img->width, img->height, img->layers, img->levels, t->target, t->format, int(img->format));
-    t->image = img;
+    if (auto prev = texture_swap_image(*t, img)) retire_image(std::move(prev));
     if (t->memory) g_live_images[key] = img;
     track_shadow_image(img);
     return img.get();

@@ -65,7 +65,7 @@ bool dump_presented() {
     static const bool on = std::getenv("NX_DUMP_PRESENTED") != nullptr;
     return on;
 }
-VkSemaphore g_acquired = VK_NULL_HANDLE, g_rendered = VK_NULL_HANDLE;
+VkSemaphore g_acquired = VK_NULL_HANDLE;
 VkBool32 g_depth_clip_control = VK_FALSE;
 bool g_gpl = false, g_cache_control = false, g_fragment_interlock = false;  // vk_gpl(), vk_pipeline_cache_control(), vk_fragment_interlock()
 bool g_robust_buf2 = false;
@@ -683,7 +683,6 @@ bool init() {
     p_vkCreateFence(g_device, &fci, nullptr, &g_fence);
     VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     p_vkCreateSemaphore(g_device, &sci, nullptr, &g_acquired);
-    p_vkCreateSemaphore(g_device, &sci, nullptr, &g_rendered);
 
     // A busy submit reached 67 MB (uniforms padded to 4 KB, storage to 64 KB). Android: 128 MB, half, for an 8 GB
     // phone (docs/nvn/android-perf/MEMORY.md: the phone never filled it; big uploads have staging buffers, #72).
@@ -773,6 +772,7 @@ bool make_swapchain() {
     if (g_swapchain) {
         if (async_gpu()) frame_wait_all();
         p_vkDeviceWaitIdle(g_device);
+        frame_reset_present_semaphores();
         present_pass_release();
         overlay::release();
         hdr_release();
@@ -874,7 +874,6 @@ bool make_swapchain() {
     p_vkGetSwapchainImagesKHR(g_device, g_swapchain, &n, g_sc_images.data());
     g_sc_extent = extent;
     g_sc_transform = ci.preTransform;
-    if (n > 8) log("nvn/vk: %u swapchain images: more than the 8 present semaphores (nvn_frames.cpp)", n);
     bool drawn = pass && present_pass_targets(g_sc_format, g_sc_images, extent, ci.preTransform);
     if (pass && !drawn && present_pass_failed()) {  // the pass is out: an upright swapchain for the blit
         log("nvn/vk: present pass failed: swapchain made again for the blit");
@@ -1398,14 +1397,16 @@ static void present_overlay_frame() {
         frame_dump_record(g_cb, dst);
         transition(g_cb, dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
-    static const bool shared_sem = std::getenv("NX_SHARED_PRESENT_SEMAPHORE") != nullptr;
-    VkSemaphore rendered = async_gpu() || !shared_sem ? frame_rendered_semaphore(index) : g_rendered;
+    VkSemaphore prev_rendered = VK_NULL_HANDLE;
+    VkSemaphore rendered = frame_acquire_present_semaphore(index, &prev_rendered);
     if (async_gpu()) {
-        frame_submit(acquired, rendered, {}, dump);
+        frame_submit(acquired, rendered, {}, dump, prev_rendered);
         // Keep launcher/compile frames synchronous so ImGui buffer resizes cannot race in-flight GPU reads.
         frame_wait_all();
-    } else
+    } else {
         end_and_wait(acquired, rendered);
+        frame_release_present_semaphore(prev_rendered);
+    }
     if (dump) frame_dump_write(dst, 900000 + shown);
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
@@ -1584,6 +1585,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     if (plat::window_generation() != g_window_gen) {  // Android: a new window after home or the lock screen
         if (async_gpu()) frame_wait_all();
         p_vkDeviceWaitIdle(g_device);
+        frame_reset_present_semaphores();
         present_pass_release();
         overlay::release();
         hdr_release();
@@ -1602,6 +1604,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
                         false)) {  // the player changed VSync: a swapchain with the new mode
         if (async_gpu()) frame_wait_all();
         p_vkDeviceWaitIdle(g_device);
+        frame_reset_present_semaphores();
         present_pass_release();
         overlay::release();
         hdr_release();
@@ -1754,15 +1757,15 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     if (dump) transition(g_cb, *shown, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);  // the present pass left it sampled
     dump = dump && frame_dump_record(g_cb, *shown);
     if (shown == &presented && due && !want_shot) transition(g_cb, presented, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-    // One per swapchain image on both paths: a single semaphore could be signaled again while an earlier present
-    // still waited on it (VUID-vkQueueSubmit-pSignalSemaphores-00067). NX_SHARED_PRESENT_SEMAPHORE=1: as before.
-    static const bool shared_sem = std::getenv("NX_SHARED_PRESENT_SEMAPHORE") != nullptr;
-    VkSemaphore rendered = async_gpu() || !shared_sem ? frame_rendered_semaphore(index) : g_rendered;
+    VkSemaphore prev_rendered = VK_NULL_HANDLE;
+    VkSemaphore rendered = frame_acquire_present_semaphore(index, &prev_rendered);
     gpu_checkpoint(g_cb, "present_end");
     if (async_gpu())  // the blit's fence is not waited for (vkQueuePresentKHR waits on `rendered`); a dumped frame is
-        frame_submit(acquired, rendered, {}, dump);
-    else
+        frame_submit(acquired, rendered, {}, dump, prev_rendered);
+    else {
         end_and_wait(acquired, rendered);
+        frame_release_present_semaphore(prev_rendered);
+    }
     if (dump && due) frame_dump_write(*shown, presents);
     if (dump && want_shot) screenshot_write_png(*shown);
     if (due) debug_dump_textures(presents);
