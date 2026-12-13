@@ -28,7 +28,7 @@ Extract this folder to a short path (for example C:\\WonderPC), then double-clic
 needed. Keep the data folder beside wonder.exe; the executable finds it automatically, regardless of the current
 working directory. Deep paths can exceed Windows path limits for some game files.
 
-Requirements: Windows 10/11 64-bit, an AVX2-capable CPU, a GPU and driver supporting Vulkan 1.3, and 16 GB of RAM
+Requirements: Windows 10/11 64-bit, an x86-64-v2 (SSE4.2) CPU, a GPU and driver supporting Vulkan 1.3, and 16 GB of RAM
 recommended. The first launch may take a few minutes while Windows Defender scans the files.
 
 Use the in-game F1 menu for settings. F11 or Alt+Enter toggles fullscreen. Logs are written to data\\nx.log; saves are

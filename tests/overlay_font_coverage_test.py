@@ -19,7 +19,7 @@ def translated(text):
 required = set().union(*(translated(path.read_text(encoding="utf-8")) for path in sources))
 ui = (overlay / "overlay_ui.cpp").read_text(encoding="utf-8")
 ranges = set()
-for name in ("kLocalizedGlyphs", "kAdditionalLocalizedGlyphs", "kLauncherLocalizedGlyphs", "kKoreanHelpGlyphs", "kAdditionalHelpGlyphs"):
+for name in ("kLocalizedGlyphs", "kAdditionalLocalizedGlyphs", "kLauncherLocalizedGlyphs", "kKoreanHelpGlyphs", "kAdditionalHelpGlyphs", "kExtraLocalizedGlyphs", "kSpeedrunLocalizedGlyphs"):
     match = re.search(r'const char ' + name + r'\[\] = "([^"]*)";', ui)
     if not match:
         raise SystemExit(f"Missing glyph list {name}")

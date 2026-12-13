@@ -164,9 +164,9 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
             ptr[w[1]] = {w[2], w[3]};
         }
     }
+    if (first_func >= in.size()) return false;
     // The variables to patch: set 2 sampled float images and set 3 float storage images in `kinds`.
     std::map<uint32_t, uint32_t> var_kind, storage_var_kind;  // variable -> kind
-    size_t insert_at = in.size();
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
         if (n.op == OpFunction) break;
@@ -183,19 +183,17 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
             auto img = image_ops.find(sampled_of[p->second.second]);
             if (img == image_ops.end() || img->second[0] != f32) continue;  // only float declarations
             var_kind[w[2]] = k->second;
-            insert_at = std::min(insert_at, n.at);
         } else {
             auto img = image_ops.find(p->second.second);
             if (img == image_ops.end() || img->second[0] != f32 || img->second[5] != 2) continue;
             storage_var_kind[w[2]] = k->second;
-            insert_at = std::min(insert_at, n.at);
         }
     }
     if (var_kind.empty() && storage_var_kind.empty()) return false;
 
     uint32_t bound = in[3];
-    std::vector<uint32_t> types, vec_types;  // types: before first patched variable; vec_types: before first function
-    auto reuse_ok = [&](uint32_t id) { return !defined_at.count(id) || defined_at[id] < insert_at; };
+    std::vector<uint32_t> types, vec_types;  // emitted right before first_func so all existing types precede them
+    auto reuse_ok = [&](uint32_t id) { return !defined_at.count(id) || defined_at[id] < first_func; };
     bool ok = true;
     auto int_type = [&](uint32_t sign) {
         auto it = ints.find({32, sign});
@@ -279,18 +277,25 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
         log("nvn/vk: integer texture patch skipped: a type it would reuse is declared after the variables");
         return false;
     }
-    std::set<uint32_t> loaded_from_var;
+    std::vector<uint32_t> deferred_vars;
     out.clear();
     out.reserve(in.size() + types.size() + vec_types.size() + 64);
     out.insert(out.end(), in.begin(), in.begin() + 5);
     for (const Inst& n : insts) {
-        if (n.at == insert_at) out.insert(out.end(), types.begin(), types.end());
-        if (n.at == first_func) out.insert(out.end(), vec_types.begin(), vec_types.end());
+        if (n.at == first_func) {
+            out.insert(out.end(), types.begin(), types.end());
+            out.insert(out.end(), vec_types.begin(), vec_types.end());
+            out.insert(out.end(), deferred_vars.begin(), deferred_vars.end());
+        }
         std::vector<uint32_t> w(in.begin() + n.at, in.begin() + n.at + n.len);
         if (n.op == OpVariable && var_ptr.count(w[2])) {
             w[1] = var_ptr[w[2]];
+            deferred_vars.insert(deferred_vars.end(), w.begin(), w.end());
+            continue;
         } else if (n.op == OpVariable && storage_var_ptr.count(w[2])) {
             w[1] = storage_var_ptr[w[2]];
+            deferred_vars.insert(deferred_vars.end(), w.begin(), w.end());
+            continue;
         } else if (n.op == OpLoad && n.len >= 4 && var_ptr.count(w[3])) {
             auto [kind, fi] = si_value[w[3]];
             w[1] = int_si(fi, kind);

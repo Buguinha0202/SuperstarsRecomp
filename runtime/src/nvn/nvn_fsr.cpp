@@ -394,12 +394,27 @@ GpuImage* fsr_output() {
     return dump && g_out.image ? &g_out : nullptr;
 }
 
+void fsr_forget_image(VkImage image) {
+    if (!image || g_unorm_views.empty()) return;
+    VkDevice d = vk_device();
+    for (auto it = g_unorm_views.lower_bound({image, VK_NULL_HANDLE});
+         it != g_unorm_views.end() && it->first.first == image;) {
+        if (d && it->second && it->second != it->first.second) p_vkDestroyImageView(d, it->second, nullptr);
+        it = g_unorm_views.erase(it);
+    }
+}
+
 void fsr_release() {
     temporal_release();
+    if (!g_mid.image && g_unorm_views.empty()) return;
+    VkDevice d = vk_device();
+    if (d) p_vkDeviceWaitIdle(d);
+    for (const auto& [k, v] : g_unorm_views)
+        if (d && v && v != k.second) p_vkDestroyImageView(d, v, nullptr);
+    g_unorm_views.clear();
     if (!g_mid.image) return;
-    p_vkDeviceWaitIdle(vk_device());
     drop_image(g_mid), drop_image(g_out);
-    if (g_pool) p_vkResetDescriptorPool(vk_device(), g_pool, 0);
+    if (g_pool) p_vkResetDescriptorPool(d, g_pool, 0);
     for (VkDescriptorSet& set : g_easu_sets) set = VK_NULL_HANDLE;
     for (VkDescriptorSet& set : g_nis_sets) set = VK_NULL_HANDLE;
     for (VkDescriptorSet& set : g_rcas_direct_sets) set = VK_NULL_HANDLE;

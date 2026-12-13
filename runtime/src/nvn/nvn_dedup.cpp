@@ -231,12 +231,15 @@ bool static_alloc_slab(uint64_t padded, uint64_t align, uint32_t& out_slab, uint
         bi.size = kStaticSlabSize;
         bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                    VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                   VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                   VK_BUFFER_USAGE_TRANSFER_DST_BIT | (vk_bda() ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
         VkBuffer buf = VK_NULL_HANDLE;
         if (p_vkCreateBuffer(vk_device(), &bi, nullptr, &buf) == VK_SUCCESS) {
             VkMemoryRequirements req{};
             p_vkGetBufferMemoryRequirements(vk_device(), buf, &req);
+            VkMemoryAllocateFlagsInfo mafi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+            mafi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
             VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            if (vk_bda()) ai.pNext = &mafi;
             ai.allocationSize = req.size;
             ai.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -252,6 +255,7 @@ bool static_alloc_slab(uint64_t padded, uint64_t align, uint32_t& out_slab, uint
                 out_slab = uint32_t(g_slabs.size());
                 out_offset = 0;
                 g_slabs.push_back(sl);
+                gpu_track_buffer("static_slab", buf, kStaticSlabSize);
                 return true;
             }
             if (mem) p_vkFreeMemory(vk_device(), mem, nullptr);
@@ -550,6 +554,7 @@ bool static_buf_upload(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint
     std::memcpy(stg.ptr, p, size);
     if (padded > size) std::memset(stg.ptr + size, 0, padded - size);
     VkBufferCopy copy{stg.offset, slab_off, padded};
+    gpu_checkpoint(cb, "static_cpy");
     p_vkCmdCopyBuffer(cb, stg.buffer, g_slabs[slab_idx].buffer, 1, &copy);
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;

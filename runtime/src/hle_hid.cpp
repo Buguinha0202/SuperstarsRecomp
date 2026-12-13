@@ -87,9 +87,41 @@ PadState read(unsigned player = 0) {
     return p;
 }
 
+std::mutex g_style_event_lock;
+std::array<uint64_t, 4> g_style_event{};
+std::array<std::atomic<bool>, 4> g_style_connected{{{true}, {false}, {false}, {false}}};
+
+void poll_npad_hotplug(CPU& c) {
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+    static uint64_t signal = find_symbol("_ZN2nn2os17SignalSystemEventEPNS0_15SystemEventTypeE");
+    if (!signal) return;
+    for (unsigned id = 0; id < 4; ++id) {
+        const bool now = player_connected(id);
+        bool prev = g_style_connected[id].load(std::memory_order_relaxed);
+        if (now == prev) continue;
+        if (!g_style_connected[id].compare_exchange_strong(prev, now, std::memory_order_acq_rel)) continue;
+        uint64_t ev = 0;
+        {
+            std::lock_guard lk(g_style_event_lock);
+            ev = g_style_event[id];
+        }
+        if (!ev) continue;
+        uint64_t saved_x[31];
+        std::memcpy(saved_x, c.x, sizeof saved_x);
+        c.x[0] = ev;
+        call(c, signal);
+        std::memcpy(c.x, saved_x, sizeof saved_x);
+        log("hid: npad %u %s — style set event re-signalled", id, now ? "connected" : "disconnected");
+    }
+#else
+    (void)c;
+#endif
+}
+
 // NpadFullKeyState / NpadJoyDualState / NpadHandheldState:
 // {s64 sampling; u64 buttons; {s32 x, y} left; {s32 x, y} right; u32 attributes; pad}
 void GetNpadState(CPU& c) {
+    poll_npad_hotplug(c);
     uint64_t out = c.x[0];
     uint32_t id = ld<uint32_t>(c.x[1]);
     std::memset(reinterpret_cast<void*>(out), 0, 0x28);
@@ -193,6 +225,7 @@ void zero(CPU& c) { c.x[0] = 0; }
 void one(CPU& c) { c.x[0] = 1; }
 
 void GetNpadStyleSet(CPU& c) {
+    poll_npad_hotplug(c);
     static int logged = 0;
     if (logged++ < 4) log("hid: GetNpadStyleSet id %#x", ld<uint32_t>(c.x[0]));
 #if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
@@ -216,6 +249,11 @@ void BindNpadStyleSetUpdateEvent(CPU& c) {  // (const u32& id, SystemEventType*,
     if (signal) {
         c.x[0] = ev;
         call(c, signal);
+    }
+    if (id < 4) {
+        std::lock_guard lk(g_style_event_lock);
+        g_style_event[id] = ev;
+        g_style_connected[id].store(player_connected(id), std::memory_order_relaxed);
     }
     log("hid: style set event bound for id %#x, signalled", id);
 }

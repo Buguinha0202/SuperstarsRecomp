@@ -1294,7 +1294,7 @@ void video(MenuContext& c, const Labels& l) {
             if (s.internal_resolution == p.internal_res && s.upscaler == p.upscaler &&
                 s.fsr_sharpness == p.fsr_sharpness && s.antialiasing == p.antialiasing &&
                 s.anisotropy == p.anisotropy && s.texture_lod_bias == p.lod_bias &&
-                s.shadow_scale == p.shadow_scale && s.low_vram_profile == p.low_vram) {
+                (is_mps || s.shadow_scale == p.shadow_scale) && s.low_vram_profile == p.low_vram) {
                 preset = i;
                 break;
             }
@@ -1311,7 +1311,7 @@ void video(MenuContext& c, const Labels& l) {
                 s.antialiasing = p.antialiasing;
                 s.anisotropy = p.anisotropy;
                 s.texture_lod_bias = p.lod_bias;
-                s.shadow_scale = p.shadow_scale;
+                s.shadow_scale = is_mps ? 1 : p.shadow_scale;
                 s.low_vram_profile = p.low_vram;
                 settings_changed(true);
                 ui::notify("Graphics preset applied.");
@@ -1651,7 +1651,7 @@ void draw_ryujinx_mapper(MenuContext& c, int edit_slot, int slot_preset, const c
 
     uint64_t live_btn = 0;
     int32_t live_lx = 0, live_ly = 0, live_rx = 0, live_ry = 0;
-    live_pad_state(live_btn, live_lx, live_ly, live_rx, live_ry);
+    live_pad_state(edit_slot, live_btn, live_lx, live_ly, live_rx, live_ry);
 
     static bool edit_keyboard = false;
     int pad_cap_slot = -1, pad_cap_act = -1;
@@ -2381,18 +2381,16 @@ void system_tab(MenuContext& c, const Labels& l) {
         if (rows::action(
                 pt ? "Reportar bug agora" : "Report a bug",
                 "",
-                pt ? "Gera um relatório limpo (sem seu nome de usuário), copia para a área de transferência e abre a página de Issues no GitHub."
-                   : "Generates a sanitized diagnostic report (user paths redacted), copies it to clipboard, and opens a pre-filled GitHub Issue.")) {
-            char summary[256];
+                pt ? "Gera um relatório limpo (sem seu nome de usuário) com opção de adicionar uma nota e enviar em 1 clique para o Discord."
+                   : "Generates a sanitized diagnostic report (user paths redacted) with an optional note and 1-click upload to Discord.")) {
+            char summary[320];
             std::snprintf(summary, sizeof summary,
-                          "internal_res=%d, upscaler=%d, low_vram=%d, frame_cap=%d, aspect=%d",
-                          s.internal_resolution, s.upscaler, s.low_vram_profile ? 1 : 0,
-                          s.frame_cap, s.aspect_ratio);
-            const crash_recovery::CrashReportInfo info = crash_recovery::create_bug_report(summary);
-            ImGui::SetClipboardText(info.markdown_body.c_str());
-            plat::open_folder(info.github_url);
-            ui::notify(pt ? "GitHub aberto! Use Ctrl+V para colar o log completo"
-                          : "GitHub opened! Press Ctrl+V to paste the full log");
+                          "win=%dx%d fs=%d, internal_res=%d, upscaler=%d, aa=%d, vsync=%d, cap=%d, fg=%d, aniso=%d, "
+                          "aspect=%d, hdr=%d, low_vram=%d, precompile=%d",
+                          s.width, s.height, s.fullscreen ? 1 : 0, s.internal_resolution, s.upscaler, s.antialiasing,
+                          s.vsync, s.frame_cap, s.frame_gen ? 1 : 0, s.anisotropy, s.aspect_ratio, s.hdr ? 1 : 0,
+                          s.low_vram_profile ? 1 : 0, s.shader_precompile ? 1 : 0);
+            open_bug_report_modal(summary);
         }
         if (rows::action(
                 pt ? "Abrir relatórios de erro" : "Open crash reports folder",
@@ -2404,33 +2402,18 @@ void system_tab(MenuContext& c, const Labels& l) {
             plat::open_folder(rdir);
         }
         const std::vector<crash_recovery::SaveBackupInfo> backups = crash_recovery::list_save_backups();
-        static double restore_backup_at = -10.0;
-        const bool armed_restore = (ImGui::GetTime() - restore_backup_at) < 4.0;
-        const char* val = backups.empty()
-                              ? (pt ? "Nenhum" : "None")
-                              : (armed_restore
-                                     ? (pt ? "Clique novamente p/ confirmar" : "Select again to confirm")
-                                     : backups[0].display_time.c_str());
+        char backup_badge[48];
+        if (backups.empty()) {
+            std::snprintf(backup_badge, sizeof backup_badge, "%s", pt ? "Importar" : "Import");
+        } else {
+            std::snprintf(backup_badge, sizeof backup_badge, "%zu backup(s)", backups.size());
+        }
         if (rows::action(
-                pt ? "Restaurar backup de save" : "Restore save backup",
-                val,
-                pt ? "Restaura o snapshot automático mais recente da pasta save/. Selecione duas vezes para confirmar e reinicie o jogo."
-                   : "Restores the latest automatic snapshot of your save folder. Select twice to confirm, then restart the game.",
-                true, armed_restore)) {
-            if (backups.empty()) {
-                ui::notify(pt ? "Nenhum backup de save encontrado ainda." : "No save backups found yet.");
-            } else if (armed_restore) {
-                std::string err;
-                if (crash_recovery::restore_save_backup(backups[0].id, err)) {
-                    restore_backup_at = -10.0;
-                    ui::notify(pt ? "Backup restaurado! Reinicie o jogo para recarregar o save."
-                                  : "Backup restored! Restart the game to reload the save.");
-                } else {
-                    ui::notify(err.empty() ? "Restore failed" : err.c_str());
-                }
-            } else {
-                restore_backup_at = ImGui::GetTime();
-            }
+                pt ? "Gerenciar backups e importar save" : "Manage save backups & import",
+                backup_badge,
+                pt ? "Escolha qualquer um dos últimos 5 backups automáticos para restaurar ou importe um save de Switch/emulador (Eden, Yuzu, Ryujinx, Ryubing)."
+                   : "Pick any of the last 5 automatic snapshots to restore or import a save from Switch/emulators (Eden, Yuzu, Ryujinx, Ryubing).")) {
+            open_save_manager_modal();
         }
     }
     rows::section(kExtraUiText[lang].reset_sec);

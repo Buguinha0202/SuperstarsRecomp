@@ -175,20 +175,27 @@ jobs:
 
           Native PC static recompilation of **Mario Party Superstars** (v1.0.0 / v1.1.0 / v1.1.1) powered by a Vulkan NVN backend, with built-in HD launcher, Online Lobby & Relay multiplayer, and full **RecompLauncher** support.
 
+          ### Fixed from RecompLauncher Reports
+          - **Broader CPU Compatibility (x86-64-v2):** Lowered the baseline target from AVX2 to **x86-64-v2** (SSE4.2 + CMPXCHG16B), preventing illegal-instruction crashes on older CPUs.
+          - **Tiled Light-List Fix (#7) & Minigame Polish:** Fixed 16×16 square artifacts in *Hot Rope Jump* and *Spotlight Swim* at locked **60 FPS**, improved integer-texture SPIR-V patching (including *Mario's Puzzle Party*), and stabilized descriptor array handling.
+          - **Concurrency & Online P2P Stability:** Fixed guest spinlock hoisting under ``-O2`` and added bidirectional P2P endpoint detection with a 5s pong freshness window.
+          - **Faster One-Time Setup & Optional ``prod.keys``:** Single-pass shader extraction and faster NRO/ExeFS compilation with clearer one-time setup progress; ``prod.keys`` is optional when using already-extracted ``exefs/romfs`` folders.
+
           ### What's New in v$ver
-          - **Crash Recovery Modal & 1-Click GitHub Bug Reporting:** Automatically detects unexpected exits via `session.lock`, generates a sanitized diagnostic report (up to 200 log lines with local user paths redacted) inside `crash_reports/`, and opens a recovery modal on next launch with **Report on GitHub (1-click)** (`Ctrl+V` ready with `labels=bug`), **Show log report file** (`explorer /select`), **Copy full report**, and on-demand reporting in **`F1 → System → Diagnostics & Saves`**.
-          - **Automatic Rolling Save Backups:** Safely snapshots `save/` on `nn::fs::Commit` (atomic staging, throttled, keeping the 5 newest snapshots in `save_backups/`) with a 2-click **Restore backup** option in both the Crash Recovery modal and **`F1 → System → Diagnostics & Saves`**.
-          - **Online Mode Text-Input Fix (#8) & Adaptive Virtual Keyboard:** Implemented `ProfanityFilter` virtual table (`games/mps/game.cpp`) fixing crashes after confirming `swkbd` in Online mode, and upgraded the `swkbd` overlay with an adaptive QWERTY virtual keyboard that appears automatically when controller input is used (D-Pad/Stick + `A`, `X` Bksp, `Y` Space, `L` Shift, `+` OK, `B` Cancel) and stays a clean auto-focused text box when using a physical keyboard.
-          - **Online Multiplayer / LDN Stability:** Tuned lobby keepalive (`3s`), UDP inbox cap (`512`), RPC timeouts (`3×1000ms`), P2P freshness & relay dual-send fallback, plus LDN `NetSync` broadcast worker and `JoinReq` retry loop.
-          - **Low-VRAM / GPU Hang Prevention:** Syncs and trims reusable Vulkan images on dynamic NRO unload (`gpu_sync_and_trim()`), caps pipelined in-flight submits to 2 on `<= 4.5 GiB` GPUs (e.g. GTX 1650), and logs detailed VRAM stats if a GPU hang occurs.
-          - **Linux / Steam Deck Build Fix (#2 / #6):** Fixed merged-`/usr` sysroot `libm.so.6` / GNU linker script resolution and added a link smoke test in `tools/linux/package.sh`.
+          - **1-Click Discord Crash & Bug Reporting:** Automatically detects unexpected exits via ``session.lock``, generates a sanitized diagnostic report (user paths redacted) inside ``crash_reports/``, and lets you send it in **1 click** (with an optional note) directly from the Crash Recovery modal or **``F1 → System → Diagnostics & Saves``** — while keeping local log inspection and clipboard copy.
+          - **Dynamic Discord Rich Presence:** Displays all **105 minigames**, all **5 boards**, *Mt. Minigames* modes, *Village Square* locations, and live Online Lobby player counts in Discord.
+          - **In-Game Save Backup Manager & Emulator Save Importer:** Pick any of the last **5** automatic snapshots in ``save_backups/`` to restore, or import saves directly from **Eden, Yuzu, Suyu, Sudachi, Citron, Ryujinx, Ryubing**, or a custom folder.
+          - **Launcher Update Screen with Changelog:** Automatically pops up when a new release is available on GitHub, showing formatted *"What's new & fixed"* notes alongside built-in download/install progress.
+          - **Controller Hotplug & Input Refinement:** Re-signals ``npad`` style-set updates on controller plug/unplug and improves keyboard/controller player assignment.
+
+          > *If an earlier version didn't run well on your PC, please give **v$ver** a try — and if it runs smoothly for you, updating your rating on RecompLauncher really helps other players discover the current state of the project!*
 
           ### Core Features
           - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames (**v1.0.0, v1.1.0, and v1.1.1**).
           - **Real-Time Dynamic Button Prompts:** Crisp vector/Nunito ExtraBold **Nintendo**, **Xbox**, **PlayStation**, and **Keyboard** glyphs in-game, in the launcher, and in the F1 menu — switching automatically on the fly as you use a controller or keyboard.
-          - **Optional 2× Frame Generation (120 FPS):** Asynchronous 2-pass optical-flow GPU frame generation (`8×8` RGB block flow + `3×3` median-filtered warp) in `F1 → Video`.
-          - **Modern PC Graphics:** Locked 60 FPS pacing, live internal resolution scaling (900p / 1080p / 1440p / 4K / Native) with 4-tap supersampling, FSR 1 (EASU + RCAS), FXAA / SMAA, and `High (Crisp)` preset.
-          - **One-click setup:** Direct ``.nsp`` / ``.xci`` unpacking via bundled ``nstool`` (with auto-detected ``prod.keys``), **or** extracted ``exefs/`` + ``romfs/`` folder with **no `prod.keys` required**.
+          - **Optional 2× Frame Generation (120 FPS):** Asynchronous 2-pass optical-flow GPU frame generation (``8×8`` RGB block flow + ``3×3`` median-filtered warp) in ``F1 → Video``.
+          - **Modern PC Graphics:** Locked 60 FPS pacing, live internal resolution scaling (900p / 1080p / 1440p / 4K / Native) with 4-tap supersampling, FSR 1 (EASU + RCAS), FXAA / SMAA, and ``High (Crisp)`` preset.
+          - **One-click setup:** Direct ``.nsp`` / ``.xci`` unpacking via bundled ``nstool`` (with auto-detected ``prod.keys``), **or** extracted ``exefs/`` + ``romfs/`` folder with **no ``prod.keys`` required**.
           - **No Nintendo game files, keys, shaders, or copyrighted assets are included.**
           "@
           $exists = $false

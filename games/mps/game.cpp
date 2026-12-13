@@ -434,6 +434,198 @@ NX_HLE("_ZN2nn5bezel6Camera28SetProjectionPerspectiveFovyEffff", mps_cam_set_pro
 NX_HLE("_ZN3bex6Camera14SetPerspectiveEffff", mps_bex_cam_set_perspective);
 NX_HLE("_ZN2nn5bezel6Camera18CalculateTransformEv", mps_cam_calc_transform);
 
+struct MinigameEntry {
+    const char* id;
+    const char* name;
+    const char* category;
+};
+
+constexpr MinigameEntry kMinigames[] = {
+    // 1 vs. 3 (hsmg101..115)
+    {"hsmg101", "Tidal Toss", "1 vs. 3"},
+    {"hsmg102", "Boulder Ball", "1 vs. 3"},
+    {"hsmg103", "Coconut Conk", "1 vs. 3"},
+    {"hsmg104", "Piranha's Pursuit", "1 vs. 3"},
+    {"hsmg105", "Tug o' War", "1 vs. 3"},
+    {"hsmg106", "Spotlight Swim", "1 vs. 3"},
+    {"hsmg107", "Squared Away", "1 vs. 3"},
+    {"hsmg108", "Tube It or Lose It", "1 vs. 3"},
+    {"hsmg109", "Pogo-a-Go-Go", "1 vs. 3"},
+    {"hsmg110", "Tackle Takedown", "1 vs. 3"},
+    {"hsmg111", "Archer-ival", "1 vs. 3"},
+    {"hsmg112", "GOOOOOOOAL!!", "1 vs. 3"},
+    {"hsmg113", "Skewer Scurry", "1 vs. 3"},
+    {"hsmg114", "Hide-and-Sneak", "1 vs. 3"},
+    {"hsmg115", "Look Away", "1 vs. 3"},
+    // 2 vs. 2 (hsmg201..215)
+    {"hsmg201", "Dungeon Dash", "2 vs. 2"},
+    {"hsmg202", "Eatsa Pizza", "2 vs. 2"},
+    {"hsmg203", "Dungeon Duos", "2 vs. 2"},
+    {"hsmg204", "Speed Hockey", "2 vs. 2"},
+    {"hsmg205", "Cake Factory", "2 vs. 2"},
+    {"hsmg206", "Bobsled Run", "2 vs. 2"},
+    {"hsmg207", "Handcar Havoc", "2 vs. 2"},
+    {"hsmg208", "Etch 'n' Catch", "2 vs. 2"},
+    {"hsmg209", "Picking Panic", "2 vs. 2"},
+    {"hsmg210", "Balloon Burst", "2 vs. 2"},
+    {"hsmg211", "Revers-a-Bomb", "2 vs. 2"},
+    {"hsmg212", "Burnstile", "2 vs. 2"},
+    {"hsmg213", "Rocky Road", "2 vs. 2"},
+    {"hsmg214", "Paint Misbehavin'", "2 vs. 2"},
+    {"hsmg215", "Sky Pilots", "2 vs. 2"},
+    // 4-Player (hsmg401..449)
+    {"hsmg401", "Mushroom Mix-Up", "4-Player"},
+    {"hsmg402", "Snowball Summit", "4-Player"},
+    {"hsmg403", "Dizzy Dancing", "4-Player"},
+    {"hsmg404", "Roll Call", "4-Player"},
+    {"hsmg405", "Ice-Rink Risk", "4-Player"},
+    {"hsmg406", "Bumper Balls", "4-Player"},
+    {"hsmg407", "Hot Rope Jump", "4-Player"},
+    {"hsmg408", "Bounce 'n' Trounce", "4-Player"},
+    {"hsmg409", "Dinger Derby", "4-Player"},
+    {"hsmg410", "Leaf Leap", "4-Player"},
+    {"hsmg411", "Monty's Revenge", "4-Player"},
+    {"hsmg412", "Shy Guy Says", "4-Player"},
+    {"hsmg413", "Crazy Cutters", "4-Player"},
+    {"hsmg414", "Tipsy Tourney", "4-Player"},
+    {"hsmg415", "Trace Race", "4-Player"},
+    {"hsmg416", "Night-Light Fright", "4-Player"},
+    {"hsmg417", "Mecha Marathon", "4-Player"},
+    {"hsmg418", "Pokey Pummel", "4-Player"},
+    {"hsmg419", "Bombs Away", "4-Player"},
+    {"hsmg420", "Storm Chasers", "4-Player"},
+    {"hsmg421", "Mush Pit", "4-Player"},
+    {"hsmg422", "Pushy Penguins", "4-Player"},
+    {"hsmg423", "Coney Island", "4-Player"},
+    {"hsmg424", "Catch You Letter", "4-Player"},
+    {"hsmg425", "Booksquirm", "4-Player"},
+    {"hsmg426", "Paths of Peril", "4-Player"},
+    {"hsmg427", "Tread Carefully", "4-Player"},
+    {"hsmg428", "Bowser's Big Blast", "4-Player"},
+    {"hsmg429", "Honeycomb Havoc", "4-Player"},
+    {"hsmg430", "Messy Memory", "4-Player"},
+    {"hsmg431", "Face-Lift", "4-Player"},
+    {"hsmg432", "Bumper Balloon Cars", "4-Player"},
+    {"hsmg433", "Cheep Cheep Chase", "4-Player"},
+    {"hsmg434", "Bill Blasters", "4-Player"},
+    {"hsmg435", "Dark 'n' Crispy", "4-Player"},
+    {"hsmg436", "Pit Boss", "4-Player"},
+    {"hsmg437", "The Final Countdown", "4-Player"},
+    {"hsmg438", "Flash Forward", "4-Player"},
+    {"hsmg439", "Sneak 'n' Snore", "4-Player"},
+    {"hsmg440", "Slot-Car Derby", "4-Player"},
+    {"hsmg441", "Chip-Shot Challenge", "4-Player"},
+    {"hsmg442", "Trap Ease Artist", "4-Player"},
+    {"hsmg443", "What Goes Up...", "4-Player"},
+    {"hsmg444", "Snow Whirled", "4-Player"},
+    {"hsmg445", "Rockin' Raceway", "4-Player"},
+    {"hsmg446", "Later Skater", "4-Player"},
+    {"hsmg447", "Rapid River Race", "4-Player"},
+    {"hsmg448", "Manor of Escape", "4-Player"},
+    {"hsmg449", "Goomba Spotting", "4-Player"},
+    // Sports (hsmg501..503)
+    {"hsmg501", "Beach Volley Folly", "Sports"},
+    {"hsmg502", "Ice Hockey", "Sports"},
+    {"hsmg503", "Shell Soccer", "Sports"},
+    // Puzzles (hsmg601..603)
+    {"hsmg601", "Mario's Puzzle Party", "Puzzles"},
+    {"hsmg602", "Block Star", "Puzzles"},
+    {"hsmg603", "Stick and Spin", "Puzzles"},
+    // Duel (hsmg701..705)
+    {"hsmg701", "Ticktock Hop", "Duel"},
+    {"hsmg702", "Vine with Me", "Duel"},
+    {"hsmg703", "Spin Doctor", "Duel"},
+    {"hsmg704", "Motor Rooter", "Duel"},
+    {"hsmg705", "Mass Meteor", "Duel"},
+    // Coin (hsmg801..810)
+    {"hsmg801", "Hammer Drop", "Coin"},
+    {"hsmg802", "Parasol Plummet", "Coin"},
+    {"hsmg803", "Cast Aways", "Coin"},
+    {"hsmg804", "X-Ray Payday", "Coin"},
+    {"hsmg805", "Quicksand Cache", "Coin"},
+    {"hsmg806", "River Raiders", "Coin"},
+    {"hsmg807", "Money Belts", "Coin"},
+    {"hsmg808", "Winner or Dinner", "Coin"},
+    {"hsmg809", "Cashapult", "Coin"},
+    {"hsmg810", "Puddle Paddle", "Coin"},
+    // Item (hsmg901..905)
+    {"hsmg901", "Item Minigame", "Item"},
+    {"hsmg902", "Item Minigame", "Item"},
+    {"hsmg903", "Item Minigame", "Item"},
+    {"hsmg904", "Item Minigame", "Item"},
+    {"hsmg905", "Item Minigame", "Item"},
+};
+
+const MinigameEntry* find_minigame(std::string_view sv) {
+    const size_t pos = sv.find("hsmg");
+    if (pos == std::string_view::npos || pos + 7 > sv.size()) return nullptr;
+    const std::string_view code = sv.substr(pos, 7);
+    if (code[4] < '0' || code[4] > '9' || code[5] < '0' || code[5] > '9' || code[6] < '0' || code[6] > '9') {
+        return nullptr;
+    }
+    for (const MinigameEntry& e : kMinigames) {
+        if (code == e.id) return &e;
+    }
+    return nullptr;
+}
+
+const char* detect_board(std::string_view sv) {
+    const auto has = [&](std::string_view needle) { return sv.find(needle) != std::string_view::npos; };
+    if (has("hsbd01.nro")) return nullptr;
+    if (has("hsbd05") || has("HSBD05") || has("map05")) return "Horror Land";
+    if (has("hsbd04") || has("HSBD04") || has("map04")) return "Yoshi's Tropical Island";
+    if (has("hsbd03") || has("HSBD03") || has("map03") || has("hsbd01_map3")) return "Woody Woods";
+    if (has("hsbd02") || has("HSBD02") || has("map02")) return "Space Land";
+    if (sv == "hsbd01.nx.bea" || has("/hsbd01.nx.bea") || has("\\hsbd01.nx.bea") ||
+        has("map01") || has("HSBD01")) {
+        return "Peach's Birthday Cake";
+    }
+    return nullptr;
+}
+
+std::string fnv1a_hex(std::string_view s) {
+    uint64_t h = 14695981039346656037ull;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(h));
+    return buf;
+}
+
+std::mutex g_rpc_mu;
+std::string g_base_details = "Starting up";
+std::string g_base_state = "SuperstarsRecomp (PC)";
+std::string g_current_board;
+bool g_in_board_match = false;
+uint64_t g_last_rpc_sync_ns = 0;
+
+void sync_discord_presence() {
+    std::string details;
+    std::string state;
+    {
+        std::lock_guard lk(g_rpc_mu);
+        details = g_base_details;
+        state = g_base_state;
+    }
+    const nx::lobby::LobbyStatus st = nx::lobby::status();
+    if (st.in_room) {
+        const std::string prefix = st.is_private ? "Private Online Room" : "Online Lobby";
+        const std::string combined = state.empty() ? prefix : (prefix + " • " + state);
+        const std::string party_id = st.is_private
+                                         ? ("mps_priv_" + fnv1a_hex(st.room_code))
+                                         : ("mps_pub_" + st.room_code);
+        const int cur_players = st.players > 0 ? st.players : 1;
+        const int max_players = st.max_players >= 2 ? st.max_players : 4;
+        nx::discord::set_party(party_id.c_str(), cur_players, max_players);
+        nx::discord::set_activity(details.c_str(), combined.c_str());
+    } else {
+        nx::discord::set_party(nullptr, 0, 0);
+        nx::discord::set_activity(details.c_str(), state.c_str());
+    }
+}
+
 namespace game {
 
 const Info kInfo = {
@@ -447,7 +639,14 @@ const Info kInfo = {
 
 void after_init() {
     log("mps: after_init");
-    nx::discord::set_activity("Starting up", "SuperstarsRecomp (PC)");
+    {
+        std::lock_guard lk(g_rpc_mu);
+        g_base_details = "Starting up";
+        g_base_state = "SuperstarsRecomp (PC)";
+        g_current_board.clear();
+        g_in_board_match = false;
+    }
+    sync_discord_presence();
 }
 
 void renderer_start() {
@@ -456,44 +655,101 @@ void renderer_start() {
 
 void first_frame() {
     log("mps: first_frame presented!");
-    nx::discord::set_activity("Title Screen", "SuperstarsRecomp (PC)");
+    {
+        std::lock_guard lk(g_rpc_mu);
+        g_base_details = "Title Screen";
+        g_base_state = "SuperstarsRecomp (PC)";
+    }
+    sync_discord_presence();
 }
 
-void frame_presented(uint64_t /*now_ns*/, int /*present_interval*/) {}
+void frame_presented(uint64_t now_ns, int /*present_interval*/) {
+    if (now_ns - g_last_rpc_sync_ns >= 2'000'000'000ull) {
+        g_last_rpc_sync_ns = now_ns;
+        sync_discord_presence();
+    }
+}
 
 void file_opened(const char* path) {
     if (!path || !*path) return;
     std::string_view sv(path);
     const auto has = [&](std::string_view needle) { return sv.find(needle) != std::string_view::npos; };
-    if (has("op.nro")) {
-        nx::discord::set_activity("Title Screen", "SuperstarsRecomp (PC)");
-    } else if (has("ed.nro")) {
-        nx::discord::set_activity("Watching Credits", "Mario Party Superstars");
-    } else if (has("bd01") || has("BD01")) {
-        nx::discord::set_activity("Playing Mario Party", "Yoshi's Tropical Island");
-    } else if (has("bd02") || has("BD02")) {
-        nx::discord::set_activity("Playing Mario Party", "Space Land");
-    } else if (has("bd03") || has("BD03")) {
-        nx::discord::set_activity("Playing Mario Party", "Peach's Birthday Cake");
-    } else if (has("bd04") || has("BD04")) {
-        nx::discord::set_activity("Playing Mario Party", "Woody Woods");
-    } else if (has("bd05") || has("BD05")) {
-        nx::discord::set_activity("Playing Mario Party", "Horror Land");
-    } else if (has("hsbd01.nro")) {
-        nx::discord::set_activity("Playing Mario Party", "Board Game");
-    } else if (has("hsmg1")) {
-        nx::discord::set_activity("Playing Minigame", "4-Player Free-for-All");
-    } else if (has("hsmg2")) {
-        nx::discord::set_activity("Playing Minigame", "1 vs. 3");
-    } else if (has("hsmg4")) {
-        nx::discord::set_activity("Playing Minigame", "2 vs. 2");
-    } else if (has("hsmg")) {
-        nx::discord::set_activity("Playing Minigame", "Mt. Minigames");
-    } else if (has("hsmm")) {
-        nx::discord::set_activity("Mt. Minigames", "Choosing a mode");
-    } else if (has("hsmn")) {
-        nx::discord::set_activity("Village Square", "In Menus");
+    bool updated = false;
+    {
+        std::lock_guard lk(g_rpc_mu);
+        if (has("op.nro")) {
+            g_in_board_match = false;
+            g_current_board.clear();
+            g_base_details = "Title Screen";
+            g_base_state = "SuperstarsRecomp (PC)";
+            updated = true;
+        } else if (has("ed.nro")) {
+            g_in_board_match = false;
+            g_current_board.clear();
+            g_base_details = "Watching Credits";
+            g_base_state = "Mario Party Superstars";
+            updated = true;
+        } else if (has("hsbd01.nro")) {
+            g_in_board_match = true;
+            g_base_details = "Playing Mario Party";
+            g_base_state = g_current_board.empty() ? "Board Game" : g_current_board;
+            updated = true;
+        } else if (const char* board = detect_board(sv)) {
+            g_in_board_match = true;
+            g_current_board = board;
+            g_base_details = "Playing Mario Party";
+            g_base_state = board;
+            updated = true;
+        } else if (const MinigameEntry* mg = find_minigame(sv)) {
+            g_base_details = std::string("Playing ") + mg->name;
+            const std::string loc = (g_in_board_match && !g_current_board.empty())
+                                        ? g_current_board
+                                        : std::string("Mt. Minigames");
+            g_base_state = std::string(mg->category) + " • " + loc;
+            updated = true;
+        } else if (has("hsmg1")) {
+            g_base_details = "Playing Minigame";
+            g_base_state = "1 vs. 3";
+            updated = true;
+        } else if (has("hsmg2")) {
+            g_base_details = "Playing Minigame";
+            g_base_state = "2 vs. 2";
+            updated = true;
+        } else if (has("hsmg4")) {
+            g_base_details = "Playing Minigame";
+            g_base_state = "4-Player Free-for-All";
+            updated = true;
+        } else if (has("hsmg")) {
+            g_base_details = "Playing Minigame";
+            g_base_state = "Mt. Minigames";
+            updated = true;
+        } else if (has("hsmm")) {
+            g_in_board_match = false;
+            g_current_board.clear();
+            g_base_details = "Mt. Minigames";
+            if (has("hsmm01")) g_base_state = "Free Play";
+            else if (has("hsmm02")) g_base_state = "Tag Match";
+            else if (has("hsmm03")) g_base_state = "Trio Challenge";
+            else if (has("hsmm04")) g_base_state = "Sports & Puzzles";
+            else if (has("hsmm05")) g_base_state = "Survival";
+            else if (has("hsmm06")) g_base_state = "Coin Battle";
+            else if (has("hsmm07")) g_base_state = "Daily Challenge";
+            else g_base_state = "Choosing a mode";
+            updated = true;
+        } else if (has("hsmn")) {
+            g_in_board_match = false;
+            g_current_board.clear();
+            g_base_details = "Village Square";
+            if (has("hsmn01")) g_base_state = "Party Plaza";
+            else if (has("hsmn02")) g_base_state = "Option House";
+            else if (has("hsmn03")) g_base_state = "Data House";
+            else if (has("hsmn04")) g_base_state = "Toad's Shop";
+            else if (has("hsmn05")) g_base_state = "Friend House";
+            else g_base_state = "In Menus";
+            updated = true;
+        }
     }
+    if (updated) sync_discord_presence();
 }
 
 }  // namespace game

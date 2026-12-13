@@ -277,6 +277,7 @@ def recomplauncher_json(version, repo, bundled_python):
                 "id": "keys",
                 "label": "Nintendo Switch prod.keys",
                 "role": "key",
+                "optional": True,
                 "formats": [{"type": "file", "extensions": ["keys"]}],
             },
         ],

@@ -65,7 +65,8 @@ constexpr AtlasSpec kAtlases[] = {
 
 struct VariantSet {
     VkImage src_image = VK_NULL_HANDLE;
-    GpuImage variants[3];  // 0 = Xbox (style 2), 1 = PlayStation (style 3), 2 = Keyboard (style 4)
+    GpuImage variants[3];          // 0 = Xbox (style 2), 1 = PlayStation (style 3), 2 = Keyboard (style 4)
+    VkImageView array_views[3]{};  // 2D_ARRAY views of variants[0..2] for shaders declaring sampler2DArray
 };
 
 std::mutex g_lock;
@@ -361,7 +362,8 @@ void render_variant_atlas(const std::vector<uint8_t>& base_rgba, const AtlasSpec
     }
 }
 
-bool create_rgba_image(VkCommandBuffer cb, uint32_t w, uint32_t h, const std::vector<uint8_t>& rgba, GpuImage& img) {
+bool create_rgba_image(VkCommandBuffer cb, uint32_t w, uint32_t h, const std::vector<uint8_t>& rgba, GpuImage& img,
+                       VkImageView* out_array_view) {
     VkDevice d = vk_device();
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
@@ -396,6 +398,17 @@ bool create_rgba_image(VkCommandBuffer cb, uint32_t w, uint32_t h, const std::ve
         img = GpuImage{};
         return false;
     }
+    if (out_array_view) {
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        if (p_vkCreateImageView(d, &vi, nullptr, out_array_view) != VK_SUCCESS) {
+            p_vkDestroyImageView(d, img.view, nullptr);
+            p_vkFreeMemory(d, img.memory, nullptr);
+            p_vkDestroyImage(d, img.image, nullptr);
+            img = GpuImage{};
+            *out_array_view = VK_NULL_HANDLE;
+            return false;
+        }
+    }
 
     img.format = ci.format;
     img.width = w;
@@ -425,6 +438,16 @@ void destroy_img(GpuImage& img) {
     if (img.image) p_vkDestroyImage(d, img.image, nullptr);
     if (img.memory) p_vkFreeMemory(d, img.memory, nullptr);
     img = GpuImage{};
+}
+
+void destroy_variant_set(VariantSet& set) {
+    VkDevice d = vk_device();
+    for (int s = 0; s < 3; ++s) {
+        if (set.array_views[s]) p_vkDestroyImageView(d, set.array_views[s], nullptr);
+        set.array_views[s] = VK_NULL_HANDLE;
+        destroy_img(set.variants[s]);
+    }
+    set.src_image = VK_NULL_HANDLE;
 }
 
 }  // namespace
@@ -460,18 +483,21 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
     for (int s = 0; s < 3; ++s) {
         std::vector<uint8_t> var_rgba;
         render_variant_atlas(base_rgba, *matched, s + 2, var_rgba);
-        if (!create_rgba_image(cb, matched->width, matched->height, var_rgba, set.variants[s])) {
+        if (!create_rgba_image(cb, matched->width, matched->height, var_rgba, set.variants[s], &set.array_views[s])) {
             ok = false;
             break;
         }
     }
     if (!ok) {
-        for (auto& v : set.variants) destroy_img(v);
+        destroy_variant_set(set);
         return;
     }
 
     img.is_button_atlas = true;
-    for (int s = 0; s < 3; ++s) img.button_views[s] = set.variants[s].view;
+    for (int s = 0; s < 3; ++s) {
+        img.button_views[s] = set.variants[s].view;
+        img.button_array_views[s] = set.array_views[s];
+    }
     // Transition the original image to SHADER_READ_ONLY_OPTIMAL now so sampled_ready() never breaks render passes
     // when button_icons_view() substitutes an alternate view before sampled_view()'s own transition().
     transition(cb, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -479,7 +505,8 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
     std::lock_guard<std::mutex> lk(g_lock);
     for (auto& existing : g_sets) {
         if (existing.src_image == img.image) {
-            for (auto& v : existing.variants) destroy_img(v);
+            if (VkDevice d = vk_device()) p_vkDeviceWaitIdle(d);
+            destroy_variant_set(existing);
             existing = set;
             log("nvn/buttons: refreshed dynamic button atlas (%s %ux%u)", matched->name, matched->width, matched->height);
             return;
@@ -490,18 +517,18 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
         matched->name, matched->width, matched->height);
 }
 
-VkImageView button_icons_view(const GpuImage& img) {
+VkImageView button_icons_view(const GpuImage& img, VkImageViewType want_type) {
     if (!img.is_button_atlas) return VK_NULL_HANDLE;
     const int style = g_live_style.load(std::memory_order_relaxed);
     if (style < 2 || style > 4) return VK_NULL_HANDLE;  // 1 = original Nintendo atlas
-    return img.button_views[style - 2];
+    if (want_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) return img.button_array_views[style - 2];
+    if (want_type == VK_IMAGE_VIEW_TYPE_2D) return img.button_views[style - 2];
+    return VK_NULL_HANDLE;
 }
 
 void button_icons_release() {
     std::lock_guard<std::mutex> lk(g_lock);
-    for (auto& s : g_sets) {
-        for (auto& v : s.variants) destroy_img(v);
-    }
+    for (auto& s : g_sets) destroy_variant_set(s);
     g_sets.clear();
 }
 

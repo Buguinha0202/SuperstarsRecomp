@@ -121,6 +121,7 @@ void destroy(Twin& t) {
 }
 
 void copy(VkCommandBuffer cb, Twin& t, GpuImage& src) {
+    gpu_checkpoint(cb, "cmp_twin");
     // Everything that wrote the source is done before the copy reads it (it may already be in GENERAL: transition
     // would add no barrier then).
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -247,8 +248,10 @@ bool compare_twin_ready(const GpuImage& img) {
 VkImageView compare_twin_view(VkCommandBuffer cb, GpuImage& img, VkImageViewType type) {
     Twin& t = twins()[img.image];
     if (t.image.image && (t.image.width != img.width || t.image.height != img.height || t.image.levels != img.levels ||
-                          t.image.layers != img.layers))
+                          t.image.layers != img.layers)) {
+        if (VkDevice d = vk_device()) p_vkDeviceWaitIdle(d);
         destroy(t);  // the handle was reused for another image
+    }
     if (!t.image.image && !make(t, img)) {
         destroy(t);
         return VK_NULL_HANDLE;
@@ -265,6 +268,14 @@ VkImageView compare_twin_view(VkCommandBuffer cb, GpuImage& img, VkImageViewType
         if (p_vkCreateImageView(vk_device(), &vi, nullptr, &v) != VK_SUCCESS) v = VK_NULL_HANDLE;
     }
     return v;
+}
+
+void compare_twin_forget_image(VkImage image) {
+    auto& map = twins();
+    if (auto it = map.find(image); it != map.end()) {
+        destroy(it->second);
+        map.erase(it);
+    }
 }
 
 }  // namespace nx::nvn

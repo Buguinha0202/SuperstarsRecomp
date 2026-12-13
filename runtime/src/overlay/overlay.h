@@ -32,6 +32,7 @@ struct Host {
 bool enabled();  // NX_IMGUI_MENU, default on
 bool capturing_key();  // true while the Controls tab is waiting for a key press to bind
 void capture_pad_button(int slot, int physical_button);  // physical controller button press for Ryujinx-style mapper
+void update_slot_pad(int slot, uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry);
 int menu_language();  // selected launcher / in-game menu language, 0..12
 int game_language();  // selected game text language, 0..17
 void set_game_version(const std::string& version);

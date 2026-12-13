@@ -46,6 +46,7 @@ struct GpuImage {
     bool scale_rt = false;                 // cached is_rt flag when scale was validated
     bool is_button_atlas = false;          // true only for the 3 MPS BFFNT button icon sheets
     VkImageView button_views[3] = {};      // 0=Xbox, 1=PlayStation, 2=Keyboard
+    VkImageView button_array_views[3] = {};
 };
 
 struct GpuImageMemoryStats {
@@ -76,11 +77,13 @@ bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D ext
                 bool allow_temporal = true);
 GpuImage* fsr_output();  // the last upscaled image, for frame dumps with NX_DUMP_FSR=1 (else null)
 void fsr_release();      // the swapchain goes away
+void fsr_forget_image(VkImage image);
 // nvn_temporal.cpp: Temporal upscaling & Native AA (AMD FSR 3.1.4 + NVIDIA DLSS / DLAA).
 void temporal_set_depth(GpuImage* depth);
 bool temporal_upscale_record(VkCommandBuffer cb, int mode, float sharpness_stops, GpuImage& src, GpuImage& dst,
                              VkExtent2D extent, int32_t dx0, int32_t dy0, VkExtent2D fit);
 void temporal_release();
+void temporal_forget_image(const GpuImage& img);
 bool temporal_dlss_available();
 bool temporal_fsr3_available();
 // nvn_fxaa.cpp: Post-process anti-aliasing on the presented image (0 Off, 1 FXAA, 2 SMAA; NX_AA / NX_FXAA).
@@ -88,6 +91,7 @@ void set_fxaa(bool on);
 void set_aa_mode(int mode);
 GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src);  // the anti-aliased image, or null (off, or not RGBA8)
 void fxaa_release();
+void fxaa_forget_image(VkImage image);
 // nvn_framegen.cpp: 2x GPU optical-flow frame generation (60 FPS -> 120 FPS; NX_FRAME_GEN=0|1).
 // Uses a 3-frame GPU history ring (N-2/N-1/N) + dedicated 8.33 ms async half-frame presenter thread so the
 // interpolated mid-frame lands on the display exactly halfway between real frames without stalling the game thread.
@@ -100,13 +104,14 @@ bool frame_gen_begin_mid_cb(VkCommandBuffer& cb, VkFence& fence, VkSemaphore& ac
 void frame_gen_schedule_mid(uint64_t due_ns, void (*present_cb)());
 void frame_gen_cancel_pending();
 void frame_gen_release();
+void frame_gen_forget_image(VkImage image);
 bool precompile_shaders_now();
 
 // nvn_button_icons.cpp: live in-game Xbox / PlayStation / Keyboard button atlas replacement for MPS BFFNT sheets.
 void button_icons_begin_frame();
 void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
                             const uint8_t* linear_blocks, size_t linear_size);
-VkImageView button_icons_view(const GpuImage& img);
+VkImageView button_icons_view(const GpuImage& img, VkImageViewType want_type = VK_IMAGE_VIEW_TYPE_2D);
 void button_icons_release();
 // nvn_sampler.cpp: anisotropic filtering (0 the game's, 2..16) and texture MIP LOD sharpness (0..3); live.
 void set_anisotropy(int level);
@@ -156,6 +161,8 @@ bool vk_pipeline_cache_control();
 bool vk_robust_buffer_access2();
 uint64_t vk_robust_ubo_align();
 uint64_t vk_robust_ssbo_align();
+bool vk_bda();
+void gpu_track_buffer(const char* name, VkBuffer buf, uint64_t size);
 struct AdvancedBlendCaps {
     bool supported = false;
     uint32_t max_attachments = 0;
@@ -192,6 +199,7 @@ bool present_pass_targets(VkFormat format, const std::vector<VkImage>& images, V
                           VkSurfaceTransformFlagBitsKHR transform, bool force = false);
 bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop, uint32_t index);
 void present_pass_release();  // its views of the swapchain images, before the swapchain is destroyed
+void present_pass_forget_image(VkImage image);
 bool present_pass_failed();   // the pass could not be made: frames are blitted, upright
 GpuImage* present_pass_test_target();  // NX_PRESENT_TEST: an offscreen "display" for the pass (headless dumps)
 // nvn_bc.cpp: BC textures decoded on the CPU where the GPU has no textureCompressionBC (NX_FORCE_BC_DECODE=1 anyway).
@@ -235,6 +243,9 @@ VkDescriptorPool make_descriptor_pool();
 
 // A lost device or a submit running past 2 s: the process ends at once (docs/nvn/DEBUG.md #22).
 [[noreturn]] void gpu_hung(const char* why);
+extern bool g_gpu_checkpoints_on;
+inline bool gpu_checkpoints_on() { return g_gpu_checkpoints_on; }
+void gpu_checkpoint(VkCommandBuffer cb, const char* kind, const char* a = nullptr, const char* b = nullptr);
 
 // A compute shader's storage buffer, copied back to guest memory once the submit completed: (upload copy, guest
 // address, size).

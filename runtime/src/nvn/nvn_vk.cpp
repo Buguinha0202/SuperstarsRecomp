@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <atomic>
@@ -69,9 +70,17 @@ VkBool32 g_depth_clip_control = VK_FALSE;
 bool g_gpl = false, g_cache_control = false, g_fragment_interlock = false;  // vk_gpl(), vk_pipeline_cache_control(), vk_fragment_interlock()
 bool g_robust_buf2 = false;
 uint64_t g_robust_ubo_align = 256, g_robust_ssbo_align = 256;
+bool g_bda = false;
+struct TrackedBda {
+    std::string name;
+    uint64_t start = 0, end = 0;
+};
+std::mutex g_bda_lock;
+std::vector<TrackedBda> g_bda_buffers;
 AdvancedBlendCaps g_adv_blend{};
 VkPhysicalDeviceFeatures g_features{};  // the core features enabled (vk_features())
-VkDescriptorPool g_descriptors = VK_NULL_HANDLE;
+std::vector<VkDescriptorPool> g_descriptor_pools;
+size_t g_descriptor_pool_idx = 0;
 
 // The per-submit upload buffer (nvn_vk.h): one host-visible buffer, bump-allocated, reset at every submit.
 VkBuffer g_upload = VK_NULL_HANDLE;
@@ -86,17 +95,192 @@ PFN_vkCreateInstance p_create_instance = nullptr;
 PFN_vkEnumeratePhysicalDevices p_enum_physical = nullptr;
 PFN_vkCreateDevice p_create_device = nullptr;
 
+std::atomic<const char*> g_gpu_phase{"idle"};
+struct GpuPhaseScope {
+    const char* prev;
+    explicit GpuPhaseScope(const char* p) : prev(g_gpu_phase.exchange(p, std::memory_order_relaxed)) {}
+    ~GpuPhaseScope() { g_gpu_phase.store(prev, std::memory_order_relaxed); }
+};
+bool g_batch_open = false;
+uint32_t g_batch_submits = 0;
+
+#ifdef VK_EXT_DEVICE_FAULT_EXTENSION_NAME
+PFN_vkGetDeviceFaultInfoEXT p_vkGetDeviceFaultInfoEXT = nullptr;
+#endif
+#ifdef VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME
+PFN_vkCmdSetCheckpointNV p_vkCmdSetCheckpointNV = nullptr;
+PFN_vkGetQueueCheckpointDataNV p_vkGetQueueCheckpointDataNV = nullptr;
+#endif
+struct GpuCheckpointEntry {
+    uint32_t seq = 0;
+    const char* kind = "";
+    char a[20] = {};
+    char b[20] = {};
+};
+constexpr uint32_t kCheckpointRing = 16384;
+GpuCheckpointEntry g_checkpoints[kCheckpointRing]{};
+uint32_t g_checkpoint_seq = 0;
+
+bool gpu_checkpoints_wanted() {
+    auto on = [](const char* name) {
+        const char* v = std::getenv(name);
+        return v && v[0] && std::strcmp(v, "0") != 0;
+    };
+    return on("NX_GPU_CHECKPOINTS") || on("MPS_GPU_CHECKPOINTS");
+}
+
 }  // namespace
+
+bool g_gpu_checkpoints_on = false;
+
+void gpu_checkpoint(VkCommandBuffer cb, const char* kind, const char* a, const char* b) {
+#ifdef VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME
+    if (!g_gpu_checkpoints_on || !p_vkCmdSetCheckpointNV || !cb) return;
+    GpuCheckpointEntry& e = g_checkpoints[g_checkpoint_seq & (kCheckpointRing - 1u)];
+    e.seq = ++g_checkpoint_seq;
+    e.kind = kind ? kind : "";
+    std::snprintf(e.a, sizeof e.a, "%s", a ? a : "");
+    std::snprintf(e.b, sizeof e.b, "%s", b ? b : "");
+    p_vkCmdSetCheckpointNV(cb, &e);
+#else
+    (void)cb;
+    (void)kind;
+    (void)a;
+    (void)b;
+#endif
+}
 
 // A lost device means the GPU hung (a shader looping for ever): the process ends at once. Submitting more work, or
 // waiting, keeps the GPU stuck, and on macOS that froze WindowServer and restarted the machine.
 [[noreturn]] void gpu_hung(const char* why) {
+    std::string diag;
+    uint64_t fault_addr0 = 0;
+#ifdef VK_EXT_DEVICE_FAULT_EXTENSION_NAME
+    if (p_vkGetDeviceFaultInfoEXT && g_device) {
+        VkDeviceFaultCountsEXT counts{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
+        VkResult fr = p_vkGetDeviceFaultInfoEXT(g_device, &counts, nullptr);
+        if (fr == VK_SUCCESS || fr == VK_INCOMPLETE) {
+            std::vector<VkDeviceFaultAddressInfoEXT> addrs(counts.addressInfoCount);
+            std::vector<VkDeviceFaultVendorInfoEXT> vendors(counts.vendorInfoCount);
+            VkDeviceFaultInfoEXT info{VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT};
+            info.pAddressInfos = addrs.empty() ? nullptr : addrs.data();
+            info.pVendorInfos = vendors.empty() ? nullptr : vendors.data();
+            counts.vendorBinarySize = 0;
+            VkResult fr2 = p_vkGetDeviceFaultInfoEXT(g_device, &counts, &info);
+            if (fr2 == VK_SUCCESS || fr2 == VK_INCOMPLETE) {
+                if (!info.description[0]) {
+                    log("nvn/vk: device fault query: fr=%d fr2=%d addrs=%u vendors=%u bin=%llu", int(fr), int(fr2),
+                        counts.addressInfoCount, counts.vendorInfoCount, (unsigned long long)counts.vendorBinarySize);
+                }
+                log("nvn/vk: device fault: %s (addrs=%u, vendors=%u)", info.description,
+                    counts.addressInfoCount, counts.vendorInfoCount);
+                if (info.description[0]) {
+                    diag += "; fault=";
+                    diag += info.description;
+                }
+                for (uint32_t i = 0; i < counts.addressInfoCount; ++i) {
+                    log("nvn/vk: fault address[%u]: type=%d addr=0x%llx prec=%llu", i, int(addrs[i].addressType),
+                        (unsigned long long)addrs[i].reportedAddress, (unsigned long long)addrs[i].addressPrecision);
+                    if (i == 0) {
+                        fault_addr0 = addrs[i].reportedAddress;
+                        char abuf[64];
+                        std::snprintf(abuf, sizeof abuf, " addr[%d]=0x%llx", int(addrs[i].addressType),
+                                      (unsigned long long)addrs[i].reportedAddress);
+                        diag += abuf;
+                    }
+                }
+                for (uint32_t i = 0; i < counts.vendorInfoCount; ++i) {
+                    log("nvn/vk: fault vendor[%u]: %s code=0x%llx data=0x%llx", i, vendors[i].description,
+                        (unsigned long long)vendors[i].vendorFaultCode, (unsigned long long)vendors[i].vendorFaultData);
+                    if (i == 0) {
+                        char vbuf[96];
+                        std::snprintf(vbuf, sizeof vbuf, " vendor=0x%llx:%s",
+                                      (unsigned long long)vendors[i].vendorFaultCode, vendors[i].description);
+                        diag += vbuf;
+                    }
+                }
+            }
+        }
+    }
+#endif
+    uint32_t min_gpu_seq = 0;
+#ifdef VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME
+    if (p_vkGetQueueCheckpointDataNV && g_queue) {
+        uint32_t count = 0;
+        p_vkGetQueueCheckpointDataNV(g_queue, &count, nullptr);
+        if (count > 0) {
+            std::vector<VkCheckpointDataNV> ckpts(count, VkCheckpointDataNV{VK_STRUCTURE_TYPE_CHECKPOINT_DATA_NV});
+            p_vkGetQueueCheckpointDataNV(g_queue, &count, ckpts.data());
+            int shown = 0;
+            const uintptr_t base = reinterpret_cast<uintptr_t>(g_checkpoints);
+            const uintptr_t end = reinterpret_cast<uintptr_t>(g_checkpoints + kCheckpointRing);
+            for (uint32_t i = 0; i < count; ++i) {
+                const uintptr_t p = reinterpret_cast<uintptr_t>(ckpts[i].pCheckpointMarker);
+                if (p >= base && p < end && (p - base) % sizeof(GpuCheckpointEntry) == 0) {
+                    const auto* e = reinterpret_cast<const GpuCheckpointEntry*>(p);
+                    if (e->seq > 0 && (min_gpu_seq == 0 || e->seq < min_gpu_seq)) min_gpu_seq = e->seq;
+                    log("nvn/vk: checkpoint[%u]: stage=0x%x seq=%u kind=%s a=%s b=%s", i, uint32_t(ckpts[i].stage),
+                        e->seq, e->kind ? e->kind : "", e->a, e->b);
+                    if (shown < 2) {
+                        char cbuf[96];
+                        std::snprintf(cbuf, sizeof cbuf, "%s@0x%x:%s(%s,%s)", shown == 0 ? "; ckpt=" : ",",
+                                      uint32_t(ckpts[i].stage), e->kind ? e->kind : "", e->a, e->b);
+                        diag += cbuf;
+                        shown++;
+                    }
+                } else {
+                    log("nvn/vk: checkpoint[%u]: stage=0x%x marker=%p", i, uint32_t(ckpts[i].stage),
+                        ckpts[i].pCheckpointMarker);
+                }
+            }
+        }
+    }
+#endif
+    if (min_gpu_seq > 0) {
+        const uint32_t lo = min_gpu_seq > 8 ? min_gpu_seq - 8 : 1;
+        const uint32_t hi = std::min<uint32_t>(g_checkpoint_seq, min_gpu_seq + 12);
+        for (uint32_t s = lo; s <= hi; ++s) {
+            const GpuCheckpointEntry& e = g_checkpoints[(s - 1u) & (kCheckpointRing - 1u)];
+            if (e.seq == s) {
+                log("nvn/vk: ckpt_ctx: seq=%u kind=%s a=%s b=%s%s", e.seq, e.kind ? e.kind : "", e.a, e.b,
+                    s == min_gpu_seq ? " <<< GPU" : "");
+            }
+        }
+    }
+    {
+        const uint32_t total = g_checkpoint_seq;
+        const uint32_t n_recent = std::min<uint32_t>(total, 10u);
+        for (uint32_t k = n_recent; k > 0; --k) {
+            const GpuCheckpointEntry& e = g_checkpoints[(total - k) & (kCheckpointRing - 1u)];
+            log("nvn/vk: recent_ckpt[-%u]: seq=%u kind=%s a=%s b=%s", k, e.seq, e.kind ? e.kind : "", e.a, e.b);
+        }
+    }
+    if (g_bda) {
+        std::lock_guard lk(g_bda_lock);
+        for (const TrackedBda& b : g_bda_buffers) {
+            const char* hit = (fault_addr0 && fault_addr0 >= b.start && fault_addr0 < b.end) ? " <<< FAULT IN"
+                            : (fault_addr0 && fault_addr0 >= b.end && fault_addr0 < b.end + 0x100000) ? " <<< FAULT AFTER"
+                            : "";
+            log("nvn/vk: bda: %s [0x%llx .. 0x%llx) (%.2f MiB)%s", b.name.c_str(),
+                (unsigned long long)b.start, (unsigned long long)b.end,
+                double(b.end - b.start) / double(1ull << 20), hit);
+        }
+    }
     const GpuImageMemoryStats st = gpu_image_memory_stats();
     const uint64_t vram = gpu_vram_bytes();
-    log("nvn/vk: GPU hang (%s): images %.2f GiB (peak %.2f GiB, %llu live), GPU VRAM %.2f GiB — stopping", why,
-        double(st.live_bytes) / double(1ull << 30), double(st.peak_bytes) / double(1ull << 30),
-        (unsigned long long)st.live_allocations, double(vram) / double(1ull << 30));
-    std::fprintf(stderr, "nvn/vk: GPU hang (%s): stopping\n", why);
+    char msg[1024];
+    std::snprintf(msg, sizeof msg,
+                  "nvn/vk: GPU hang (%s, phase=%s): images %.2f GiB (peak %.2f GiB, %llu live), GPU VRAM %.2f GiB, "
+                  "batch=%u/%u, sets=%u, upload=%.2f MB%s — stopping",
+                  why, g_gpu_phase.load(std::memory_order_relaxed),
+                  double(st.live_bytes) / double(1ull << 30), double(st.peak_bytes) / double(1ull << 30),
+                  (unsigned long long)st.live_allocations, double(vram) / double(1ull << 30),
+                  g_batch_open ? 1u : 0u, g_batch_submits, frame_descriptor_sets_used(),
+                  double(frame_upload_used()) / 1e6, diag.c_str());
+    log("%s", msg);
+    crash_recovery::record_fatal(msg);
+    std::fprintf(stderr, "%s\n", msg);
+    std::fflush(stderr);
     _exit(4);
 }
 
@@ -251,6 +435,12 @@ bool init() {
                         has_extension(dext, "VK_EXT_fragment_shader_interlock");
     void** il_link = tail;
     if (il_ext) *tail = &fil, tail = &fil.pNext;
+#ifdef VK_EXT_DEVICE_FAULT_EXTENSION_NAME
+    VkPhysicalDeviceFaultFeaturesEXT ffault{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    const bool fault_ext = has_extension(dext, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    void** fault_link = tail;
+    if (fault_ext) *tail = &ffault, tail = &ffault.pNext;
+#endif
     // VK_EXT_graphics_pipeline_library (nvn_pipeline.cpp): last in the chain, so it can be unlinked again when unused.
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT fgpl{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
@@ -266,10 +456,32 @@ bool init() {
         dexts.push_back("VK_EXT_fragment_shader_interlock");
     } else if (il_ext) {
         *il_link = fil.pNext;
+#ifdef VK_EXT_DEVICE_FAULT_EXTENSION_NAME
+        if (fault_link == &fil.pNext) fault_link = il_link;
+#endif
         if (gpl_link == &fil.pNext) gpl_link = il_link;
         if (tail == &fil.pNext) tail = il_link;
     }
+#ifdef VK_EXT_DEVICE_FAULT_EXTENSION_NAME
+    bool fault_enabled = false;
+    if (fault_ext && ffault.deviceFault) {
+        ffault.deviceFaultVendorBinary = VK_FALSE;
+        dexts.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+        fault_enabled = true;
+    } else if (fault_ext) {
+        *fault_link = ffault.pNext;
+        if (gpl_link == &ffault.pNext) gpl_link = fault_link;
+        if (tail == &ffault.pNext) tail = fault_link;
+    }
+#endif
+    const bool nv_ckpt_wanted = gpu_checkpoints_wanted();
+#ifdef VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME
+    const bool nv_ckpt_ext =
+        nv_ckpt_wanted && has_extension(dext, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+    if (nv_ckpt_ext) dexts.push_back(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+#endif
     log("nvn/vk: VK_EXT_fragment_shader_interlock %s", g_fragment_interlock ? "active (pixel interlock)" : "off");
+    std::string driver_desc;
     {
         // NX_GPL=0: off; NX_GPL=1: on (even without fast linking); default: on with graphicsPipelineLibrary and
         // fast linking (without it a link may cost a compile, and the old path is no worse), except on AMD's
@@ -289,11 +501,37 @@ bool init() {
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &pdrv};
         if (!(gpl_ext && fgpl.graphicsPipelineLibrary)) pdrv.pNext = nullptr;
         p_vkGetPhysicalDeviceProperties2(g_physical, &p2);
+        {
+            auto trim_str = [](const char* s, size_t max_len) {
+                size_t len = 0;
+                while (len < max_len && s[len]) ++len;
+                while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) --len;
+                return std::string(s, len);
+            };
+            const std::string dname = trim_str(pdrv.driverName, sizeof pdrv.driverName);
+            const std::string dinfo = trim_str(pdrv.driverInfo, sizeof pdrv.driverInfo);
+            if (!dname.empty() && !dinfo.empty())
+                driver_desc = dname + " " + dinfo;
+            else if (!dname.empty() || !dinfo.empty())
+                driver_desc = dname.empty() ? dinfo : dname;
+            else {
+                char hex[32];
+                std::snprintf(hex, sizeof hex, "0x%x", props.driverVersion);
+                driver_desc = hex;
+            }
+        }
         const bool amd = p2.properties.vendorID == 0x1002;
         const bool wanted = e ? e[0] != '0' : !amd;
         const bool forced = e && e[0] == '1';
         g_gpl = wanted && gpl_ext && fgpl.graphicsPipelineLibrary && f13.dynamicRendering &&
                 (pgpl.graphicsPipelineLibraryFastLinking || forced);
+        {
+            char extra[64];
+            std::snprintf(extra, sizeof extra, " (Vk %u.%u, GPL=%d, pipelined=%d)",
+                          VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
+                          g_gpl ? 1 : 0, pipelined() ? 1 : 0);
+            driver_desc += extra;
+        }
         g_cache_control = f13.pipelineCreationCacheControl;
         log("nvn/vk: graphics pipeline library: extension %u, feature %u, fast linking %u, independent "
             "interpolation %u: %s; pipelineCreationCacheControl %u",
@@ -315,13 +553,32 @@ bool init() {
         if (has_extension(dext, ext)) dexts.push_back(ext);
     }
     // Of 1.1 and 1.2, only what the translated shaders, samplers, and temporal upscalers use:
-    // shaderDrawParameters, samplerMirrorClampToEdge, plus float16/16bit storage/BDA for DLSS/FSR3 when supported.
+    // shaderDrawParameters, samplerMirrorClampToEdge, descriptor indexing / non-uniform indexing, plus
+    // float16/16bit storage/BDA for DLSS/FSR3 when supported.
     VkBool32 mirror_clamp = f12.samplerMirrorClampToEdge, draw_params = f11.shaderDrawParameters;
     VkBool32 shader_f16 = f12.shaderFloat16, bda = f12.bufferDeviceAddress, s16 = f11.storageBuffer16BitAccess;
+    VkBool32 di = f12.descriptorIndexing;
+    VkBool32 di_ia = f12.shaderInputAttachmentArrayDynamicIndexing;
+    VkBool32 di_utb = f12.shaderUniformTexelBufferArrayDynamicIndexing;
+    VkBool32 di_stb = f12.shaderStorageTexelBufferArrayDynamicIndexing;
+    VkBool32 di_ub_nu = f12.shaderUniformBufferArrayNonUniformIndexing;
+    VkBool32 di_si_nu = f12.shaderSampledImageArrayNonUniformIndexing;
+    VkBool32 di_sb_nu = f12.shaderStorageBufferArrayNonUniformIndexing;
+    VkBool32 di_im_nu = f12.shaderStorageImageArrayNonUniformIndexing;
+    VkBool32 di_rt = f12.runtimeDescriptorArray;
     f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, f12.pNext};
     f12.samplerMirrorClampToEdge = mirror_clamp;
     f12.shaderFloat16 = shader_f16;
     f12.bufferDeviceAddress = bda;
+    f12.descriptorIndexing = di;
+    f12.shaderInputAttachmentArrayDynamicIndexing = di_ia;
+    f12.shaderUniformTexelBufferArrayDynamicIndexing = di_utb;
+    f12.shaderStorageTexelBufferArrayDynamicIndexing = di_stb;
+    f12.shaderUniformBufferArrayNonUniformIndexing = di_ub_nu;
+    f12.shaderSampledImageArrayNonUniformIndexing = di_si_nu;
+    f12.shaderStorageBufferArrayNonUniformIndexing = di_sb_nu;
+    f12.shaderStorageImageArrayNonUniformIndexing = di_im_nu;
+    f12.runtimeDescriptorArray = di_rt;
     f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, f11.pNext};
     f11.shaderDrawParameters = draw_params;
     f11.storageBuffer16BitAccess = s16;
@@ -384,7 +641,34 @@ bool init() {
     dci.ppEnabledExtensionNames = dexts.data();
     dci.pNext = &features;
     if (!check(p_create_device(g_physical, &dci, nullptr, &g_device), "vkCreateDevice")) return false;
+    g_bda = (bda != VK_FALSE) && (p_vkGetBufferDeviceAddress != nullptr);
     p_vkGetDeviceQueue(g_device, g_family, 0, &g_queue);
+    {
+        auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_gdpa);
+#ifdef VK_EXT_DEVICE_FAULT_EXTENSION_NAME
+        p_vkGetDeviceFaultInfoEXT =
+            (fault_enabled && gdpa) ? reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(gdpa(g_device, "vkGetDeviceFaultInfoEXT")) : nullptr;
+#endif
+#ifdef VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME
+        p_vkCmdSetCheckpointNV =
+            (nv_ckpt_ext && gdpa) ? reinterpret_cast<PFN_vkCmdSetCheckpointNV>(gdpa(g_device, "vkCmdSetCheckpointNV")) : nullptr;
+        p_vkGetQueueCheckpointDataNV =
+            (nv_ckpt_ext && gdpa) ? reinterpret_cast<PFN_vkGetQueueCheckpointDataNV>(gdpa(g_device, "vkGetQueueCheckpointDataNV")) : nullptr;
+        g_gpu_checkpoints_on = (p_vkCmdSetCheckpointNV != nullptr && p_vkGetQueueCheckpointDataNV != nullptr);
+#else
+        g_gpu_checkpoints_on = false;
+#endif
+        const int fault_ok =
+#ifdef VK_EXT_DEVICE_FAULT_EXTENSION_NAME
+            p_vkGetDeviceFaultInfoEXT ? 1 : 0;
+#else
+            0;
+#endif
+        log("nvn/vk: hang diagnostics: device_fault=%d, nv_checkpoints=%d (%s)", fault_ok,
+            g_gpu_checkpoints_on ? 1 : 0,
+            g_gpu_checkpoints_on ? "enabled"
+                                 : (nv_ckpt_wanted ? "unsupported" : "off; set NX_GPU_CHECKPOINTS=1"));
+    }
 
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -410,11 +694,11 @@ bool init() {
 #endif
     if (async_gpu())
         frame_init(g_pool, g_family, g_upload, g_upload_ptr, g_upload_size);  // the upload buffer: the slots' ring
-    else
-        g_descriptors = make_descriptor_pool();
+    else if (VkDescriptorPool p = make_descriptor_pool())
+        g_descriptor_pools.push_back(p);
     log("nvn/vk: %s, Vulkan %u.%u, queue family %u", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
         VK_API_VERSION_MINOR(props.apiVersion), g_family);
-    crash_recovery::set_gpu_name(props.deviceName);
+    crash_recovery::set_gpu_info(props.deviceName, driver_desc.c_str());
     g_failed = false;
     g_ready = true;
     return true;
@@ -635,6 +919,16 @@ bool vk_pipeline_cache_control() { return g_cache_control; }
 bool vk_robust_buffer_access2() { return g_robust_buf2; }
 uint64_t vk_robust_ubo_align() { return g_robust_ubo_align; }
 uint64_t vk_robust_ssbo_align() { return g_robust_ssbo_align; }
+bool vk_bda() { return g_bda; }
+void gpu_track_buffer(const char* name, VkBuffer buf, uint64_t size) {
+    if (!g_bda || !g_device || !buf || !size || !p_vkGetBufferDeviceAddress) return;
+    VkBufferDeviceAddressInfo ai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    ai.buffer = buf;
+    uint64_t va = p_vkGetBufferDeviceAddress(g_device, &ai);
+    if (!va) return;
+    std::lock_guard lk(g_bda_lock);
+    g_bda_buffers.push_back({name ? name : "buf", va, va + size});
+}
 const AdvancedBlendCaps& vk_advanced_blend() { return g_adv_blend; }
 const VkPhysicalDeviceFeatures& vk_features() { return g_features; }
 
@@ -668,12 +962,40 @@ Upload upload(const void* data, uint64_t size, uint64_t align) {
 
 VkDescriptorSet descriptor_set(VkDescriptorSetLayout layout) {
     if (async_gpu()) return frame_descriptor_set(layout);
+    if (g_descriptor_pools.empty()) {
+        if (VkDescriptorPool p = make_descriptor_pool())
+            g_descriptor_pools.push_back(p);
+        else
+            return VK_NULL_HANDLE;
+    }
+    if (g_descriptor_pool_idx >= g_descriptor_pools.size()) g_descriptor_pool_idx = 0;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    ai.descriptorPool = g_descriptors;
+    ai.descriptorPool = g_descriptor_pools[g_descriptor_pool_idx];
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &layout;
     VkDescriptorSet set = VK_NULL_HANDLE;
-    if (p_vkAllocateDescriptorSets(g_device, &ai, &set) != VK_SUCCESS) log("nvn/vk: descriptor pool exhausted");
+    VkResult r = p_vkAllocateDescriptorSets(g_device, &ai, &set);
+    if (r == VK_ERROR_OUT_OF_POOL_MEMORY || r == VK_ERROR_FRAGMENTED_POOL) {
+        g_descriptor_pool_idx++;
+        if (g_descriptor_pool_idx >= g_descriptor_pools.size()) {
+            if (VkDescriptorPool extra = make_descriptor_pool()) {
+                g_descriptor_pools.push_back(extra);
+                log("nvn/vk: descriptor pool grew to %zu pools", g_descriptor_pools.size());
+            }
+        }
+        if (g_descriptor_pool_idx < g_descriptor_pools.size()) {
+            ai.descriptorPool = g_descriptor_pools[g_descriptor_pool_idx];
+            set = VK_NULL_HANDLE;
+            r = p_vkAllocateDescriptorSets(g_device, &ai, &set);
+        }
+    }
+    if (r != VK_SUCCESS) {
+        static uint64_t exh = 0;
+        const uint64_t n = ++exh;
+        if (n <= 8 || (n & 1023) == 0)
+            log("nvn/vk: descriptor pool exhausted (%d, count=%llu)", int(r), (unsigned long long)n);
+        return VK_NULL_HANDLE;
+    }
     return set;
 }
 
@@ -682,7 +1004,7 @@ VkDescriptorPool make_descriptor_pool() {
                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16384},
                                     {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 65536},
                                     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 262144},
-                                    {VK_DESCRIPTOR_TYPE_SAMPLER, 65536},
+                                    {VK_DESCRIPTOR_TYPE_SAMPLER, 262144},
                                     {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4096},
                                     {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1024},
                                     {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1024},
@@ -701,15 +1023,19 @@ namespace {
 void make_upload_buffer(uint64_t size) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = size;
-    bi.usage = kUploadUsage;
+    bi.usage = kUploadUsage | (g_bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
     p_vkCreateBuffer(g_device, &bi, nullptr, &g_upload);
     VkMemoryRequirements req{};
     p_vkGetBufferMemoryRequirements(g_device, g_upload, &req);
+    VkMemoryAllocateFlagsInfo mafi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+    mafi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    if (g_bda) ai.pNext = &mafi;
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = upload_memory_type(req.memoryTypeBits);  // nvn_caps.cpp (NX_RING_CACHED)
     p_vkAllocateMemory(g_device, &ai, nullptr, &g_upload_memory);
     p_vkBindBufferMemory(g_device, g_upload, g_upload_memory, 0);
+    gpu_track_buffer("upload_ring", g_upload, size);
     void* p = nullptr;
     p_vkMapMemory(g_device, g_upload_memory, 0, VK_WHOLE_SIZE, 0, &p);
     g_upload_ptr = static_cast<uint8_t*>(p);
@@ -800,8 +1126,6 @@ uint64_t draw_take_dump_request();          // nvn_draw.cpp
 
 namespace {
 std::shared_ptr<const DeferredValues> g_deferred;  // the submit being replayed (replay thread only)
-bool g_batch_open = false;
-uint32_t g_batch_submits = 0;
 
 bool coalesce_submits() {
     static const bool enabled = [] {
@@ -851,7 +1175,9 @@ void gpu_flush(bool wait) {
 }
 
 void gpu_sync_and_trim() {
+    worker_finish();
     std::lock_guard lk(g_gpu);
+    GpuPhaseScope phase("gpu_sync_and_trim");
     if (!g_device) return;
     gpu_flush_locked(true, false);
     if (async_gpu()) frame_wait_all();
@@ -860,8 +1186,9 @@ void gpu_sync_and_trim() {
 }
 
 void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_ptr<const DeferredValues> deferred) {
-    g_deferred = std::move(deferred);
     std::lock_guard lk(g_gpu);
+    GpuPhaseScope phase("gpu_submit");
+    g_deferred = std::move(deferred);
     uint64_t t_in = plat::monotonic_ns();
     const FrameTimes f_in = frame_times();
     uint64_t lists_epoch = 0;
@@ -929,7 +1256,9 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
     bool async = async_gpu();
     if (!async) {  // the previous submit was waited for: all of it is free
         free_retired_images(UINT64_MAX);
-        p_vkResetDescriptorPool(g_device, g_descriptors, 0);
+        for (VkDescriptorPool p : g_descriptor_pools)
+            if (p) p_vkResetDescriptorPool(g_device, p, 0);
+        g_descriptor_pool_idx = 0;
         g_upload_used = 0;
     } else if (pipelined()) {  // what the retired submits were the last to use (they free nothing themselves)
         free_retired_images(frame_completed());
@@ -1023,6 +1352,7 @@ static bool swapchain_needs_remake(VkResult r) {
 // A frame of the overlay alone: a cleared swapchain image with the overlay on top (the compile screen, the launcher).
 // The caller holds the GPU lock.
 static void present_overlay_frame() {
+    GpuPhaseScope phase("present_overlay");
     gpu_flush_locked(false, true);
     static const bool headless_present = std::getenv("NX_HEADLESS_PRESENT") != nullptr;
     if ((plat::headless() && !headless_present) || plat::window_minimized()) return;
@@ -1131,6 +1461,7 @@ int32_t g_fg_crop[4] = {};
 
 void present_framegen_mid() {
     std::lock_guard lk(g_gpu);
+    GpuPhaseScope phase("framegen_mid");
     if (!frame_gen_ready() || !g_device || !g_swapchain || g_sc_hdr || plat::window_minimized() || plat::headless())
         return;
     VkCommandBuffer cb = VK_NULL_HANDLE;
@@ -1228,6 +1559,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     if (!prio_set) plat::set_thread_high_priority(), prio_set = true;
     plat::perf_hint_thread();  // the thread that presents takes part in the frame (perf_hint.cpp)
     std::lock_guard lk(g_gpu);
+    GpuPhaseScope phase("gpu_present");
     frame_gen_cancel_pending();
     button_icons_begin_frame();
     gpu_flush_locked(false, true);
@@ -1289,6 +1621,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
         return;
     }
     if (!check(r, "vkAcquireNextImageKHR") || !begin()) return;
+    gpu_checkpoint(g_cb, "present_begin");
     GpuImage* src = image_of(texture);
     GpuImage swap_dst;
     swap_dst.image = g_sc_images[index];
@@ -1308,6 +1641,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     }
     // FXAA / SMAA 1x first when on (nvn_fxaa.cpp): runs before both the present pass and upscaling so anti-aliasing
     // works consistently across Bilinear, FSR 1, NIS, CAS, and 4-tap supersampling downsampling.
+    if (src) gpu_checkpoint(g_cb, "present_fxaa");
     GpuImage* in = src ? fxaa_record(g_cb, *src) : nullptr;
     if (!in) in = src;
     // 2x Async GPU Optical-Flow Frame Generation (Lossless-Scaling style 1-frame ring):
@@ -1319,9 +1653,11 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
         g_fg_has_crop = crop != nullptr;
         if (crop) std::memcpy(g_fg_crop, crop, sizeof g_fg_crop);
     }
+    if (in) gpu_checkpoint(g_cb, "present_pass");
     bool drawn = in && (!fsr_active() || present_pass_wanted()) && !frame_gen_active() &&
                  present_pass_record(g_cb, *in, crop, index);  // nvn_present.cpp: leaves dst PRESENT_SRC
 
+    if (in && !drawn) gpu_checkpoint(g_cb, "present_fsr");
     const bool upscaled = in && !drawn && fsr_record(g_cb, *in, dst, g_sc_extent, crop);
     // vkCmdBlitImage from an _SRGB window texture (e.g. NVN_FORMAT_RGBA8_SRGB) into a _UNORM swapchain decodes
     // sRGB->linear and writes linear values to a display that expects sRGB, crushing shadows/midtones (double gamma).
@@ -1339,6 +1675,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
                     downsampling ? "4-tap supersampling" : "UNORM-view sRGB", in->width, in->height,
                     int(in->format), g_sc_extent.width, g_sc_extent.height, int(g_sc_format));
         }
+        gpu_checkpoint(g_cb, "present_pass");
         drawn = present_pass_record(g_cb, *in, crop, index);
     }
     if (in && !drawn && !upscaled) transition(g_cb, *in, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -1381,6 +1718,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.dstOffsets[0] = {dx0, dy0, 0};
         blit.dstOffsets[1] = {dx1, dy1, 1};
+        gpu_checkpoint(g_cb, "present_blit");
         p_vkCmdBlitImage(g_cb, in->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
     }
@@ -1389,6 +1727,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
         if (!hdr_record(g_cb, index)) transition(g_cb, swap_dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);  // with the overlay
     } else {
         if (!drawn) transition(g_cb, dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        gpu_checkpoint(g_cb, "present_overlay");
         overlay::record(g_cb, index, g_sc_images, g_sc_format, g_sc_extent);  // the F1 menu and metrics (overlay/)
     }
     static uint64_t presents = 0;
@@ -1419,6 +1758,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     // still waited on it (VUID-vkQueueSubmit-pSignalSemaphores-00067). NX_SHARED_PRESENT_SEMAPHORE=1: as before.
     static const bool shared_sem = std::getenv("NX_SHARED_PRESENT_SEMAPHORE") != nullptr;
     VkSemaphore rendered = async_gpu() || !shared_sem ? frame_rendered_semaphore(index) : g_rendered;
+    gpu_checkpoint(g_cb, "present_end");
     if (async_gpu())  // the blit's fence is not waited for (vkQueuePresentKHR waits on `rendered`); a dumped frame is
         frame_submit(acquired, rendered, {}, dump);
     else
@@ -1434,6 +1774,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     pi.pSwapchains = &g_swapchain;
     pi.pImageIndices = &index;
     r = p_vkQueuePresentKHR(g_queue, &pi);
+    if (r == VK_ERROR_DEVICE_LOST) gpu_hung("vkQueuePresentKHR");
     plat::frame_presented();  // cores, CPU time, present intervals (frame_stats.cpp)
     if (frame_gen_ready() && !hdr_dst && !swapchain_needs_remake(r)) {
         frame_gen_schedule_mid(plat::monotonic_ns() + 8'333'333ull, present_framegen_mid);

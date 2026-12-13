@@ -757,7 +757,7 @@ bool dispatch_dlss(VkCommandBuffer cb, GpuImage& src, GpuImage& depth, GpuImage&
 void drop_temporal_images() {
     VkDevice d = vk_device();
     for (auto& [k, v] : g_unorm_views)
-        if (d && v) p_vkDestroyImageView(d, v, nullptr);
+        if (d && v && v != k.second) p_vkDestroyImageView(d, v, nullptr);
     g_unorm_views.clear();
     drop_img(g_prev_color);
     drop_img(g_flow);
@@ -898,6 +898,18 @@ bool temporal_upscale_record(VkCommandBuffer cb, int mode, float sharpness_stops
             src.width, src.height, extent.width, extent.height);
     }
     return true;
+}
+
+void temporal_forget_image(const GpuImage& img) {
+    GpuImage* expected = const_cast<GpuImage*>(&img);
+    g_depth_hint.compare_exchange_strong(expected, nullptr, std::memory_order_relaxed);
+    if (!img.image || g_unorm_views.empty()) return;
+    VkDevice d = vk_device();
+    for (auto it = g_unorm_views.lower_bound({img.image, VK_NULL_HANDLE});
+         it != g_unorm_views.end() && it->first.first == img.image;) {
+        if (d && it->second && it->second != it->first.second) p_vkDestroyImageView(d, it->second, nullptr);
+        it = g_unorm_views.erase(it);
+    }
 }
 
 void temporal_release() {

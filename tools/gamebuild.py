@@ -10,6 +10,7 @@ Nothing of the game ships with the release: this is how the player's own files b
     gamebuild.py id                                                      the id of this build kit
 """
 import argparse
+import collections
 import concurrent.futures
 import glob
 import hashlib
@@ -48,12 +49,17 @@ ROMFS_HSBD01_BUILD_IDS = {
 WARN = ["-Wno-unused-label", "-Wno-unused-value", "-Wno-parentheses-equality", "-Wno-unused-variable",
         "-Wno-unused-but-set-variable", "-Wno-constant-logical-operand", "-Wno-unused-function"]
 if WIN:
-    CXXFLAGS = ["-O2", "-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v3", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"]
+    BASE_CXXFLAGS = ["-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v2", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"]
     LDFLAGS = ["-shared"]
 else:
-    CXXFLAGS = ["-O2", "-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v3", "-fPIC", "-fvisibility=hidden",
-                "-fno-semantic-interposition"]
+    BASE_CXXFLAGS = ["-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v2", "-fPIC", "-fvisibility=hidden",
+                     "-fno-semantic-interposition"]
     LDFLAGS = ["-shared", "-Wl,-Bsymbolic", "-Wl,--no-undefined"]
+OPT_MAIN = ["-O2", "-fno-slp-vectorize", "-fno-vectorize"]
+OPT_O1 = ["-O1"]
+OPT_O0 = ["-O0"]
+CXXFLAGS = OPT_MAIN + BASE_CXXFLAGS
+GAMEBUILD_INSNS_PER_FILE = 32000
 EXIT_NEEDS_BUILD = 10
 NRO_BATCH_SIZE = 27
 
@@ -76,12 +82,18 @@ class Kit:
         extra = []
         if not WIN and os.path.isdir(self.sysroot) and self.cxx and self.cxx.startswith(os.path.join(HERE, "toolchain")):
             extra = [f"--sysroot={self.sysroot}", f"--gcc-toolchain={self.sysroot}/usr"]
-        self.cxxflags = CXXFLAGS + extra
+        self.cxxflags = BASE_CXXFLAGS + extra
         use_lld = bool(extra)
+        self.is_msvc = False
         if WIN and self.cxx:
             cxx_dir = os.path.dirname(self.cxx)
             if os.path.isfile(os.path.join(cxx_dir, "lld-link.exe")) or os.path.isfile(os.path.join(cxx_dir, "ld.lld.exe")):
                 use_lld = True
+            try:
+                triple = subprocess.run([self.cxx, "-dumpmachine"], capture_output=True, text=True, timeout=15).stdout.strip().lower()
+                self.is_msvc = "msvc" in triple
+            except OSError:
+                pass
         self.ldflags = LDFLAGS + extra + (["-fuse-ld=lld"] if use_lld else [])
 
     def find_compiler(self):
@@ -114,7 +126,8 @@ class Kit:
             h.update(os.path.basename(f).encode() + b"\0")
             with open(f, "rb") as fh:
                 h.update(fh.read().replace(b"\r\n", b"\n"))
-        h.update(" ".join(CXXFLAGS + ["|"] + LDFLAGS).encode())
+        flags_sig = BASE_CXXFLAGS + ["|"] + OPT_MAIN + ["|"] + OPT_O1 + ["|"] + OPT_O0 + ["|"] + LDFLAGS + [str(GAMEBUILD_INSNS_PER_FILE)]
+        h.update(" ".join(flags_sig).encode())
         h.update(self.compiler_version().encode())
         h.update(LIB.encode())
         return h.hexdigest()[:32]
@@ -265,53 +278,182 @@ def why_build(kit, exefs, game_dir, romfs=None):
     return None
 
 
-def recompile_exefs(kit, exefs, gen, jobs, done_before, share):
-    env = dict(os.environ, PYTHONPATH=kit.root + os.pathsep + os.environ.get("PYTHONPATH", ""))
-    env.pop("NX_TRACE_SP", None)
+def lift_all(kit, exefs, nro_items, gen, jobs, done_before, share):
+    """Lift ExeFS modules + optional NRO modules using one persistent ProcessPoolExecutor."""
+    if kit.root not in sys.path:
+        sys.path.insert(0, kit.root)
+    import recomp.recompiler as rr
+
     os.makedirs(gen, exist_ok=True)
-    weights = {"main": 0.48, "subsdk0": 0.14, "subsdk1": 0.12, "sdk": 0.26}
-    prog_lock = __import__("threading").Lock()
-    mod_frac = {name: 0.0 for name, _ in MODULES}
+    exefs_args = [
+        (kit.root, os.path.join(exefs, name), os.path.join(gen, name), name, base, GAMEBUILD_INSNS_PER_FILE)
+        for name, base in MODULES
+    ]
+    # Largest NROs first for better load balancing
+    nro_sorted = sorted(nro_items, key=lambda x: os.path.getsize(x[1]), reverse=True)
+    nro_args = [
+        (kit.root, stem, nro_path, os.path.join(gen, "nros", stem), GAMEBUILD_INSNS_PER_FILE)
+        for stem, nro_path in nro_sorted
+    ]
 
-    def run_mod(item):
-        name, base = item
-        cmd = [sys.executable, "-u", "-m", "recomp", os.path.join(exefs, name), os.path.join(gen, name),
-               "--name", name, "--base", base]
-        p = subprocess.Popen(cmd, cwd=kit.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        log = []
-        for line in p.stdout:
-            log.append(line)
-            m = re.search(r"emitted (\d+)/(\d+)", line)
-            if m:
-                with prog_lock:
-                    mod_frac[name] = int(m.group(1)) / max(1, int(m.group(2)))
-                    total_frac = sum(weights.get(k, 0.25) * v for k, v in mod_frac.items())
-                    progress(done_before + share * total_frac, f"Recompiling ExeFS ({name})")
-        if p.wait():
-            return name, "".join(log[-40:])
-        with prog_lock:
-            mod_frac[name] = 1.0
-            total_frac = sum(weights.get(k, 0.25) * v for k, v in mod_frac.items())
-            progress(done_before + share * total_frac, f"Recompiled {name}")
-        return name, None
+    exefs_frac = 0.45 if nro_args else 1.0
+    total_nros = len(nro_args)
+    progress(done_before, "Analyzing & recompiling ExeFS")
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(MODULES), max(1, jobs))) as pool:
-        for name, err in pool.map(run_mod, MODULES):
-            if err:
-                sys.stderr.write(err)
-                raise SystemExit(f"error: recompiling {name} failed")
+    if jobs <= 1:
+        for idx, ea in enumerate(exefs_args):
+            info = rr.worker_analyze_exefs(ea)
+            handled = 0
+            unhandled = collections.Counter()
+            for t in info["chunk_tasks"]:
+                _, _, h, uh = rr.emit_chunk_task(t)
+                handled += h
+                unhandled.update(uh)
+            rr.finalize_module_report(
+                info["out_dir"], info["files"], info["num_funcs"], info["num_jt"],
+                info["num_unresolved_br"], handled, unhandled
+            )
+            progress(done_before + share * exefs_frac * (idx + 1) / len(exefs_args),
+                     f"Recompiled {info['name']}")
+        for idx, na in enumerate(nro_args, 1):
+            rr.worker_lift_nro(na)
+            if idx % 5 == 0 or idx == total_nros:
+                progress(done_before + share * (exefs_frac + (1.0 - exefs_frac) * idx / max(1, total_nros)),
+                         f"Recompiling NRO modules ({idx} of {total_nros})")
+        return
+
+    with concurrent.futures.ProcessPoolExecutor(
+        max_workers=max(1, jobs),
+        initializer=rr.init_lift_worker,
+        initargs=(kit.root,),
+    ) as pool:
+        mod_state = {}
+        chunk_futs = {}
+        analyze_futs = {pool.submit(rr.worker_analyze_exefs, ea): ea[3] for ea in exefs_args}
+        total_chunks_est = 0
+        done_chunks = 0
+
+        for af in concurrent.futures.as_completed(analyze_futs):
+            info = af.result()
+            mod_name = info["name"]
+            tasks = info["chunk_tasks"]
+            mod_state[mod_name] = {
+                "info": info,
+                "remaining": len(tasks),
+                "handled": 0,
+                "unhandled": collections.Counter(),
+            }
+            total_chunks_est += len(tasks)
+            if not tasks:
+                rr.finalize_module_report(
+                    info["out_dir"], info["files"], info["num_funcs"], info["num_jt"],
+                    info["num_unresolved_br"], 0, collections.Counter()
+                )
+            else:
+                for t in tasks:
+                    cf = pool.submit(rr.emit_chunk_task, t)
+                    chunk_futs[cf] = mod_name
+
+        # Submit NROs right after all ExeFS chunks are queued so main gets maximum concurrency first
+        nro_futs = {pool.submit(rr.worker_lift_nro, na): na[1] for na in nro_args}
+        done_nros = 0
+        pending = set(chunk_futs.keys()) | set(nro_futs.keys())
+
+        while pending:
+            done_set, pending = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+            for fut in done_set:
+                if fut in chunk_futs:
+                    mod_name = chunk_futs.pop(fut)
+                    _, _, h, uh = fut.result()
+                    st = mod_state[mod_name]
+                    st["handled"] += h
+                    st["unhandled"].update(uh)
+                    st["remaining"] -= 1
+                    done_chunks += 1
+                    if st["remaining"] == 0:
+                        info = st["info"]
+                        rr.finalize_module_report(
+                            info["out_dir"], info["files"], info["num_funcs"], info["num_jt"],
+                            info["num_unresolved_br"], st["handled"], st["unhandled"]
+                        )
+                    if done_chunks % 8 == 0 or done_chunks == total_chunks_est:
+                        f_ex = done_chunks / max(1, total_chunks_est)
+                        f_nr = done_nros / max(1, total_nros) if total_nros else 0.0
+                        frac = exefs_frac * f_ex + (1.0 - exefs_frac) * f_nr
+                        progress(done_before + share * frac, f"Recompiling ExeFS ({done_chunks} of {total_chunks_est})")
+                else:
+                    nro_futs.pop(fut)
+                    fut.result()
+                    done_nros += 1
+                    if done_nros % 5 == 0 or done_nros == total_nros:
+                        f_ex = done_chunks / max(1, total_chunks_est)
+                        f_nr = done_nros / max(1, total_nros)
+                        frac = exefs_frac * f_ex + (1.0 - exefs_frac) * f_nr
+                        progress(done_before + share * frac, f"Recompiling NRO modules ({done_nros} of {total_nros})")
+
+
+def build_pchs(kit, work, profiles, jobs):
+    """Build one precompiled header for <nx/cpu.h> per compiler optimization profile."""
+    pch_dir = os.path.join(work, "pch")
+    os.makedirs(pch_dir, exist_ok=True)
+    pch_hdr = os.path.join(pch_dir, "pch_cpu.hpp")
+    cpu_h = os.path.join(kit.include, "nx", "cpu.h")
+    content = "#include <nx/cpu.h>\n"
+    try:
+        old = open(pch_hdr, "r", encoding="utf-8").read()
+    except OSError:
+        old = ""
+    if old != content:
+        with open(pch_hdr, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+
+    hdr_mtime = max(os.path.getmtime(pch_hdr), os.path.getmtime(cpu_h))
+    to_build = []
+    out = {}
+    for pname, opt_flags in profiles.items():
+        pch_path = os.path.join(pch_dir, f"cpu_{pname}.pch")
+        out[pname] = (opt_flags, pch_path)
+        if not os.path.isfile(pch_path) or os.path.getmtime(pch_path) < hdr_mtime:
+            to_build.append((pname, opt_flags, pch_path))
+
+    if to_build:
+        def build_one(item):
+            pname, opt_flags, pch_path = item
+            tmp = pch_path + ".tmp"
+            cmd = [kit.cxx, *kit.cxxflags, *opt_flags, f"-I{kit.include}", "-x", "c++-header", pch_hdr, "-o", tmp]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode:
+                return pname, r.stderr
+            os.replace(tmp, pch_path)
+            return pname, None
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(max(1, jobs), len(to_build))) as pool:
+            for pname, err in pool.map(build_one, to_build):
+                if err:
+                    sys.stderr.write(err[-4000:])
+                    raise SystemExit(f"error: building precompiled header ({pname}) failed")
+    return out
 
 
 def compile_units(kit, units, jobs, done_before, share, label):
-    todo = [u for u in units if not os.path.isfile(u[1]) or os.path.getmtime(u[1]) < os.path.getmtime(u[0])]
+    todo = []
+    for u in units:
+        src, out, extra, pch_path = u
+        dep_mtime = os.path.getmtime(src)
+        if pch_path and os.path.isfile(pch_path):
+            dep_mtime = max(dep_mtime, os.path.getmtime(pch_path))
+        if not os.path.isfile(out) or os.path.getmtime(out) < dep_mtime:
+            todo.append(u)
     total = len(todo)
     if total == 0:
         progress(done_before + share, f"{label} (up to date)")
         return [u[1] for u in units]
+    # LPT scheduling: largest translation units first to avoid long-tail worker stalls
+    todo.sort(key=lambda u: os.path.getsize(u[0]), reverse=True)
     progress(done_before, f"{label} ({total} of {len(units)} files)")
 
     def one(u):
-        src, out, extra = u
+        src, out, extra, _ = u
         tmp = out + ".tmp"
         r = subprocess.run([kit.cxx, *kit.cxxflags, *extra, "-c", src, "-o", tmp], capture_output=True, text=True)
         if r.returncode:
@@ -320,7 +462,7 @@ def compile_units(kit, units, jobs, done_before, share, label):
         return src, None
 
     done = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for src, err in pool.map(one, todo):
             if err:
                 sys.stderr.write(err[-4000:])
@@ -331,38 +473,20 @@ def compile_units(kit, units, jobs, done_before, share, label):
     return [u[1] for u in units]
 
 
-def compile_exefs(kit, gen, obj, jobs, done_before, share):
-    units = []
-    for name, _ in MODULES:
-        os.makedirs(os.path.join(obj, name), exist_ok=True)
-        opt_extra = [] if name == "main" else ["-O1"]
-        for src in sorted(glob.glob(os.path.join(glob.escape(gen), name, "*.cpp"))):
-            units.append((src, os.path.join(obj, name, os.path.basename(src) + ".o"),
-                          [f"-I{kit.include}", f"-I{os.path.join(gen, name)}", *opt_extra]))
-    entry_o = os.path.join(obj, "gamelib_entry.o")
-    units.append((kit.entry, entry_o,
-                  [f"-I{kit.include}", f'-DNX_GAME_NAME="{GAME}"', "-DNX_HAS_SUBSDK0", "-DNX_HAS_SUBSDK1"]))
-    return compile_units(kit, units, jobs, done_before, share, "Compiling the game code")
-
-
-def link_dll(kit, objs, dest_path, work, map_path=None):
-    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-    tmp = os.path.join(work, os.path.basename(dest_path) + ".tmp")
-    rsp = os.path.join(work, os.path.basename(dest_path) + ".rsp")
+def link_dll(kit, objs, tmp_path, map_path=None):
+    os.makedirs(os.path.dirname(tmp_path), exist_ok=True)
+    rsp = tmp_path + ".rsp"
     with open(rsp, "w") as f:
         for o in objs:
             f.write('"' + o.replace("\\", "/") + '"\n')
-    cmd = [kit.cxx, *kit.ldflags, "-o", tmp, "@" + rsp]
+    cmd = [kit.cxx, *kit.ldflags, "-o", tmp_path, "@" + rsp]
     if WIN and map_path:
-        cmd.append("-Wl,-Map," + map_path.replace("\\", "/"))
+        mp = map_path.replace("\\", "/")
+        cmd.append(f"-Wl,/lldmap:{mp}" if kit.is_msvc else f"-Wl,-Map,{mp}")
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         sys.stderr.write(r.stderr[-4000:])
-        raise SystemExit(f"error: linking {os.path.basename(dest_path)} failed")
-    try:
-        os.replace(tmp, dest_path)
-    except PermissionError:
-        raise SystemExit(f"error: {dest_path} is in use: close the game first")
+        raise SystemExit(f"error: linking {os.path.basename(tmp_path)} failed")
 
 
 def write_nro_registry(reg_path, entries):
@@ -425,11 +549,8 @@ def write_nro_registry(reg_path, entries):
         f.write("\n".join(lines))
 
 
-def build_nros(kit, nro_paths, gen, obj, game_dir, work, jobs, done_before, share):
-    """Recompile, compile, and link all MPS NROs (core boards/menus/modes + batched minigame DLLs)."""
-    env = dict(os.environ, PYTHONPATH=kit.root + os.pathsep + os.environ.get("PYTHONPATH", ""))
-    env.pop("NX_TRACE_SP", None)
-
+def prepare_nro_batches(nro_paths):
+    """Classify NROs into core + batched minigame DLL groups."""
     core = []
     minigames = []
     for p in nro_paths:
@@ -451,40 +572,41 @@ def build_nros(kit, nro_paths, gen, obj, game_dir, work, jobs, done_before, shar
         idx = i // NRO_BATCH_SIZE + 1
         dll = f"{GAME}_minigames_{idx}.dll" if WIN else f"lib{GAME}_minigames_{idx}.so"
         batches.append((dll, f"minigames_{idx}", minigames[i:i + NRO_BATCH_SIZE]))
-
     all_items = [(stem, p) for _, _, items in batches for stem, p, _ in items]
-    recomp_share = share * 0.35
-    compile_share = share * 0.55
-    link_share = share * 0.10
+    return batches, all_items
 
-    def recomp_one(item):
-        stem, nro_path = item
-        out_dir = os.path.join(gen, "nros", stem)
-        if os.path.isfile(os.path.join(out_dir, "table.cpp")):
-            return stem, None
-        cmd = [sys.executable, "-u", "-m", "recomp", nro_path, out_dir,
-               "--name", f"nro_{stem}", "--base", "0x4008000000", "--dynamic-base"]
-        r = subprocess.run(cmd, cwd=kit.root, env=env, capture_output=True, text=True)
-        if r.returncode:
-            return stem, (r.stdout + "\n" + r.stderr)[-3000:]
-        return stem, None
 
-    progress(done_before, f"Recompiling NRO modules (0 of {len(all_items)})")
-    done_r = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        for stem, err in pool.map(recomp_one, all_items):
-            if err:
-                sys.stderr.write(err)
-                raise SystemExit(f"error: recompiling NRO {stem} failed")
-            done_r += 1
-            if done_r % 5 == 0 or done_r == len(all_items):
-                progress(done_before + recomp_share * done_r / max(1, len(all_items)),
-                         f"Recompiling NRO modules ({done_r} of {len(all_items)})")
-
-    # Compile all NRO batches together in one parallel pool (eliminates batch-tail idle cores),
-    # then link all DLL batches in parallel.
+def compile_and_link_all(kit, batches, gen, obj, game_dir, work, jobs, done_before, share):
+    """Build PCHs, compile ExeFS + NRO units in one LPT pool, link all DLLs in parallel, and place them atomically."""
+    pchs = build_pchs(kit, work, {"main": OPT_MAIN, "o1": OPT_O1, "o0": OPT_O0}, jobs)
     all_units = []
+    exefs_objs = []
+
+    for name, _ in MODULES:
+        os.makedirs(os.path.join(obj, name), exist_ok=True)
+        mod_gen = os.path.join(gen, name)
+        prof = "main" if name == "main" else ("o0" if name == "subsdk0" else "o1")
+        opt_flags, pch_path = pchs[prof]
+        o0_flags, o0_pch = pchs["o0"]
+        for src in sorted(glob.glob(os.path.join(glob.escape(mod_gen), "*.cpp"))):
+            obj_path = os.path.join(obj, name, os.path.basename(src) + ".o")
+            exefs_objs.append(obj_path)
+            if os.path.basename(src) == "table.cpp":
+                all_units.append((src, obj_path, [*o0_flags, f"-I{kit.include}", f"-I{mod_gen}", "-include-pch", o0_pch], o0_pch))
+            else:
+                all_units.append((src, obj_path, [*opt_flags, f"-I{kit.include}", "-include-pch", pch_path], pch_path))
+
+    entry_o = os.path.join(obj, "gamelib_entry.o")
+    exefs_objs.append(entry_o)
+    all_units.append((
+        kit.entry, entry_o,
+        [*OPT_O1, f"-I{kit.include}", f'-DNX_GAME_NAME="{GAME}"', "-DNX_HAS_SUBSDK0", "-DNX_HAS_SUBSDK1"],
+        None,
+    ))
+
     batch_plan = []
+    o1_flags, o1_pch = pchs["o1"]
+    o0_flags, o0_pch = pchs["o0"]
     for dll_name, batch_dir, items in batches:
         b_gen = os.path.join(gen, "nro_batches", batch_dir)
         b_obj = os.path.join(obj, "nro_batches", batch_dir)
@@ -493,9 +615,9 @@ def build_nros(kit, nro_paths, gen, obj, game_dir, work, jobs, done_before, shar
         reg_cpp = os.path.join(b_gen, "nro_registry.cpp")
         write_nro_registry(reg_cpp, [(stem, bid) for stem, _, bid in items])
 
-        opt_extra = ["-O1"]
-        batch_objs = [os.path.join(b_obj, "nro_registry.o")]
-        all_units.append((reg_cpp, batch_objs[0], [f"-I{kit.include}", *opt_extra]))
+        reg_obj = os.path.join(b_obj, "nro_registry.o")
+        batch_objs = [reg_obj]
+        all_units.append((reg_cpp, reg_obj, [*OPT_O1, f"-I{kit.include}"], None))
         for stem, _, _ in items:
             s_dir = os.path.join(gen, "nros", stem)
             o_dir = os.path.join(b_obj, stem)
@@ -503,23 +625,49 @@ def build_nros(kit, nro_paths, gen, obj, game_dir, work, jobs, done_before, shar
             for src in sorted(glob.glob(os.path.join(glob.escape(s_dir), "*.cpp"))):
                 obj_path = os.path.join(o_dir, os.path.basename(src) + ".o")
                 batch_objs.append(obj_path)
-                all_units.append((src, obj_path, [f"-I{kit.include}", f"-I{s_dir}", *opt_extra]))
+                if os.path.basename(src) == "table.cpp":
+                    all_units.append((src, obj_path, [*o0_flags, f"-I{kit.include}", f"-I{s_dir}", "-include-pch", o0_pch], o0_pch))
+                else:
+                    all_units.append((src, obj_path, [*o1_flags, f"-I{kit.include}", "-include-pch", o1_pch], o1_pch))
         batch_plan.append((dll_name, batch_objs))
 
-    compile_units(kit, all_units, jobs, done_before + recomp_share, compile_share,
-                  "Compiling NRO modules")
+    compile_share = share * 0.90
+    link_share = share * 0.10
+    compile_units(kit, all_units, jobs, done_before, compile_share, "Compiling the game code")
 
-    total_batches = max(1, len(batch_plan))
-    progress(done_before + recomp_share + compile_share, f"Linking {total_batches} NRO libraries")
+    map_tmp = os.path.join(work, f"{GAME}_game.map") if WIN else None
+    link_jobs = []
+    for dll_name, objs in batch_plan:
+        link_jobs.append((dll_name, objs, os.path.join(work, dll_name + ".tmp"), None))
+    link_jobs.append((LIB, exefs_objs, os.path.join(work, LIB + ".tmp"), map_tmp))
+
+    total_links = len(link_jobs)
+    progress(done_before + compile_share, f"Linking {total_links} game libraries")
     done_l = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max(1, jobs), total_batches)) as pool:
-        futs = [pool.submit(link_dll, kit, objs, os.path.join(game_dir, dll_name), work)
-                for dll_name, objs in batch_plan]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max(1, jobs), total_links)) as pool:
+        futs = [pool.submit(link_dll, kit, objs, tmp_p, mp) for _, objs, tmp_p, mp in link_jobs]
         for f in concurrent.futures.as_completed(futs):
             f.result()
             done_l += 1
-            progress(done_before + recomp_share + compile_share + link_share * done_l / total_batches,
-                     f"Linking NRO libraries ({done_l} of {total_batches})")
+            progress(done_before + compile_share + link_share * done_l / total_links,
+                     f"Linking game libraries ({done_l} of {total_links})")
+
+    # Place NRO DLLs first, then main game DLL + map last so done marker is always consistent
+    os.makedirs(game_dir, exist_ok=True)
+    for dll_name, _, tmp_p, _ in link_jobs[:-1]:
+        dest_p = os.path.join(game_dir, dll_name)
+        try:
+            os.replace(tmp_p, dest_p)
+        except PermissionError:
+            raise SystemExit(f"error: {dest_p} is in use: close the game first")
+    _, _, main_tmp, _ = link_jobs[-1]
+    main_dest = os.path.join(game_dir, LIB)
+    try:
+        os.replace(main_tmp, main_dest)
+    except PermissionError:
+        raise SystemExit(f"error: {main_dest} is in use: close the game first")
+    if map_tmp and os.path.isfile(map_tmp):
+        os.replace(map_tmp, os.path.join(game_dir, f"{GAME}_game.map"))
 
 
 def build(a):
@@ -556,27 +704,19 @@ def build(a):
         old_inp = open(inp_stamp).read().strip()
     except OSError:
         old_inp = ""
-    if old_inp != inp_id:
+    if old_inp != inp_id or old != kit_id:
         shutil.rmtree(gen, ignore_errors=True)
         shutil.rmtree(obj, ignore_errors=True)
-    elif old != kit_id:
-        shutil.rmtree(obj, ignore_errors=True)
+        shutil.rmtree(os.path.join(work, "pch"), ignore_errors=True)
     with open(stamp, "w") as f:
         f.write(kit_id + "\n")
     with open(inp_stamp, "w") as f:
         f.write(inp_id + "\n")
 
-    exefs_share = 0.55 if nros else 1.0
-    recompile_exefs(kit, exefs, gen, a.jobs, 0.0, exefs_share * 0.28)
-    objs = compile_exefs(kit, gen, obj, a.jobs, exefs_share * 0.28, exefs_share * 0.66)
-    progress(exefs_share * 0.95, f"Linking {LIB}")
-    map_tmp = os.path.join(work, f"{GAME}_game.map") if WIN else None
-    link_dll(kit, objs, os.path.join(game_dir, LIB), work, map_path=map_tmp)
-    if map_tmp and os.path.isfile(map_tmp):
-        os.replace(map_tmp, os.path.join(game_dir, f"{GAME}_game.map"))
-
-    if nros:
-        build_nros(kit, nros, gen, obj, game_dir, work, a.jobs, exefs_share, 1.0 - exefs_share)
+    batches, nro_items = prepare_nro_batches(nros) if nros else ([], [])
+    lift_share = 0.25
+    lift_all(kit, exefs, nro_items, gen, a.jobs, 0.0, lift_share)
+    compile_and_link_all(kit, batches, gen, obj, game_dir, work, a.jobs, lift_share, 1.0 - lift_share)
 
     with open(os.path.join(game_dir, "build-id.txt"), "w") as f:
         f.write(f"kit {kit_id}\ninput {inp_id}\nnros {nro_id}\nversion {info['version']}\n")

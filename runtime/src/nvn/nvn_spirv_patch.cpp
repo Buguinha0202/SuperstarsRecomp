@@ -482,6 +482,78 @@ bool init_vertex_outputs(const std::vector<uint32_t>& in, std::vector<uint32_t>&
     return true;
 }
 
+// ---- unpopulated UniformConstant descriptor arrays -------------------------------------------------------------
+// The translator emits 4096-element descriptor arrays (fp_t2d_cb0_40000000[4096], fp_s_cb0_40000000[4096]) for
+// bindless pools. Updating 4096 descriptors per binding in every set costs ~9-10 ms/frame CPU, while leaving [1..4095]
+// uninitialized causes GPU write-invalid hangs. Since runtime currently binds at most one texture/sampler per binding,
+// shrink every UniformConstant array variable with length > 1 to length 1 and clamp its access chain index to 0.
+bool shrink_descriptor_arrays(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
+    enum : uint32_t { OpTypeArray = 28, OpConstant = 43, StorageUniformConstant = 0 };
+    if (in.size() < 5) return false;
+    std::vector<Inst> insts;
+    for (size_t i = 5; i < in.size();) {
+        uint32_t len = in[i] >> 16;
+        if (!len || i + len > in.size()) return false;
+        insts.push_back({i, in[i] & 0xffff, len});
+        i += len;
+    }
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> constant, array, ptr;  // id -> (type, value) / (elem, len id) / (storage, pointee)
+    struct ArrayVar { uint32_t elem_type, len_type; };
+    std::map<uint32_t, ArrayVar> vars;
+    for (const Inst& n : insts) {
+        const uint32_t* w = &in[n.at];
+        if (n.op == OpConstant && n.len == 4) constant[w[2]] = {w[1], w[3]};
+        else if (n.op == 28 /* OpTypeArray */ && n.len == 4) array[w[1]] = {w[2], w[3]};
+        else if (n.op == OpTypePointer && n.len == 4) ptr[w[1]] = {w[2], w[3]};
+        else if (n.op == OpVariable && n.len >= 4 && w[3] == StorageUniformConstant) {
+            auto p = ptr.find(w[1]);
+            if (p == ptr.end()) continue;
+            auto a = array.find(p->second.second);
+            if (a == array.end()) continue;
+            auto c = constant.find(a->second.second);
+            if (c == constant.end() || c->second.second <= 1) continue;
+            vars[w[2]] = {a->second.first, c->second.first};
+        }
+    }
+    if (vars.empty()) return false;
+    for (const Inst& n : insts) {
+        for (auto it = vars.begin(); it != vars.end();) {
+            if (other_pointer_use(&in[n.at], n.op, n.len, it->first, true))
+                it = vars.erase(it);
+            else
+                ++it;
+        }
+    }
+    if (vars.empty()) return false;
+    uint32_t bound = in[3];
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> zero_one;  // len_type -> (zero_id, one_id)
+    std::map<uint32_t, uint32_t> var_zero;                      // var_id -> zero_id
+    out.assign(in.begin(), in.begin() + 5);
+    for (const Inst& n : insts) {
+        std::vector<uint32_t> w(in.begin() + n.at, in.begin() + n.at + n.len);
+        if (n.op == OpVariable && vars.count(w[2])) {
+            const ArrayVar av = vars[w[2]];
+            auto it = zero_one.find(av.len_type);
+            if (it == zero_one.end()) {
+                uint32_t z = bound++, o = bound++;
+                out.insert(out.end(), {(4u << 16) | OpConstant, av.len_type, z, 0u,
+                                       (4u << 16) | OpConstant, av.len_type, o, 1u});
+                it = zero_one.emplace(av.len_type, std::make_pair(z, o)).first;
+            }
+            var_zero[w[2]] = it->second.first;
+            uint32_t arr1 = bound++, ptr1 = bound++;
+            out.insert(out.end(), {(4u << 16) | OpTypeArray, arr1, av.elem_type, it->second.second,
+                                   (4u << 16) | OpTypePointer, ptr1, StorageUniformConstant, arr1});
+            w[1] = ptr1;
+        } else if ((n.op == OpAccessChain || n.op == OpInBoundsAccessChain) && n.len >= 5 && var_zero.count(w[3])) {
+            w[4] = var_zero[w[3]];
+        }
+        out.insert(out.end(), w.begin(), w.end());
+    }
+    out[3] = bound;
+    return true;
+}
+
 std::vector<uint32_t> patched_spirv(const ShaderInfo* s, const uint8_t* kinds, uint32_t unwritten, bool* int_inputs) {
     std::vector<uint32_t> code = s->spirv, next;  // each pass reads `code` and leaves its result in `next`
     bool is_int = kinds && patch_int_inputs(code, kinds, next);
@@ -500,6 +572,7 @@ std::vector<uint32_t> patched_spirv(const ShaderInfo* s, const uint8_t* kinds, u
             ok ? " read (0, 0, 0, 1)" : ", left as they are");
     }
     if (clamp_uniform_indices(code, next, nullptr)) code.swap(next);
+    if (shrink_descriptor_arrays(code, next)) code.swap(next);
     if (zero_function_locals(code, next)) code.swap(next);
     static const bool init_outputs = [] {
         const char* e = std::getenv("NX_INIT_VS_OUTPUTS");

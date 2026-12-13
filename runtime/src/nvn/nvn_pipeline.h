@@ -200,5 +200,6 @@ VkImageView dummy_view(VkCommandBuffer cb, const ImageShape& shape);
 bool compare_twin_wanted(const GpuImage& img);
 bool compare_twin_ready(const GpuImage& img);
 VkImageView compare_twin_view(VkCommandBuffer cb, GpuImage& img, VkImageViewType type);
+void compare_twin_forget_image(VkImage image);
 
 }  // namespace nx::nvn

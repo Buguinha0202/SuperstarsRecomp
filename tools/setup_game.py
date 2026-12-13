@@ -521,10 +521,10 @@ class Setup:
         work = os.path.join(self.data, "shaders_extracted")
         shutil.rmtree(work, ignore_errors=True)
         maxwell = os.path.join(TOOLS, "maxwell")
-        say(at, "Extracting shaders from Mario Party Superstars")
+        say(at, "Extracting shaders from Mario Party Superstars (one-time setup)")
         self.run([self.py, os.path.join(maxwell, "extract_mps_shaders.py"), self.romfs, work,
                   "--catalog", os.path.join(self.data, "shader_programs.bin")],
-                 at, share * 0.28, "Extracting shaders from RomFS")
+                 at, share * 0.28, "Extracting shaders from RomFS (one-time setup)", pattern=r"\((\d+)/(\d+) archives\)")
         main_bin = os.path.join(self.data, "analysis", "main.bin")
         if os.path.isfile(main_bin):
             try:
@@ -539,9 +539,9 @@ class Setup:
                 f"error: no shader translator (game-build/translator) in this build of {gamebuild.APP_NAME}"
             )
         spirv = os.path.join(self.data, "spirv")
-        say(at + share * 0.33, "Translating shaders to SPIR-V")
+        say(at + share * 0.33, "Translating shaders to SPIR-V (one-time setup)")
         self.run(harness + ["--batch", work, "--out", spirv, "--jobs", str(self.jobs), "--no-val"],
-                 at + share * 0.33, share * 0.65, "Translating shaders to SPIR-V", pattern=r"^\s*(\d+)/(\d+)\s")
+                 at + share * 0.33, share * 0.65, "Translating shaders to SPIR-V (one-time setup)", pattern=r"^\s*(\d+)/(\d+)\s")
         shutil.rmtree(work, ignore_errors=True)
 
     def step_font(self, at, share):
@@ -558,6 +558,7 @@ class Setup:
         return True
 
     def step_code(self, at, share):
+        say(at, "Compiling game code (one-time setup, may take several minutes)")
         cmd = [self.py, "-u", os.path.join(HERE, "gamebuild.py"), "build",
                "--exefs", self.exefs, "--romfs", self.romfs,
                "--data-root", self.data, "--jobs", str(self.jobs)]
@@ -595,7 +596,7 @@ class Setup:
             at += share
             prog = min(1.0, base_at + at * scale)
             say(prog, "Set up" if prog >= 0.999 else "Setting up")
-        say(1.0, f"Mario Party Superstars is set up ({time.time() - t0:.0f} s)")
+        say(1.0, f"Mario Party Superstars is ready to play ({time.time() - t0:.0f} s)")
         return 0
 
 

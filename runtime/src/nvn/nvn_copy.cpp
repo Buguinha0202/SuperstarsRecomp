@@ -9,6 +9,7 @@
 // the regions do not overlap; overlapping ones are dropped (G10). NX_COPY_NO_SAME_IMAGE=1: all dropped, the old way.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <set>
@@ -153,6 +154,12 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
         r.srcOffset = {sx, sy, s3d ? info.src[2] : 0};
         r.dstOffset = {dx, dy, d3d ? info.dst[2] : 0};
         r.extent = {uint32_t(sw), uint32_t(sh), s3d ? uint32_t(std::max(info.src[5], 1)) : 1u};
+        if (gpu_checkpoints_on()) {
+            char dim[20], fmt[20];
+            std::snprintf(dim, sizeof dim, "%dx%d", sw, sh);
+            std::snprintf(fmt, sizeof fmt, "f%d", int(dst->format));
+            gpu_checkpoint(cb, "copy_img", dim, fmt);
+        }
         p_vkCmdCopyImage(cb, src->image, sly, dst->image, dly, 1, &r);
     } else if (!compressed(src->format) && !compressed(dst->format) && src->aspect == dst->aspect) {
         VkImageBlit b{};
@@ -166,6 +173,12 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
         if (info.flags & 4) std::swap(b.dstOffsets[0].x, b.dstOffsets[1].x);
         if (info.flags & 8) std::swap(b.dstOffsets[0].y, b.dstOffsets[1].y);
         bool linear = (info.flags & 1) && src->aspect == VK_IMAGE_ASPECT_COLOR_BIT;
+        if (gpu_checkpoints_on()) {
+            char sdim[20], ddim[20];
+            std::snprintf(sdim, sizeof sdim, "%dx%d", sw, sh);
+            std::snprintf(ddim, sizeof ddim, "%dx%d", dw, dh);
+            gpu_checkpoint(cb, "blit_img", sdim, ddim);
+        }
         p_vkCmdBlitImage(cb, src->image, sly, dst->image, dly, 1, &b, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     } else {
         static int logged = 0;
@@ -309,6 +322,7 @@ void replay_clear_texture(VkCommandBuffer cb, const Cmd& c, const CmdList& list)
     if (whole && all_channels) {
         transition(cb, *dst, VK_IMAGE_LAYOUT_GENERAL);
         VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, base_level, level_count, base_layer, layer_count};
+        gpu_checkpoint(cb, "clear_tex");
         p_vkCmdClearColorImage(cb, dst->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &r);
         general_barrier(cb, *dst);
         dst->rendered = true;
@@ -418,6 +432,11 @@ void replay_copy_buf_to_tex(VkCommandBuffer cb, const Cmd& c, const CmdList& lis
     region.imageSubresource.layerCount = is3d ? 1u : std::min(d, dst->layers - region.imageSubresource.baseArrayLayer);
     region.imageOffset = {int32_t(x), int32_t(y), is3d ? int32_t(z) : 0};
     region.imageExtent = {w, h, is3d ? std::min(d, std::max(1u, dst->depth >> level) - z) : 1u};
+    if (gpu_checkpoints_on()) {
+        char dim[20];
+        std::snprintf(dim, sizeof dim, "%ux%u", w, h);
+        gpu_checkpoint(cb, "copy_b2t", dim);
+    }
     p_vkCmdCopyBufferToImage(cb, u.buffer, dst->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     dst->rendered = true;
     dst->uploaded = true;

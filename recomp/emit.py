@@ -120,18 +120,35 @@ from .emit_neon_wide import NeonWideOps  # noqa: E402
 
 
 class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
-    def __init__(self, an, prefix="sub"):
+    def __init__(self, an, prefix="sub", emit_comments=True):
         self.an = an
-        self.m = an.module
+        self.m = an.module if an is not None else None
         self.cs = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
         self.cs.detail = True
-        self.entries = {f.start for f in an.functions}
+        self.cs.skipdata = True
+        self.entries = {f.start for f in an.functions} if an is not None else set()
+        self.setjmp_addrs = (
+            {a for a, nm in an.plt.items() if nm in ("setjmp", "_setjmp", "__setjmp")}
+            if an is not None
+            else set()
+        )
         self.prefix = prefix
+        self.emit_comments = emit_comments
+        self.called = set()
         # Debug: NX_TRACE_SP=0xADDR,... logs SP after every instruction that changes it in those functions.
         import os
         self.trace_sp = {int(x, 16) for x in os.environ.get("NX_TRACE_SP", "").split(",") if x}
         self.unhandled = collections.Counter()
         self.handled = 0
+
+    @classmethod
+    def from_worker(cls, entries, setjmp_addrs, prefix="sub", emit_comments=True, trace_sp=None):
+        e = cls(None, prefix=prefix, emit_comments=emit_comments)
+        e.entries = entries
+        e.setjmp_addrs = setjmp_addrs
+        if trace_sp is not None:
+            e.trace_sp = trace_sp
+        return e
 
     # ---- helpers ------------------------------------------------------------------------------------------
 
@@ -184,6 +201,7 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
             self.labels.add(t)
             return f"goto L_{t:X};"
         if t in self.entries:
+            self.called.add(t)
             return f"{{ {self.fn(t)}(c); return; }}"
         return f"{{ nx::call(c, {B} + {t:#x}ull); return; }}"
 
@@ -222,19 +240,20 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
 
     # ---- function ---------------------------------------------------------------------------------------
 
-    def function(self, f):
+    def function(self, f, code=None, jt=None):
         self.labels = set()
         self.setjmp_sites = []
+        self.called = set()
         body = []
-        code = bytes(self.m.image[f.start:f.end])
-        insns = {}
-        for a in range(f.start, f.end, 4):
-            got = list(self.cs.disasm(code[a - f.start:a - f.start + 4], a))
-            insns[a] = got[0] if got else None
-        jt = self.an.jump_tables
+        if code is None:
+            code = bytes(self.m.image[f.start:f.end])
+        if jt is None:
+            jt = self.an.jump_tables
+        insns = {ins.address: ins for ins in self.cs.disasm(code, f.start) if ins.mnemonic != ".byte"}
         last_term = False
+        emit_comments = self.emit_comments
         for a in range(f.start, f.end, 4):
-            i = insns[a]
+            i = insns.get(a)
             if i is None:
                 word = struct.unpack_from("<I", code, a - f.start)[0]
                 body.append((a, f"nx::unimpl(c, {B} + {a:#x}ull, \"undecodable {word:#010x}\");"))
@@ -249,7 +268,7 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
                 stmt = f"nx::unimpl(c, {B} + {a:#x}ull, \"{txt}\"); // {e}"
             if f.start in self.trace_sp and ("sp" in i.op_str.split(",")[0] or "[sp" in i.op_str and i.writeback):
                 stmt += f" nx::trace_sp(c, {B} + {a:#x}ull);"
-            body.append((a, f"{stmt} // {i.mnemonic} {i.op_str}"))
+            body.append((a, f"{stmt} // {i.mnemonic} {i.op_str}" if emit_comments else stmt))
             last_term = i.mnemonic in ("b", "br", "ret", "udf", "brk") or stmt.endswith("return; }")
         out = [f"void {self.fn(f.start)}(nx::CPU& NX_RESTRICT c) {{"]
         sj = self.setjmp_sites
@@ -265,8 +284,11 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
             out.append("    " + stmt)
         if not last_term:
             # Falls off the end: continue into whatever follows.
-            out.append("    " + (f"{self.fn(f.end)}(c);" if f.end in self.entries else
-                                 f"nx::call(c, {B} + {f.end:#x}ull);"))
+            if f.end in self.entries:
+                self.called.add(f.end)
+                out.append(f"    {self.fn(f.end)}(c);")
+            else:
+                out.append(f"    nx::call(c, {B} + {f.end:#x}ull);")
         if sj:
             out.append("    return;")
             out.append("    } catch (const nx::LongJmp& e_) {")
@@ -298,13 +320,17 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
 
     def i_bl(self, f, i, ops):
         t = self.target(ops[0])
-        if self.an.plt.get(t) in ("setjmp", "_setjmp", "__setjmp"):
+        if t in self.setjmp_addrs:
             # setjmp: remember the callee-saved state; a later longjmp on this buffer lands at the next label.
             k = len(self.setjmp_sites)
             self.setjmp_sites.append(i.address + 4)
             self.labels.add(i.address + 4)
             return f"js_[{k}].save(c); c.x[0] = 0;"
-        call = f"{self.fn(t)}(c);" if t in self.entries else f"nx::call(c, {B} + {t:#x}ull);"
+        if t in self.entries:
+            self.called.add(t)
+            call = f"{self.fn(t)}(c);"
+        else:
+            call = f"nx::call(c, {B} + {t:#x}ull);"
         return f"c.x[30] = {B} + {i.address + 4:#x}ull; {call}"
 
     def i_blr(self, f, i, ops):

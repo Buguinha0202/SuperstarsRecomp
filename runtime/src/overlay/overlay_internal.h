@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 #include "overlay/overlay.h"
 
@@ -32,10 +33,12 @@ struct MenuContext {
 void draw_menu(MenuContext& c);
 int menu_tab_count();
 const char* const* menu_language_names();  // 10 entries
+void open_bug_report_modal(const std::string& settings_summary);
+void open_save_manager_modal();
 
 // overlay.cpp: apply and persist after a change made in the menu
 void settings_changed(bool persist);
-void live_pad_state(uint64_t& buttons, int32_t& lx, int32_t& ly, int32_t& rx, int32_t& ry);
+void live_pad_state(int slot, uint64_t& buttons, int32_t& lx, int32_t& ly, int32_t& rx, int32_t& ry);
 void start_pad_capture(int slot, int action);
 void cancel_pad_capture();
 bool pad_capture_active(int* slot = nullptr, int* action = nullptr);

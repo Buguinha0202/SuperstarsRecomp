@@ -126,6 +126,8 @@ struct PeerEndpoint {
     bool present = false;
     sockaddr_in pub_addr{};
     sockaddr_in lan_addr{};
+    bool has_heard = false;
+    sockaddr_in heard_addr{};
     bool direct_ok = false;
     bool logged_direct = false;
     sockaddr_in direct_addr{};
@@ -272,7 +274,13 @@ void send_p2p_pings() {
         s = g_st.sock;
         my_slot = g_st.slot;
         my_pub_ip = g_st.my_pub_ip_be;
-        for (int i = 0; i < 4; ++i) snap[i] = g_st.peers[i];
+        const auto now = std::chrono::steady_clock::now();
+        for (int i = 0; i < 4; ++i) {
+            if (g_st.peers[i].direct_ok && (now - g_st.peers[i].last_pong >= std::chrono::seconds(5))) {
+                g_st.peers[i].direct_ok = false;
+            }
+            snap[i] = g_st.peers[i];
+        }
     }
     uint8_t pkt[sizeof(Header) + 1]{};
     Header h{kMagic, kP2pPing, 0, 0};
@@ -288,6 +296,12 @@ void send_p2p_pings() {
         if (snap[i].pub_addr.sin_addr.s_addr != 0 && snap[i].pub_addr.sin_port != 0) {
             ::sendto(s, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
                      reinterpret_cast<const sockaddr*>(&snap[i].pub_addr), sizeof(sockaddr_in));
+        }
+        if (snap[i].has_heard && snap[i].heard_addr.sin_addr.s_addr != 0 && snap[i].heard_addr.sin_port != 0 &&
+            (snap[i].heard_addr.sin_addr.s_addr != snap[i].pub_addr.sin_addr.s_addr ||
+             snap[i].heard_addr.sin_port != snap[i].pub_addr.sin_port)) {
+            ::sendto(s, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                     reinterpret_cast<const sockaddr*>(&snap[i].heard_addr), sizeof(sockaddr_in));
         }
         if (snap[i].lan_addr.sin_port != 0) {
             if (snap[i].lan_addr.sin_addr.s_addr != 0) {
@@ -381,20 +395,16 @@ void worker_loop() {
         } else if (h.type == kP2pPing && body_len >= 1) {
             const uint8_t src_slot = body[0];
             uint8_t my_slot = 0;
-            bool log_new = false;
+            bool need_probe = false;
             {
                 std::lock_guard lk(g_st.mu);
                 my_slot = uint8_t(g_st.slot);
                 if (g_st.in_room && src_slot < 4 && src_slot != my_slot) {
                     auto& pe = g_st.peers[src_slot];
                     pe.present = true;
-                    pe.direct_addr = from;
-                    pe.direct_ok = true;
-                    pe.last_pong = std::chrono::steady_clock::now();
-                    if (!pe.logged_direct) {
-                        pe.logged_direct = true;
-                        log_new = true;
-                    }
+                    pe.has_heard = true;
+                    pe.heard_addr = from;
+                    need_probe = !pe.direct_ok;
                 }
             }
             uint8_t pong[sizeof(Header) + 1]{};
@@ -403,11 +413,13 @@ void worker_loop() {
             pong[sizeof(ph)] = my_slot;
             ::sendto(s, reinterpret_cast<const char*>(pong), sizeof(pong), 0,
                      reinterpret_cast<const sockaddr*>(&from), sizeof(from));
-            if (log_new) {
-                char ipbuf[32]{};
-                inet_ntop(AF_INET, &from.sin_addr, ipbuf, sizeof(ipbuf));
-                log("lobby: P2P direct link established with slot %u (%s:%u)", unsigned(src_slot), ipbuf,
-                    unsigned(ntohs(from.sin_port)));
+            if (need_probe) {
+                uint8_t probe[sizeof(Header) + 1]{};
+                Header qh{kMagic, kP2pPing, 0, 0};
+                std::memcpy(probe, &qh, sizeof(qh));
+                probe[sizeof(qh)] = my_slot;
+                ::sendto(s, reinterpret_cast<const char*>(probe), sizeof(probe), 0,
+                         reinterpret_cast<const sockaddr*>(&from), sizeof(from));
             }
         } else if (h.type == kP2pPong && body_len >= 1) {
             const uint8_t src_slot = body[0];

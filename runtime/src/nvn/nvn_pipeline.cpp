@@ -536,7 +536,7 @@ const ProgramLayout& program_layout(const std::vector<const ShaderInfo*>& stages
             auto& vb = sets[b.set][b.binding];
             vb.binding = b.binding;
             vb.descriptorType = VkDescriptorType(b.type);
-            vb.descriptorCount = std::max(1u, b.count);
+            vb.descriptorCount = (b.set == 2 || b.set == 3) ? 1u : std::max(1u, b.count);
             vb.stageFlags |= stage_bit(s->stage);
         }
     ProgramLayout pl;
@@ -686,6 +686,7 @@ std::shared_ptr<PipelineBuild> make_build(const PipelineKey& key, const ProgramL
         st.module = module_of(s, s == key.vs ? int_kinds : nullptr, s == key.fs ? unwritten : 0,
                               s == key.vs ? key.uw_x : 0.0f, s == key.vs ? key.uw_x_offset : 0.0f,
                               s == key.fs ? key.uw_uv_crop_x : 0.0f, s == key.fs ? key.uw_uv_crop_mask : 0u);
+        if (!st.module) return nullptr;
         st.pName = "main";
         // The module's identity for the GPL library keys: the same SPIR-V and patches give the same key, whichever
         // ShaderInfo (the game's or the startup catalog's) it came from.
@@ -1216,6 +1217,7 @@ std::function<void()> gpl_program_job(const ShaderInfo* vs, const ShaderInfo* fs
     key.vs = vs, key.fs = fs;
     key.polygon.mode = 2;
     std::shared_ptr<PipelineBuild> b = make_build(normalized_key(key), layout);  // the modules made here, on the caller
+    if (!b) return {};
     auto keys = std::make_shared<std::array<std::string, kParts>>();
     library_keys(*b, layout, keys->data());
     // Made and destroyed: kept, the libraries of all ~12,500 programs held ~1.6 GB (and a course then passed the
@@ -1332,6 +1334,7 @@ VkPipeline graphics_pipeline(const PipelineKey& draw_key, const ProgramLayout& l
     }
 
     std::shared_ptr<PipelineBuild> build = make_build(key, layout);
+    if (!build) return store(VK_NULL_HANDLE);
     VkGraphicsPipelineCreateInfo& ci = build->ci;
 
     if (vk_gpl()) {
@@ -1574,7 +1577,7 @@ VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape&
     if (shape.depth && compare_twin_wanted(*img))
         if (VkImageView twin = compare_twin_view(cb, *img, view_type(shape))) return twin;
     if (img->is_button_atlas)
-        if (VkImageView alt = button_icons_view(*img)) {
+        if (VkImageView alt = button_icons_view(*img, view_type(shape))) {
             if (img->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
                 transition(cb, *img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1622,6 +1625,10 @@ VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgramLayout& layout) {
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         ci.stage.module = module_of(cs);
+        if (!ci.stage.module) {
+            log("nvn/vk: compute pipeline for %s skipped (rejected shader)", cs->hash.c_str());
+            return p = VK_NULL_HANDLE;
+        }
         ci.stage.pName = "main";
         ci.layout = layout.layout;
         if (p_vkCreateComputePipelines(vk_device(), pipeline_cache(), 1, &ci, nullptr, &p) != VK_SUCCESS) {
@@ -1708,6 +1715,12 @@ void forget_image_views(const GpuImage& img) {
     for (ViewHit& h : g_view_hits)
         if (std::get<0>(h.key) == img.image) h = {};
     drop(g_attachment_views, std::make_tuple(img.image, 0u, 0u, VkFormat(0)));
+    fxaa_forget_image(img.image);
+    fsr_forget_image(img.image);
+    temporal_forget_image(img);
+    present_pass_forget_image(img.image);
+    frame_gen_forget_image(img.image);
+    compare_twin_forget_image(img.image);
 }
 
 }  // namespace nx::nvn

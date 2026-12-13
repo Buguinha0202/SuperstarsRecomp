@@ -668,10 +668,18 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
         auto [s, b] = t.bindings[k];
         const ResolvedTexture& r = k < t.resolved.size() ? t.resolved[k] : kEmptyResolved;
         VkDescriptorImageInfo ii{};
-        ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        ii.imageView = r.texture ? sampled_view(cb, r.texture, b->image, &r.view, &ii.imageLayout)
-                                 : dummy_view(cb, b->image);
-        ii.sampler = r.vk_sampler ? r.vk_sampler : sampler_for(r.sampler, b->image.depth);
+        if (b->type == DescriptorType::Sampler) {
+            ii.sampler = r.vk_sampler ? r.vk_sampler : sampler_for(r.sampler, b->image.depth);
+        } else if (b->type == DescriptorType::SampledImage) {
+            ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            ii.imageView = r.texture ? sampled_view(cb, r.texture, b->image, &r.view, &ii.imageLayout)
+                                     : dummy_view(cb, b->image);
+        } else {
+            ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            ii.imageView = r.texture ? sampled_view(cb, r.texture, b->image, &r.view, &ii.imageLayout)
+                                     : dummy_view(cb, b->image);
+            ii.sampler = r.vk_sampler ? r.vk_sampler : sampler_for(r.sampler, b->image.depth);
+        }
         images.push_back(ii);
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w.dstSet = set_of(2);

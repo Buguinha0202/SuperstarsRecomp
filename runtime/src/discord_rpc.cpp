@@ -36,6 +36,9 @@ std::condition_variable g_cv;
 std::string g_app_id;
 std::string g_details = "In Game";
 std::string g_state;
+std::string g_party_id;
+int g_party_size = 0;
+int g_party_max = 0;
 int64_t g_start_time = 0;
 bool g_dirty = false;
 bool g_enabled = true;
@@ -222,6 +225,10 @@ bool send_activity_locked() {
                    "\"details\":\"" + json_escape(g_details) + "\","
                    + (!g_state.empty() ? "\"state\":\"" + json_escape(g_state) + "\"," : "") +
                    "\"timestamps\":{\"start\":" + std::to_string(g_start_time) + "},"
+                   + (g_party_size > 0 && g_party_max > 0 && !g_party_id.empty()
+                          ? "\"party\":{\"id\":\"" + json_escape(g_party_id) + "\",\"size\":[" +
+                                std::to_string(g_party_size) + "," + std::to_string(g_party_max) + "]},"
+                          : std::string{}) +
                    "\"assets\":{\"large_image\":\"" + json_escape(img) + "\",\"large_text\":\"" + json_escape(title) + "\"}"
                    "}";
     } else {
@@ -312,6 +319,19 @@ void set_activity(const char* details, const char* state) {
     if (g_details == d && g_state == s) return;
     g_details = d;
     g_state = s;
+    g_dirty = true;
+    g_cv.notify_all();
+}
+
+void set_party(const char* party_id, int current_size, int max_size) {
+    std::lock_guard lk(g_lock);
+    std::string pid = (party_id && *party_id && current_size > 0 && max_size > 0) ? party_id : "";
+    int cur = pid.empty() ? 0 : current_size;
+    int mx = pid.empty() ? 0 : max_size;
+    if (g_party_id == pid && g_party_size == cur && g_party_max == mx) return;
+    g_party_id = std::move(pid);
+    g_party_size = cur;
+    g_party_max = mx;
     g_dirty = true;
     g_cv.notify_all();
 }

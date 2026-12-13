@@ -103,8 +103,23 @@ struct JmpState {
 
 // ---- memory -------------------------------------------------------------------------------------------------
 
+// Guest spinlocks (e.g. PhysX free-list main_00C7E0D0/main_00C7E130) poll shared guest memory with plain `ldr`.
+// With NX_RESTRICT (__restrict on Linux/macOS), Clang/GCC -O2 hoisted non-volatile memcpy loads out of the spinloop
+// into an infinite loop; volatile unaligned loads for scalars prevent LICM hoisting while keeping NX_RESTRICT.
 template <typename T>
 NX_INLINE T ld(uint64_t a) {
+#if defined(__GNUC__) || defined(__clang__)
+    if constexpr (sizeof(T) <= 8 && std::is_trivially_copyable_v<T>) {
+        struct __attribute__((packed)) Unaligned {
+            T v;
+        };
+        return reinterpret_cast<const volatile Unaligned*>(a)->v;
+    }
+#elif defined(_MSC_VER)
+    if constexpr (sizeof(T) <= 8 && std::is_trivially_copyable_v<T>) {
+        return *reinterpret_cast<const volatile T __unaligned*>(a);
+    }
+#endif
     T v;
     std::memcpy(&v, reinterpret_cast<const void*>(a), sizeof(T));
     return v;

@@ -127,7 +127,7 @@ bool ensure_backend(VkFormat format, uint32_t image_count) {
     info.DescriptorPoolSize = 16;
     info.RenderPass = g_pass;
     info.MinImageCount = image_count < 2 ? 2 : image_count;
-    info.ImageCount = info.MinImageCount;
+    info.ImageCount = std::max<uint32_t>(info.MinImageCount, 8u);
     info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     info.CheckVkResultFn = check;
     if (!ImGui_ImplVulkan_Init(&info)) return false;
@@ -138,6 +138,7 @@ bool ensure_backend(VkFormat format, uint32_t image_count) {
 
 bool ensure_framebuffers(const std::vector<VkImage>& images, VkExtent2D extent) {
     if (images == g_images && extent.width == g_extent.width && extent.height == g_extent.height) return true;
+    if (!g_framebuffers.empty()) p_vkDeviceWaitIdle(nvn::vk_device());
     drop_framebuffers();
     for (VkImage image : images) {
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};

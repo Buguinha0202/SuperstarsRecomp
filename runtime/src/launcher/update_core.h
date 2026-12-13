@@ -21,6 +21,8 @@ int uc_version_cmp(const char *a, const char *b);
 typedef struct {
     char version[64];    // no leading v
     char tag[64];
+    char title[128];
+    char body[4096];
     char page_url[512];  // the release's page
     char zip_name[256], zip_url[1024], sig_url[1024];
     char digest[65];     // sha256 of the zip as GitHub reports it (lowercase hex), "" if it didn't

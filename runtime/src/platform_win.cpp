@@ -1861,6 +1861,13 @@ static PlayerInputs sample_players_uncached() {
         }
         g_slot_members = members;
     }
+    for (size_t slot = 0; slot < 4; ++slot) {
+        if (present[slot])
+            overlay::update_slot_pad(int(slot), physical[slot].buttons, physical[slot].lx, physical[slot].ly,
+                                     physical[slot].rx, physical[slot].ry);
+        else
+            overlay::update_slot_pad(int(slot), 0, 0, 0, 0, 0);
+    }
     PadState keyboard{};
     const bool focused = g_window && GetForegroundWindow() == g_window;
     auto key_focused = [focused](int vk) { return focused && vk > 0 && (GetAsyncKeyState(vk) & 0x8000); };
@@ -1910,14 +1917,18 @@ static PlayerInputs sample_players_uncached() {
             result.slots[player] = int(slot);
         }
     } else {
+        const bool separate = g_keyboard_separate.load();
         bool used[7]{};
         for (int a : assignment) if (a >= 2 && a <= 6) used[a] = true;
         for (size_t player = 0; player < 4; ++player) {
             int a = assignment[player];
             if (!a) {
-                if (!used[2]) a = 2;
-                else for (int candidate = 3; candidate <= 6; ++candidate)
-                    if (!used[candidate] && present[candidate - 3]) { a = candidate; break; }
+                if (player == 0 && separate && !used[2]) a = 2;
+                else {
+                    for (int candidate = 3; candidate <= 6; ++candidate)
+                        if (!used[candidate] && present[candidate - 3]) { a = candidate; break; }
+                    if (!a && !used[2]) a = 2;
+                }
                 if (a >= 2) used[a] = true;
             }
             if (a == 2) result.players[player] = keyboard, result.connected[player] = true;
@@ -1925,6 +1936,13 @@ static PlayerInputs sample_players_uncached() {
                 result.players[player] = physical[a - 3];
                 result.connected[player] = true;
                 result.slots[player] = a - 3;
+                if (player == 0 && !used[2] && !separate) {
+                    result.players[0].buttons |= keyboard.buttons;
+                    if (keyboard.lx) result.players[0].lx = keyboard.lx;
+                    if (keyboard.ly) result.players[0].ly = keyboard.ly;
+                    if (keyboard.rx) result.players[0].rx = keyboard.rx;
+                    if (keyboard.ry) result.players[0].ry = keyboard.ry;
+                }
             }
         }
     }

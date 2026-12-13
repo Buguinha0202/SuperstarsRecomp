@@ -95,8 +95,23 @@ static void j_string(J *j, char *out, size_t n) {
                         v = v * 16 + (unsigned)(isdigit((unsigned char)j->p[i]) ? j->p[i] - '0' : (tolower((unsigned char)j->p[i]) - 'a' + 10));
                     }
                     j->p += 4;
-                    c = v < 0x80 ? (char)v : '?';
-                    break;
+                    if (out) {
+                        if (v < 0x80) {
+                            if (k + 1 < n) out[k++] = (char)v;
+                        } else if (v < 0x800) {
+                            if (k + 2 < n) {
+                                out[k++] = (char)(0xC0 | (v >> 6));
+                                out[k++] = (char)(0x80 | (v & 0x3F));
+                            }
+                        } else if (v < 0xD800 || v > 0xDFFF) {
+                            if (k + 3 < n) {
+                                out[k++] = (char)(0xE0 | (v >> 12));
+                                out[k++] = (char)(0x80 | ((v >> 6) & 0x3F));
+                                out[k++] = (char)(0x80 | (v & 0x3F));
+                            }
+                        }
+                    }
+                    continue;
                 }
                 default: c = e;
             }
@@ -210,6 +225,8 @@ static void read_release(J *j, UcRelease *r, bool *draft, const char *suffix) {
         j->p++;
         j_ws(j);
         if (!strcmp(key, "tag_name")) j_string_or_skip(j, r->tag, sizeof r->tag);
+        else if (!strcmp(key, "name")) j_string_or_skip(j, r->title, sizeof r->title);
+        else if (!strcmp(key, "body")) j_string_or_skip(j, r->body, sizeof r->body);
         else if (!strcmp(key, "html_url")) j_string_or_skip(j, r->page_url, sizeof r->page_url);
         else if (!strcmp(key, "draft")) {
             *draft = !strncmp(j->p, "true", 4);

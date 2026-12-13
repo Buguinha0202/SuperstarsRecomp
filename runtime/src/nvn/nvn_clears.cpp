@@ -152,6 +152,7 @@ bool clears_transfer(VkCommandBuffer cb, const Targets& t) {
         if (d && (d->aspect & g_pending.ds) != g_pending.ds) return false;
         imgs[8] = d;
     }
+    gpu_checkpoint(cb, "clear_xfer");
     for (uint32_t k = 0; k < 9; k++) {
         GpuImage* img = imgs[k];
         if (!img) continue;
@@ -300,6 +301,7 @@ void draw_clear(VkCommandBuffer cb, const Targets& t, const Cmd& c) {
         transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);
         VkImageSubresourceRange r{a.aspectMask, std::min<uint32_t>(level, img->levels - 1), 1,
                                   std::min<uint32_t>(color ? t.views.layer[c.n] : t.views.layer[8], img->layers - 1), 1};
+        gpu_checkpoint(cb, "clear_out");
         if (color)
             p_vkCmdClearColorImage(cb, img->image, VK_IMAGE_LAYOUT_GENERAL, &a.clearValue.color, 1, &r);
         else
@@ -314,6 +316,7 @@ void draw_clear(VkCommandBuffer cb, const Targets& t, const Cmd& c) {
     VkClearRect r{rect, 0, 1};  // unscissored: all of the target, which is the pass's area
     replay::trace_pass("clear in pass: slot, mask | bound channel mask << 8", t, color ? c.n : 8,
                        c.mask | (color ? uint32_t(replay::g_state.mask.mask[c.n]) << 8 : 0));
+    gpu_checkpoint(cb, "clear_att");
     p_vkCmdClearAttachments(cb, 1, &a, 1, &r);
     pass_mark_written(color ? 1u << c.n : 1u << 8);  // a later draw sampling it needs a fresh pass
 }

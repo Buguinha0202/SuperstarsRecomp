@@ -35,13 +35,16 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
                         -Wno-unused-but-set-variable -Wno-constant-logical-operand -Wno-unused-function)
 endif()
 if(MSVC)
-    add_compile_options(/arch:AVX2)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # x86-64-v2 (SSE4.2 + POPCNT + CMPXCHG16B): avoids STATUS_ILLEGAL_INSTRUCTION on pre-AVX2 CPUs (#1103).
+        add_compile_options(-march=x86-64-v2)
+    endif()
 elseif(MINGW)
-    add_compile_options(-march=x86-64-v3)
+    add_compile_options(-march=x86-64-v2)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    # x86-64-v3 (Haswell and later): AVX2, as on Windows, and CMPXCHG16B, without which the recompiled code's
-    # 128-bit __atomic_compare_exchange_n becomes a libatomic call (__atomic_compare_exchange_16, unresolved).
-    add_compile_options(-march=x86-64-v3)
+    # x86-64-v2 (Nehalem/Bulldozer and later): SSE4.2, POPCNT and CMPXCHG16B (without which the recompiled code's
+    # 128-bit __atomic_compare_exchange_n becomes a libatomic call), without requiring AVX2.
+    add_compile_options(-march=x86-64-v2)
 endif()
 if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -577,6 +580,10 @@ target_compile_definitions(${NX_GAME} PRIVATE NX_GAME_NAME="${NX_GAME}" NX_GAMEL
 set(SUPERWONDERS_UPDATE_PUBKEY "" CACHE STRING "Release signing key, public half (128 hex digits); empty: not required")
 if(SUPERWONDERS_UPDATE_PUBKEY)
     target_compile_definitions(${NX_GAME} PRIVATE SUPERWONDERS_UPDATE_PUBKEY="${SUPERWONDERS_UPDATE_PUBKEY}")
+endif()
+set(NX_REPORT_ENDPOINT "https://superstarsrecomp.vercel.app/api/report" CACHE STRING "HTTPS endpoint URL for 1-click Discord bug/crash report bridge")
+if(NX_REPORT_ENDPOINT)
+    target_compile_definitions(${NX_GAME} PRIVATE NX_REPORT_ENDPOINT="${NX_REPORT_ENDPOINT}")
 endif()
 
 if(NX_GAME STREQUAL "mps" AND NOT ANDROID)

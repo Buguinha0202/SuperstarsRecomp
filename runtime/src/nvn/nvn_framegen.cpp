@@ -258,6 +258,7 @@ void drop_img(GpuImage& im) {
 
 bool ensure_image(GpuImage& img, uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage) {
     if (img.image && img.width == w && img.height == h && img.format == fmt) return true;
+    if (img.image) p_vkDeviceWaitIdle(vk_device());
     drop_img(img);
     VkDevice d = vk_device();
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -476,6 +477,14 @@ void frame_gen_schedule_mid(uint64_t due_ns, void (*present_cb)()) {
 void frame_gen_cancel_pending() {
     std::lock_guard<std::mutex> lk(g_sched_lock);
     g_mid_pending = false;
+}
+
+void frame_gen_forget_image(VkImage image) {
+    if (!image || g_unorm_views.empty()) return;
+    auto it = g_unorm_views.find(image);
+    if (it == g_unorm_views.end()) return;
+    if (VkDevice d = vk_device(); d && it->second) p_vkDestroyImageView(d, it->second, nullptr);
+    g_unorm_views.erase(it);
 }
 
 void frame_gen_release() {

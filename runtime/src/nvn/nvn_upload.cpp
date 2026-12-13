@@ -2,6 +2,7 @@
 // format wider than NVN does, and checked against what the copies read (docs/nvn/DEBUG.md #50).
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <set>
@@ -278,6 +279,7 @@ bool decode_astc_gpu(VkCommandBuffer cb, uint32_t format, const std::vector<uint
     // push constants, in words (every offset here is a multiple of 16).
     const uint64_t in_base = in.offset & ~255ull, out_base = u.offset & ~255ull;
     VkDescriptorSet set = descriptor_set(p->set);
+    if (!set) return false;
     VkDescriptorBufferInfo bi[2] = {{in.buffer, in_base, in.offset - in_base + linear.size()},
                                     {u.buffer, out_base, u.offset - out_base + size}};
     VkWriteDescriptorSet w[2] = {};
@@ -297,6 +299,7 @@ bool decode_astc_gpu(VkCommandBuffer cb, uint32_t format, const std::vector<uint
         AstcPush pc{levels[k].width, levels[k].height, layers, bw, bh, format >= 0x87,
                     uint32_t((in.offset - in_base + levels[k].offset) / 4), uint32_t((u.offset - out_base + out[k].offset) / 4)};
         p_vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        gpu_checkpoint(cb, "astc_gpu");
         p_vkCmdDispatch(cb, (levels[k].width + 7) / 8, (levels[k].height + 7) / 8, layers);
     }
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -324,6 +327,7 @@ bool vk_1d_images() {
 void clear_image(VkCommandBuffer cb, GpuImage& img, bool magenta) {
     transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageSubresourceRange r{img.aspect, 0, img.levels, 0, img.layers};
+    gpu_checkpoint(cb, "up_clear");
     if (img.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
         VkClearColorValue v{};
         if (magenta) v = {{1.0f, 0.0f, 1.0f, 1.0f}};
@@ -371,6 +375,12 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
         r.imageSubresource = {img.aspect, 0, 0, img.layers};
         r.imageExtent = {img.width, uint32_t(std::min<uint64_t>(rows, img.height)), 1};
         transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (gpu_checkpoints_on()) {
+            char dim[20], fmt[20];
+            std::snprintf(dim, sizeof dim, "%ux%u", img.width, img.height);
+            std::snprintf(fmt, sizeof fmt, "f%x", t.format);
+            gpu_checkpoint(cb, "up_tex", dim, fmt);
+        }
         p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
         return;
     }
@@ -407,6 +417,12 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
         r.bufferOffset = u.offset;
         if (!copies_fit(t, &r, 1, u.offset, staged, bw, bh, host_bytes)) return clear_image(cb, img);
         transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (gpu_checkpoints_on()) {
+            char dim[20], fmt[20];
+            std::snprintf(dim, sizeof dim, "%ux%u", img.width, img.height);
+            std::snprintf(fmt, sizeof fmt, "f%x", t.format);
+            gpu_checkpoint(cb, "up_tex", dim, fmt);
+        }
         p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
         return;
     }
@@ -435,6 +451,12 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
             at += uint64_t(levels[k].width) * levels[k].height * slices * tb;
         }
         transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (gpu_checkpoints_on()) {
+            char dim[20], fmt[20];
+            std::snprintf(dim, sizeof dim, "%ux%u", img.width, img.height);
+            std::snprintf(fmt, sizeof fmt, "f%x", t.format);
+            gpu_checkpoint(cb, "up_tex", dim, fmt);
+        }
         p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(copies.size()),
                                  copies.data());
         button_icons_on_upload(cb, t, img, linear.data(), linear.size());
@@ -480,6 +502,12 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
     if (!copies_fit(t, copies.data(), uint32_t(copies.size()), u.offset, staged * scale, bw, bh, host_bytes))
         return clear_image(cb, img);
     transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    if (gpu_checkpoints_on()) {
+        char dim[20], fmt[20];
+        std::snprintf(dim, sizeof dim, "%ux%u", img.width, img.height);
+        std::snprintf(fmt, sizeof fmt, "f%x", t.format);
+        gpu_checkpoint(cb, "up_tex", dim, fmt);
+    }
     p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(copies.size()),
                              copies.data());
     button_icons_on_upload(cb, t, img, linear.data(), linear.size());

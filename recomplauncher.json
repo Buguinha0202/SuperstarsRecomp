@@ -32,6 +32,7 @@
       "id": "keys",
       "label": "Nintendo Switch prod.keys",
       "role": "key",
+      "optional": true,
       "formats": [
         {
           "type": "file",

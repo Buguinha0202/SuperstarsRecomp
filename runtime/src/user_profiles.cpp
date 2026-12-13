@@ -264,31 +264,48 @@ std::vector<EmulatorSave> detect_emulator_saves() {
         return id.substr(0, 4) + "..." + id.substr(id.size() - 4);
     };
 
-    std::vector<fs::path> eden_roots;
-    std::vector<fs::path> ryu_roots;
+    struct NamedRoot {
+        const char* label;
+        fs::path path;
+    };
+    std::vector<NamedRoot> yuzu_roots;
+    std::vector<NamedRoot> ryu_roots;
 #ifdef _WIN32
     if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata) {
         const fs::path base(appdata);
-        eden_roots.push_back(base / "eden" / "nand" / "user" / "save");
-        ryu_roots.push_back(base / "Ryujinx" / "bis" / "user" / "save");
-        ryu_roots.push_back(base / "Ryubing" / "bis" / "user" / "save");
+        yuzu_roots.push_back({"Eden", base / "eden" / "nand" / "user" / "save"});
+        yuzu_roots.push_back({"Yuzu", base / "yuzu" / "nand" / "user" / "save"});
+        yuzu_roots.push_back({"Suyu", base / "suyu" / "nand" / "user" / "save"});
+        yuzu_roots.push_back({"Sudachi", base / "sudachi" / "nand" / "user" / "save"});
+        yuzu_roots.push_back({"Citron", base / "citron" / "nand" / "user" / "save"});
+        ryu_roots.push_back({"Ryujinx", base / "Ryujinx" / "bis" / "user" / "save"});
+        ryu_roots.push_back({"Ryubing", base / "Ryubing" / "bis" / "user" / "save"});
     }
 #else
     const char* home = std::getenv("HOME");
     const char* xdg_data = std::getenv("XDG_DATA_HOME");
     const char* xdg_cfg = std::getenv("XDG_CONFIG_HOME");
-    if (xdg_data && *xdg_data) eden_roots.push_back(fs::path(xdg_data) / "eden" / "nand" / "user" / "save");
-    else if (home && *home) eden_roots.push_back(fs::path(home) / ".local" / "share" / "eden" / "nand" / "user" / "save");
-    if (xdg_cfg && *xdg_cfg) {
-        ryu_roots.push_back(fs::path(xdg_cfg) / "Ryujinx" / "bis" / "user" / "save");
-        ryu_roots.push_back(fs::path(xdg_cfg) / "Ryubing" / "bis" / "user" / "save");
-    } else if (home && *home) {
-        ryu_roots.push_back(fs::path(home) / ".config" / "Ryujinx" / "bis" / "user" / "save");
-        ryu_roots.push_back(fs::path(home) / ".config" / "Ryubing" / "bis" / "user" / "save");
+    const fs::path data_base = (xdg_data && *xdg_data)
+                                   ? fs::path(xdg_data)
+                                   : ((home && *home) ? (fs::path(home) / ".local" / "share") : fs::path{});
+    if (!data_base.empty()) {
+        yuzu_roots.push_back({"Eden", data_base / "eden" / "nand" / "user" / "save"});
+        yuzu_roots.push_back({"Yuzu", data_base / "yuzu" / "nand" / "user" / "save"});
+        yuzu_roots.push_back({"Suyu", data_base / "suyu" / "nand" / "user" / "save"});
+        yuzu_roots.push_back({"Sudachi", data_base / "sudachi" / "nand" / "user" / "save"});
+        yuzu_roots.push_back({"Citron", data_base / "citron" / "nand" / "user" / "save"});
+    }
+    const fs::path cfg_base = (xdg_cfg && *xdg_cfg)
+                                  ? fs::path(xdg_cfg)
+                                  : ((home && *home) ? (fs::path(home) / ".config") : fs::path{});
+    if (!cfg_base.empty()) {
+        ryu_roots.push_back({"Ryujinx", cfg_base / "Ryujinx" / "bis" / "user" / "save"});
+        ryu_roots.push_back({"Ryubing", cfg_base / "Ryubing" / "bis" / "user" / "save"});
     }
 #endif
 
-    for (const auto& save_root : eden_roots) {
+    for (const auto& entry : yuzu_roots) {
+        const fs::path& save_root = entry.path;
         ec.clear();
         if (!fs::is_directory(save_root, ec) || ec) continue;
         for (const auto& acct : fs::directory_iterator(save_root, ec)) {
@@ -304,14 +321,16 @@ std::vector<EmulatorSave> detect_emulator_saves() {
                 for (const char* tid : tids) {
                     const fs::path candidate = uid_dir.path() / tid;
                     if (is_game_save(candidate)) {
-                        add_unique("Eden (" + short_id(uid_dir.path().filename().string()) + ")", candidate);
+                        add_unique(std::string(entry.label) + " (" + short_id(uid_dir.path().filename().string()) + ")",
+                                   candidate);
                     }
                 }
             }
         }
     }
 
-    for (const auto& save_root : ryu_roots) {
+    for (const auto& entry : ryu_roots) {
+        const fs::path& save_root = entry.path;
         ec.clear();
         if (!fs::is_directory(save_root, ec) || ec) continue;
         for (const auto& slot_parent : fs::directory_iterator(save_root, ec)) {
@@ -325,7 +344,7 @@ std::vector<EmulatorSave> detect_emulator_saves() {
                 std::string id = slot_parent.path().filename().string();
                 size_t nz = id.find_first_not_of('0');
                 if (nz != std::string::npos) id = id.substr(nz);
-                add_unique("Ryubing (save " + id + ")", candidate);
+                add_unique(std::string(entry.label) + " (save " + id + ")", candidate);
             }
         }
     }

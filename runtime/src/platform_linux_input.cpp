@@ -511,6 +511,12 @@ void sample_input() {
             down[k] = physical[k] != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(pad, physical[k]);
         down[overlay::PhyTriggerL] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000;
         down[overlay::PhyTriggerR] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000;
+        static std::array<std::array<bool, overlay::kControlCount>, 4> prev_slot_state{};
+        for (size_t k = 0; k < overlay::kControlCount; ++k) {
+            if (down[k] && !prev_slot_state[slot][k] && overlay::is_open())
+                overlay::capture_pad_button(int(slot), int(k));
+            prev_slot_state[slot][k] = down[k];
+        }
         for (size_t a = 0; a < overlay::kControlCount; ++a)
             if (down[std::clamp(g_pad_binding[slot][a].load(), 0, int(overlay::kControlCount) - 1)]) q.buttons |= kActionBits[a];
         const int dz_l = (std::clamp(g_pad_left_deadzone[slot].load(std::memory_order_relaxed), 0, 34) * kStickMax) / 100;
@@ -528,6 +534,13 @@ void sample_input() {
         q.rx = axis(SDL_GAMEPAD_AXIS_RIGHTX, false, dz_r);
         q.ry = axis(SDL_GAMEPAD_AXIS_RIGHTY, true, dz_r);
     }
+    }
+    for (size_t slot = 0; slot < 4; ++slot) {
+        if (pad_connected[slot])
+            overlay::update_slot_pad(int(slot), physical_pads[slot].buttons, physical_pads[slot].lx,
+                                     physical_pads[slot].ly, physical_pads[slot].rx, physical_pads[slot].ry);
+        else
+            overlay::update_slot_pad(int(slot), 0, 0, 0, 0, 0);
     }
     // Keyboard: WASD / arrows move the stick; the 16 actions follow their bindings (defaults: Space A, Shift B, J X,
     // K Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -, M/N stick clicks, arrows D-pad). Not while the menu has the keys.
@@ -570,19 +583,30 @@ void sample_input() {
             if (physical_pads[slot].ry) players[player].ry = physical_pads[slot].ry;
         }
     } else {
+        const bool separate = g_keyboard_separate.load();
         bool used[7]{};
         for (int a : assignments) if (a >= 2 && a <= 6) used[a] = true;
         for (size_t player = 0; player < 4; ++player) {
             int a = assignments[player];
             if (a == 0) {
-                if (!used[2]) a = 2;
-                else for (int candidate = 3; candidate <= 6; ++candidate)
-                    if (!used[candidate] && pad_connected[candidate - 3]) { a = candidate; break; }
+                if (player == 0 && separate && !used[2]) a = 2;
+                else {
+                    for (int candidate = 3; candidate <= 6; ++candidate)
+                        if (!used[candidate] && pad_connected[candidate - 3]) { a = candidate; break; }
+                    if (a == 0 && !used[2]) a = 2;
+                }
                 if (a >= 2) used[a] = true;
             }
             if (a == 2) players[player] = p, connected[player] = true;
             else if (a >= 3 && a <= 6 && pad_connected[a - 3]) {
                 players[player] = physical_pads[a - 3]; connected[player] = true; player_slots[player] = a - 3;
+                if (player == 0 && !used[2] && !separate) {
+                    players[0].buttons |= p.buttons;
+                    if (p.lx) players[0].lx = p.lx;
+                    if (p.ly) players[0].ly = p.ly;
+                    if (p.rx) players[0].rx = p.rx;
+                    if (p.ry) players[0].ry = p.ry;
+                }
             }
         }
     }

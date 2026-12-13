@@ -758,6 +758,97 @@ void start(bool apply) {
     g.worker = std::thread(worker, apply);
 }
 
+std::string strip_unsupported_utf8_and_md(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size();) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        if (c == '\r') {
+            ++i;
+            continue;
+        }
+        if (c == '`' || (c == '*' && i + 1 < in.size() && in[i + 1] == '*')) {
+            i += (c == '*') ? 2 : 1;
+            continue;
+        }
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+            ++i;
+            continue;
+        }
+        uint32_t cp = 0;
+        size_t seq = 1;
+        if ((c & 0xE0) == 0xC0 && i + 1 < in.size()) {
+            cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(in[i + 1]) & 0x3Fu);
+            seq = 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < in.size()) {
+            cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(in[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(in[i + 2]) & 0x3Fu);
+            seq = 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < in.size()) {
+            // Skip 4-byte emoji/SMP codepoints not in the ImGui font atlas.
+            i += 4;
+            continue;
+        } else {
+            ++i;
+            continue;
+        }
+        const bool ok_cp = (cp >= 0x0080 && cp <= 0x00FF) || cp == 0x2013 || cp == 0x2014 ||
+                           (cp >= 0x2018 && cp <= 0x201E) || cp == 0x2022 || cp == 0x2026 ||
+                           (cp >= 0x2190 && cp <= 0x2193);
+        if (ok_cp) out.append(in, i, seq);
+        i += seq;
+    }
+    return out;
+}
+
+std::string format_release_notes(const std::string& raw) {
+    const std::string clean = strip_unsupported_utf8_and_md(raw);
+    std::istringstream iss(clean);
+    std::string line;
+    std::vector<std::string> lines;
+    bool prev_blank = true;
+
+    while (std::getline(iss, line)) {
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        size_t first = 0;
+        while (first < line.size() && (line[first] == ' ' || line[first] == '\t')) ++first;
+        if (first >= line.size()) {
+            if (!prev_blank) {
+                lines.emplace_back();
+                prev_blank = true;
+            }
+            continue;
+        }
+        std::string trimmed = line.substr(first);
+        if (trimmed.rfind("#", 0) == 0) {
+            size_t h = 0;
+            while (h < trimmed.size() && trimmed[h] == '#') ++h;
+            while (h < trimmed.size() && trimmed[h] == ' ') ++h;
+            trimmed = "# " + trimmed.substr(h);
+        } else if (trimmed.rfind("> ", 0) == 0) {
+            trimmed = trimmed.substr(2);
+            if (!trimmed.empty() && trimmed.front() == '*' && trimmed.back() == '*' && trimmed.size() >= 2) {
+                trimmed = trimmed.substr(1, trimmed.size() - 2);
+            }
+        } else if ((trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0)) {
+            const std::string indent = first >= 2 ? "    " : "  ";
+            trimmed = indent + "\xE2\x80\xA2 " + trimmed.substr(2);
+        }
+        // Collapse leading spaces on non-bullet lines.
+        lines.push_back(std::move(trimmed));
+        prev_blank = false;
+    }
+    while (!lines.empty() && lines.back().empty()) lines.pop_back();
+
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        out += lines[i];
+        if (i + 1 < lines.size()) out.push_back('\n');
+    }
+    return out;
+}
+
 }  // namespace
 
 void updates_init(bool config_mode) {
@@ -785,6 +876,27 @@ std::string updates_available_version() {
     std::lock_guard lk(g.lock);
     return (g.st == St::Available && g.rel.version[0]) ? std::string(g.rel.version) : std::string();
 }
+
+UpdateInfo updates_info() {
+    std::lock_guard lk(g.lock);
+    UpdateInfo out;
+    out.available = (g.st == St::Available && g.rel.version[0] != '\0');
+    out.applying = (g.st == St::Applying);
+    out.restarting = (g.st == St::Restarting);
+    out.failed = (g.st == St::Failed);
+    out.progress = std::clamp(g.progress.load(), 0.0f, 1.0f);
+    out.current_ver = current_version();
+    out.new_ver = g.rel.version;
+    out.title = strip_unsupported_utf8_and_md(g.rel.title);
+    out.notes = format_release_notes(g.rel.body);
+    out.page_url = g.rel.page_url;
+    out.step = g.step;
+    out.message = g.message;
+    out.zip_size = g.rel.zip_size;
+    return out;
+}
+
+void updates_start_apply() { start(true); }
 
 void page_updates(float k) {
     St st;
@@ -839,6 +951,30 @@ void page_updates(float k) {
                                 : "The release's notes, in your browser.",
                              true))
                 plat::open_folder(rel.page_url);
+            if (rel.body[0]) {
+                const std::string notes = format_release_notes(rel.body);
+                if (!notes.empty()) {
+                    rows::section(pt ? "O que há de novo" : "What's new");
+                    const ui::Theme& th = ui::theme();
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(th.panel));
+                    ImGui::BeginChild("##updates_notes_inline", {0, 200 * k}, ImGuiChildFlags_Borders);
+                    std::istringstream iss(notes);
+                    std::string line;
+                    while (std::getline(iss, line)) {
+                        if (line.empty()) {
+                            ImGui::Dummy({0, 4 * k});
+                        } else if (line.rfind("# ", 0) == 0) {
+                            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.accent2));
+                            ImGui::TextWrapped("%s", line.c_str() + 2);
+                            ImGui::PopStyleColor();
+                        } else {
+                            ImGui::TextWrapped("%s", line.c_str());
+                        }
+                    }
+                    ImGui::EndChild();
+                    ImGui::PopStyleColor();
+                }
+            }
             break;
         }
         case St::Applying:

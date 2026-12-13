@@ -28,6 +28,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include "lobby_client.h"
 #include "nextendo_client.h"
 #include "nvn/nvn_shader_prepare.h"
+#include "user_profiles.h"
 
 namespace nx::nvn {
 bool present_ui_frame();
@@ -59,6 +60,17 @@ std::atomic<ScreenFn> g_screen{nullptr};  // a full-window screen under the menu
 std::atomic<bool> g_swkbd_active{false};
 std::mutex g_swkbd_mu;
 std::condition_variable g_swkbd_cv;
+bool g_bug_modal_open = false;
+crash_recovery::CrashReportInfo g_bug_modal_info;
+uint64_t g_last_notified_report_seq = 0;
+bool g_save_modal_open = false;
+std::mutex g_save_pick_mu;
+std::string g_save_picked_dir;
+bool g_save_has_picked = false;
+std::vector<profiles::EmulatorSave> g_save_detected;
+std::string g_save_import_dir;
+std::string g_save_status_msg;
+bool g_save_status_err = false;
 struct SwkbdState {
     bool done = false;
     bool confirmed = false;
@@ -73,7 +85,7 @@ struct SwkbdState {
 // Input goes to the overlay: the menu is open, a screen is shown, the software keyboard is active, or crash recovery / shader prep is running.
 bool taking_input() {
     return g_open || g_screen.load() || g_swkbd_active.load() || progress_wanted() ||
-           crash_recovery::has_pending_crash();
+           crash_recovery::has_pending_crash() || g_bug_modal_open || g_save_modal_open;
 }
 std::atomic<bool> g_metrics{false};
 std::atomic<int> g_input_frames{0};  // frames to run after input while closed (hover/close animations)
@@ -82,6 +94,9 @@ std::atomic<bool> g_fading{false};   // the menu is still fading out
 // The pad as the player holds it (before filter_pad clears it), for navigation and live controller preview.
 std::atomic<uint64_t> g_pad_buttons{0};
 std::atomic<int32_t> g_pad_lx{0}, g_pad_ly{0}, g_pad_rx{0}, g_pad_ry{0};
+std::array<std::atomic<uint64_t>, 4> g_slot_buttons{};
+std::array<std::atomic<int32_t>, 4> g_slot_lx{}, g_slot_ly{}, g_slot_rx{}, g_slot_ry{};
+std::array<std::atomic<bool>, 4> g_slot_has_live{};
 std::atomic<int> g_pad_capture_slot{-1};
 std::atomic<int> g_pad_capture_action{-1};
 std::atomic<int> g_pad_captured_phys{-1};
@@ -520,12 +535,36 @@ void capture_pad_button(int slot, int physical_button) {
     if (want_slot >= 0 && slot != want_slot) return;
     g_pad_captured_phys.store(physical_button);
 }
-void live_pad_state(uint64_t& buttons, int32_t& lx, int32_t& ly, int32_t& rx, int32_t& ry) {
-    buttons = g_pad_buttons.load();
-    lx = g_pad_lx.load();
-    ly = g_pad_ly.load();
-    rx = g_pad_rx.load();
-    ry = g_pad_ry.load();
+void update_slot_pad(int slot, uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+    if (slot < 0 || slot >= 4) return;
+    const size_t s = size_t(slot);
+    g_slot_buttons[s].store(buttons, std::memory_order_relaxed);
+    g_slot_lx[s].store(lx, std::memory_order_relaxed);
+    g_slot_ly[s].store(ly, std::memory_order_relaxed);
+    g_slot_rx[s].store(rx, std::memory_order_relaxed);
+    g_slot_ry[s].store(ry, std::memory_order_relaxed);
+    g_slot_has_live[s].store(true, std::memory_order_relaxed);
+}
+void live_pad_state(int slot, uint64_t& buttons, int32_t& lx, int32_t& ly, int32_t& rx, int32_t& ry) {
+    if (slot >= 0 && slot < 4 && g_slot_has_live[size_t(slot)].load(std::memory_order_relaxed)) {
+        const size_t s = size_t(slot);
+        buttons = g_slot_buttons[s].load(std::memory_order_relaxed);
+        lx = g_slot_lx[s].load(std::memory_order_relaxed);
+        ly = g_slot_ly[s].load(std::memory_order_relaxed);
+        rx = g_slot_rx[s].load(std::memory_order_relaxed);
+        ry = g_slot_ry[s].load(std::memory_order_relaxed);
+        return;
+    }
+    if (slot == 0) {
+        buttons = g_pad_buttons.load();
+        lx = g_pad_lx.load();
+        ly = g_pad_ly.load();
+        rx = g_pad_rx.load();
+        ry = g_pad_ry.load();
+        return;
+    }
+    buttons = 0;
+    lx = ly = rx = ry = 0;
 }
 void start_pad_capture(int slot, int action) {
     g_pad_captured_phys.store(-1);
@@ -704,31 +743,48 @@ void speedrun_tick(double game_seconds, double wall_seconds, bool game_paused) {
     }
 }
 
+bool report_toast_pending() {
+    const crash_recovery::ReportSendStatus st = crash_recovery::send_status();
+    return st.state == crash_recovery::ReportSendState::Sending ||
+           ((st.state == crash_recovery::ReportSendState::Sent ||
+             st.state == crash_recovery::ReportSendState::Failed) &&
+            st.sequence != g_last_notified_report_seq);
+}
+
 bool frame_wanted() {
     return g_open || g_screen.load() || g_swkbd_active.load() || crash_recovery::has_pending_crash() ||
+           g_bug_modal_open || g_save_modal_open || report_toast_pending() ||
            g_metrics || speedrun_timer_wanted() || g_input_frames > 0 || g_fading || progress_wanted() ||
            ui::notices_active();
 }
 
-void draw_crash_modal(float h) {
-    if (!crash_recovery::has_pending_crash()) return;
-    const crash_recovery::CrashReportInfo info = crash_recovery::pending_crash_info();
-    const std::vector<crash_recovery::SaveBackupInfo> backups = crash_recovery::list_save_backups();
+void draw_report_modal(float h, bool is_crash) {
+    const crash_recovery::CrashReportInfo info =
+        is_crash ? crash_recovery::pending_crash_info() : g_bug_modal_info;
+    const std::vector<crash_recovery::SaveBackupInfo> backups =
+        is_crash ? crash_recovery::list_save_backups() : std::vector<crash_recovery::SaveBackupInfo>{};
     const bool pt = (menu_language() == 13);
     const ImGuiIO& io = ImGui::GetIO();
     const float sc = std::clamp(h / 720.0f, 0.75f, 4.0f);
 
     static bool prev_active = false;
+    static bool prev_is_crash = true;
     static uint64_t prev_pad = 0;
     static double restore_armed_at = -10.0;
-    const bool appearing = !prev_active;
+    static char note_buf[256] = {};
+    static bool was_typing_note = false;
+    const bool appearing = !prev_active || (prev_is_crash != is_crash);
     const uint64_t pad_now = g_pad_buttons.load();
     if (appearing) {
         prev_pad = pad_now;
         restore_armed_at = -10.0;
+        std::memset(note_buf, 0, sizeof note_buf);
+        was_typing_note = false;
+        if (is_crash) crash_recovery::reset_send_status();
         ImGui::SetNextWindowFocus();
     }
     prev_active = true;
+    prev_is_crash = is_crash;
     const uint64_t pad_pressed = pad_now & ~prev_pad;
     prev_pad = pad_now;
 
@@ -737,31 +793,80 @@ void draw_crash_modal(float h) {
     ImGui::SetNextWindowSize({std::min(620.0f * sc, io.DisplaySize.x * 0.9f), 0.0f}, ImGuiCond_Always);
     const ImGuiWindowFlags wf = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
                                 ImGuiWindowFlags_NoSavedSettings;
-    const char* win_title = pt ? "Recuperação da Sessão Anterior###crash_recovery"
-                               : "Previous Session Recovery###crash_recovery";
+    const char* win_title = is_crash
+                                ? (pt ? "Recuperação da Sessão Anterior###report_modal"
+                                      : "Previous Session Recovery###report_modal")
+                                : (pt ? "Reportar Problema###report_modal"
+                                      : "Report a Bug###report_modal");
     bool dismiss = false;
+    bool typing_note_now = false;
     if (ImGui::Begin(win_title, nullptr, wf)) {
         ImGui::Spacing();
-        ImGui::TextWrapped("%s", pt
-            ? "O jogo fechou inesperadamente na última vez. Um relatório limpo (sem seu nome de usuário nos caminhos) foi salvo automaticamente."
-            : "The game closed unexpectedly last time. A sanitized diagnostic report (with user paths redacted) was saved automatically.");
+        if (is_crash) {
+            ImGui::TextWrapped("%s", pt
+                ? "O jogo fechou inesperadamente na última vez. Um relatório limpo (sem seu nome de usuário nos caminhos) foi salvo e pode ser enviado direto para o Discord da equipe."
+                : "The game closed unexpectedly last time. A sanitized diagnostic report (with user paths redacted) was saved and can be sent directly to the team's Discord.");
+        } else {
+            ImGui::TextWrapped("%s", pt
+                ? "Um relatório limpo (sem seu nome de usuário nos caminhos) foi gerado e pode ser enviado direto para o Discord da equipe."
+                : "A sanitized diagnostic report (with user paths redacted) was generated and can be sent directly to the team's Discord.");
+        }
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();
 
         ImGui::Text("%s: %s", pt ? "Versão" : "Version", info.version.c_str());
         ImGui::Text("GPU: %s", info.gpu.c_str());
-        ImGui::Text("%s: %s", pt ? "Último Minigame / NRO" : "Last Minigame / NRO", info.active_nro.c_str());
-        ImGui::TextWrapped("%s: %s", pt ? "Motivo detectado" : "Detected reason", info.reason.c_str());
+        ImGui::Text("%s: %s",
+                    is_crash ? (pt ? "Último Minigame / NRO" : "Last Minigame / NRO")
+                             : (pt ? "Minigame / NRO atual" : "Current Minigame / NRO"),
+                    info.active_nro.c_str());
+        if (is_crash) {
+            ImGui::TextWrapped("%s: %s", pt ? "Motivo detectado" : "Detected reason", info.reason.c_str());
+        }
+        ImGui::Spacing();
+
+        const crash_recovery::ReportSendStatus st = crash_recovery::send_status();
+        const bool is_sending = (st.state == crash_recovery::ReportSendState::Sending);
+        const bool is_sent = (st.state == crash_recovery::ReportSendState::Sent);
+        const bool is_failed = (st.state == crash_recovery::ReportSendState::Failed);
+
+        ImGui::TextDisabled("%s", pt ? "Nota opcional:" : "Optional note:");
+        ImGui::SetNextItemWidth(-1.0f);
+        if (is_sending || is_sent) ImGui::BeginDisabled(true);
+        ImGui::InputTextWithHint("##report_note",
+                                 pt ? "O que aconteceu? (opcional)" : "What happened? (optional)",
+                                 note_buf, sizeof note_buf);
+        typing_note_now = ImGui::IsItemActive();
+        if (is_sending || is_sent) ImGui::EndDisabled();
         ImGui::Spacing();
 
         const float full_w = -1.0f;
-        if (ImGui::Button(pt ? "Reportar no GitHub (1 clique)" : "Report on GitHub (1-click)", {full_w, 0})) {
-            ImGui::SetClipboardText(info.markdown_body.c_str());
-            plat::open_folder(info.github_url);
-            ui::notify(pt ? "Issue aberta! Use Ctrl+V para colar o log completo"
-                          : "GitHub opened! Press Ctrl+V to paste the full log");
+        if (is_sending) {
+            ImGui::BeginDisabled(true);
+            ImGui::Button(pt ? "Enviando para o Discord..." : "Sending to Discord...", {full_w, 0});
+            ImGui::EndDisabled();
+        } else if (is_sent) {
+            ImGui::BeginDisabled(true);
+            ImGui::Button(pt ? "Relatório enviado" : "Report sent", {full_w, 0});
+            ImGui::EndDisabled();
+            ImGui::TextColored({0.45f, 0.92f, 0.58f, 1.0f}, "%s %s",
+                               pt ? "Enviado! ID:" : "Sent! ID:", st.report_id.c_str());
+        } else {
+            const char* send_label = is_failed
+                                         ? (pt ? "Tentar enviar novamente" : "Retry sending")
+                                         : (pt ? "Enviar relatório (1 clique)" : "Send report (1-click)");
+            if (ImGui::Button(send_label, {full_w, 0})) {
+                crash_recovery::submit_report_async(info, note_buf);
+            }
+            if (is_failed && !st.error_message.empty()) {
+                ImGui::TextColored({1.0f, 0.55f, 0.45f, 1.0f}, "%s", st.error_message.c_str());
+                ImGui::TextDisabled("%s", pt
+                    ? "O arquivo de log local continua salvo na pasta crash_reports."
+                    : "Your local log file is still safely saved in crash_reports.");
+            }
         }
+
         if (ImGui::Button(pt ? "Mostrar arquivo do log" : "Show log report file", {full_w, 0})) {
             plat::reveal_file(info.report_path);
         }
@@ -769,7 +874,7 @@ void draw_crash_modal(float h) {
             ImGui::SetClipboardText(info.markdown_body.c_str());
             ui::notify(pt ? "Relatório completo copiado!" : "Full report copied!");
         }
-        if (!backups.empty()) {
+        if (is_crash && !backups.empty()) {
             const bool armed = (ImGui::GetTime() - restore_armed_at) < 4.0;
             std::string btn_label;
             if (armed) {
@@ -793,9 +898,218 @@ void draw_crash_modal(float h) {
                     restore_armed_at = ImGui::GetTime();
                 }
             }
+            if (backups.size() > 1) {
+                const std::string pick_label =
+                    pt ? ("Escolher outro backup (" + std::to_string(backups.size()) + " disponíveis)")
+                       : ("Choose another backup (" + std::to_string(backups.size()) + " available)");
+                if (ImGui::Button(pick_label.c_str(), {full_w, 0})) {
+                    open_save_manager_modal();
+                }
+            }
         }
         ImGui::Spacing();
-        if (ImGui::Button(pt ? "Continuar para o jogo" : "Continue to game", {full_w, 0})) {
+        const char* close_label = is_crash
+                                      ? (pt ? "Continuar para o jogo" : "Continue to game")
+                                      : (pt ? "Fechar" : "Close");
+        if (ImGui::Button(close_label, {full_w, 0})) {
+            dismiss = true;
+        }
+        if (appearing) ImGui::SetItemDefaultFocus();
+        const bool can_hotkey_close = !typing_note_now && !was_typing_note && !io.WantTextInput;
+        if (can_hotkey_close && (ImGui::IsKeyPressed(ImGuiKey_Escape) || (pad_pressed & plat::kB))) {
+            dismiss = true;
+        }
+        ImGui::Spacing();
+    }
+    ImGui::End();
+    was_typing_note = typing_note_now;
+    if (dismiss) {
+        prev_active = false;
+        was_typing_note = false;
+        if (is_crash) {
+            crash_recovery::dismiss_pending_crash();
+        } else {
+            g_bug_modal_open = false;
+        }
+    }
+}
+
+void draw_save_manager_modal(float h) {
+    if (!g_save_modal_open) return;
+    {
+        std::lock_guard lk(g_save_pick_mu);
+        if (g_save_has_picked) {
+            g_save_has_picked = false;
+            if (!g_save_picked_dir.empty()) {
+                g_save_import_dir = g_save_picked_dir;
+                g_save_status_msg.clear();
+                g_save_status_err = false;
+            }
+            g_save_picked_dir.clear();
+        }
+    }
+
+    const std::vector<crash_recovery::SaveBackupInfo> backups = crash_recovery::list_save_backups();
+    const bool pt = (menu_language() == 13);
+    const ImGuiIO& io = ImGui::GetIO();
+    const float sc = std::clamp(h / 720.0f, 0.75f, 4.0f);
+
+    static bool prev_active = false;
+    static uint64_t prev_pad = 0;
+    static int selected_backup = 0;
+    static double restore_armed_at = -10.0;
+    static double import_armed_at = -10.0;
+    const bool appearing = !prev_active;
+    const uint64_t pad_now = g_pad_buttons.load();
+    if (appearing) {
+        prev_pad = pad_now;
+        selected_backup = 0;
+        restore_armed_at = -10.0;
+        import_armed_at = -10.0;
+        ImGui::SetNextWindowFocus();
+    }
+    prev_active = true;
+    const uint64_t pad_pressed = pad_now & ~prev_pad;
+    prev_pad = pad_now;
+
+    if (selected_backup >= static_cast<int>(backups.size())) {
+        selected_backup = backups.empty() ? 0 : static_cast<int>(backups.size() - 1);
+    }
+
+    ImGui::GetBackgroundDrawList()->AddRectFilled({0, 0}, io.DisplaySize, IM_COL32(4, 2, 10, 185));
+    ImGui::SetNextWindowPos({io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(640.0f * sc, io.DisplaySize.x * 0.9f), 0.0f}, ImGuiCond_Always);
+    const ImGuiWindowFlags wf = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                                ImGuiWindowFlags_NoSavedSettings;
+    const char* win_title = pt ? "Gerenciar Backups & Importar Save###save_manager"
+                               : "Save Backups & Import###save_manager";
+    bool dismiss = false;
+    if (ImGui::Begin(win_title, nullptr, wf)) {
+        const float full_w = -1.0f;
+        ImGui::Spacing();
+        ImGui::TextUnformatted(pt ? "1. Backups automáticos (até 5 snapshots recentes)"
+                                  : "1. Automatic backups (up to 5 newest snapshots)");
+        ImGui::Spacing();
+        if (backups.empty()) {
+            ImGui::TextDisabled("%s", pt ? "Nenhum backup automático salvo ainda." : "No automatic backups found yet.");
+        } else {
+            for (int i = 0; i < static_cast<int>(backups.size()); ++i) {
+                ImGui::PushID(i);
+                std::string label = backups[i].display_time;
+                if (i == 0) label += pt ? "  (Mais recente)" : "  (Latest)";
+                const bool sel = (i == selected_backup);
+                if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+                if (ImGui::Button(label.c_str(), {full_w, 0})) {
+                    selected_backup = i;
+                    restore_armed_at = -10.0;
+                }
+                if (sel) ImGui::PopStyleColor();
+                ImGui::PopID();
+            }
+            const bool armed_restore = (ImGui::GetTime() - restore_armed_at) < 4.0;
+            const char* restore_label = armed_restore
+                                            ? (pt ? "Clique novamente para confirmar restauração"
+                                                  : "Click again to confirm backup restore")
+                                            : (pt ? "Restaurar backup selecionado" : "Restore selected backup");
+            if (ImGui::Button(restore_label, {full_w, 0})) {
+                if (armed_restore) {
+                    std::string err;
+                    if (crash_recovery::restore_save_backup(backups[selected_backup].id, err)) {
+                        restore_armed_at = -10.0;
+                        g_save_status_err = false;
+                        g_save_status_msg = pt ? "Backup restaurado! Reinicie o jogo para recarregar o save."
+                                               : "Backup restored! Restart the game to reload the save.";
+                        ui::notify(g_save_status_msg.c_str());
+                    } else {
+                        g_save_status_err = true;
+                        g_save_status_msg = err.empty() ? "Restore failed." : err;
+                        ui::notify(g_save_status_msg.c_str());
+                    }
+                } else {
+                    restore_armed_at = ImGui::GetTime();
+                }
+            }
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        ImGui::TextUnformatted(pt ? "2. Importar save de Emulador / Switch"
+                                  : "2. Import save from Emulator / Switch");
+        ImGui::Spacing();
+
+        if (g_save_detected.empty()) {
+            ImGui::TextDisabled("%s", pt ? "Nenhum save de Eden/Yuzu/Ryujinx/Ryubing detectado automaticamente."
+                                         : "No Eden/Yuzu/Ryujinx/Ryubing saves detected automatically.");
+        } else {
+            for (int i = 0; i < static_cast<int>(g_save_detected.size()); ++i) {
+                ImGui::PushID(1000 + i);
+                const std::string p_str = g_save_detected[i].path.string();
+                const bool sel = (g_save_import_dir == p_str);
+                if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+                if (ImGui::Button(g_save_detected[i].label.c_str(), {full_w, 0})) {
+                    g_save_import_dir = p_str;
+                    import_armed_at = -10.0;
+                    g_save_status_msg.clear();
+                    g_save_status_err = false;
+                }
+                if (sel) ImGui::PopStyleColor();
+                ImGui::PopID();
+            }
+        }
+
+        if (ImGui::Button(pt ? "Escolher pasta do save (hs_save_data)..." : "Choose save folder (hs_save_data)...",
+                          {full_w, 0})) {
+            const std::string start = g_save_import_dir.empty() ? plat::data_root() : g_save_import_dir;
+            plat::pick_folder(pt ? "Selecione a pasta de save (contendo hs_save_data)"
+                                 : "Select save folder (containing hs_save_data)",
+                              start, [](std::string p) {
+                                  std::lock_guard lk(g_save_pick_mu);
+                                  g_save_picked_dir = std::move(p);
+                                  g_save_has_picked = true;
+                              });
+        }
+        ImGui::TextWrapped("%s %s", pt ? "Pasta selecionada:" : "Selected folder:",
+                           g_save_import_dir.empty() ? (pt ? "(nenhuma)" : "(none)") : g_save_import_dir.c_str());
+
+        const bool can_import = !g_save_import_dir.empty();
+        if (!can_import) ImGui::BeginDisabled(true);
+        const bool armed_import = (ImGui::GetTime() - import_armed_at) < 4.0;
+        const char* import_label = armed_import
+                                       ? (pt ? "Clique novamente para confirmar importação"
+                                             : "Click again to confirm save import")
+                                       : (pt ? "Importar save selecionado" : "Import selected save");
+        if (ImGui::Button(import_label, {full_w, 0})) {
+            if (armed_import) {
+                std::filesystem::path backup_out;
+                std::string err;
+                if (profiles::import_save(nx_u8path(plat::data_root()), nx_u8path(g_save_import_dir),
+                                          profiles::current(), backup_out, err)) {
+                    import_armed_at = -10.0;
+                    g_save_status_err = false;
+                    g_save_status_msg = pt ? "Save importado! Reinicie o jogo para carregar o novo progresso."
+                                           : "Save imported! Restart the game to load the imported save.";
+                    ui::notify(g_save_status_msg.c_str());
+                } else {
+                    import_armed_at = -10.0;
+                    g_save_status_err = true;
+                    g_save_status_msg = err.empty() ? "Import failed." : err;
+                    ui::notify(g_save_status_msg.c_str());
+                }
+            } else {
+                import_armed_at = ImGui::GetTime();
+            }
+        }
+        if (!can_import) ImGui::EndDisabled();
+
+        if (!g_save_status_msg.empty()) {
+            const ImVec4 col = g_save_status_err ? ImVec4{1.0f, 0.55f, 0.45f, 1.0f}
+                                                 : ImVec4{0.45f, 0.92f, 0.58f, 1.0f};
+            ImGui::TextColored(col, "%s", g_save_status_msg.c_str());
+        }
+
+        ImGui::Spacing();
+        if (ImGui::Button(pt ? "Fechar" : "Close", {full_w, 0})) {
             dismiss = true;
         }
         if (appearing) ImGui::SetItemDefaultFocus();
@@ -807,7 +1121,7 @@ void draw_crash_modal(float h) {
     ImGui::End();
     if (dismiss) {
         prev_active = false;
-        crash_recovery::dismiss_pending_crash();
+        g_save_modal_open = false;
     }
 }
 
@@ -1061,6 +1375,19 @@ bool show_swkbd(const std::string& title, const std::string& initial_utf8, size_
 void notify(const char* text) { ui::notify(text); }
 void notify_screenshot(const uint8_t* rgba, int w, int h) { ui::notify_screenshot(rgba, w, h); }
 
+void open_bug_report_modal(const std::string& settings_summary) {
+    g_bug_modal_info = crash_recovery::create_bug_report(settings_summary);
+    crash_recovery::reset_send_status();
+    g_bug_modal_open = true;
+}
+
+void open_save_manager_modal() {
+    g_save_detected = profiles::detect_emulator_saves();
+    g_save_status_msg.clear();
+    g_save_status_err = false;
+    g_save_modal_open = true;
+}
+
 void ensure_context() {
     if (ImGui::GetCurrentContext()) return;
     IMGUI_CHECKVERSION();
@@ -1113,6 +1440,7 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
                     break;
                 }
                 if (e.key == KeyEscape && e.down && g_open && g_capture < 0 &&
+                    !crash_recovery::has_pending_crash() && !g_bug_modal_open && !g_save_modal_open &&
                     !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
                     set_open(false, "Esc");
                     break;
@@ -1130,8 +1458,9 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
     static uint64_t previous_pad = 0;
     const uint64_t pad = g_pad_buttons.load();
     if (g_open && (pad & ~previous_pad & plat::kB) && !g_swkbd_active.load() &&
-        !crash_recovery::has_pending_crash() && g_capture < 0 && g_pad_capture_action.load() < 0 &&
-        !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup))
+        !crash_recovery::has_pending_crash() && !g_bug_modal_open && !g_save_modal_open && g_capture < 0 &&
+        g_pad_capture_action.load() < 0 && !ImGui::IsAnyItemActive() &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup))
         set_open(false, "B");
     previous_pad = pad;
     feed_pad(io);
@@ -1166,7 +1495,30 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
         if (open && !still_open) set_open(false, "menu"), g_capture = -1;
     }
     if (g_swkbd_active.load()) draw_swkbd(float(h));
-    if (crash_recovery::has_pending_crash()) draw_crash_modal(float(h));
+    if (g_save_modal_open) {
+        draw_save_manager_modal(float(h));
+    } else if (crash_recovery::has_pending_crash()) {
+        draw_report_modal(float(h), true);
+    } else if (g_bug_modal_open) {
+        draw_report_modal(float(h), false);
+    }
+    {
+        const crash_recovery::ReportSendStatus st = crash_recovery::send_status();
+        if (st.sequence != g_last_notified_report_seq) {
+            const bool pt = (menu_language() == 13);
+            if (st.state == crash_recovery::ReportSendState::Sent) {
+                g_last_notified_report_seq = st.sequence;
+                const std::string msg =
+                    (pt ? "Relatório enviado para o Discord! ID: " : "Report sent to Discord! ID: ") + st.report_id;
+                ui::notify(msg.c_str());
+            } else if (st.state == crash_recovery::ReportSendState::Failed) {
+                g_last_notified_report_seq = st.sequence;
+                const std::string msg =
+                    (pt ? "Falha ao enviar relatório: " : "Failed to send report: ") + st.error_message;
+                ui::notify(msg.c_str());
+            }
+        }
+    }
     ui::draw_notices(float(h));
     ImGui::Render();
     return ImGui::GetDrawData();

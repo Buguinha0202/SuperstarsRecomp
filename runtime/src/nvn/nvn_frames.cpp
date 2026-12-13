@@ -70,7 +70,8 @@ struct Slot {
     int split_part = -1;                  // pipelined: the part that ends with the last dispatch
     bool ok = true;                       // the current part is recording (a failed begin leaves nothing to queue)
     VkSemaphore acquired = VK_NULL_HANDLE;          // a present's swapchain image
-    VkDescriptorPool descriptors = VK_NULL_HANDLE;  // made on first use (presents need none)
+    std::vector<VkDescriptorPool> descriptors;  // made on first use, grown on overflow (presents need none)
+    uint32_t descriptor_pool_idx = 0;
     bool descriptors_used = false;
     uint32_t descriptors_count = 0;
     std::atomic<bool> reset_done{true};  // the janitor reset its pools (nvn_janitor.cpp); frame_begin waits for it
@@ -139,7 +140,12 @@ ReuseKey reuse_key(const Texture& t) {
     if (!key_swizzle) swizzle = 0;
     return {t.memory, t.format, t.width, t.height, t.depth, t.levels, t.target, t.samples, swizzle};
 }
-std::map<ReuseKey, std::pair<uint64_t, std::shared_ptr<GpuImage>>> g_reusable;  // key -> (kept at, image)
+struct ReusableEntry {
+    uint64_t clock = 0;
+    uint64_t safe_serial = 0;  // submit serial after which this image is safe to destroy
+    std::shared_ptr<GpuImage> image;
+};
+std::map<ReuseKey, ReusableEntry> g_reusable;  // key -> entry
 uint64_t g_reuse_clock = 0, g_reused = 0;
 uint64_t g_reusable_bytes = 0;
 constexpr uint64_t kReusableImageCacheBudget = 256ull << 20;  // keep at most 256 MiB of released render images
@@ -188,12 +194,20 @@ bool retire_oldest() {
         s->reset_done.store(false, std::memory_order_relaxed);
         janitor_run([s] {
             if (g_slot_pools && s->pool_used) p_vkResetCommandPool(vk_device(), s->pool, 0);
-            if (s->descriptors_used) p_vkResetDescriptorPool(vk_device(), s->descriptors, 0);
+            if (s->descriptors_used) {
+                for (VkDescriptorPool p : s->descriptors)
+                    if (p) p_vkResetDescriptorPool(vk_device(), p, 0);
+                s->descriptor_pool_idx = 0;
+            }
             s->pool_used = s->descriptors_used = false;
             s->reset_done.store(true, std::memory_order_release);
         });
     } else {
-        if (s->descriptors_used) p_vkResetDescriptorPool(vk_device(), s->descriptors, 0);
+        if (s->descriptors_used) {
+            for (VkDescriptorPool p : s->descriptors)
+                if (p) p_vkResetDescriptorPool(vk_device(), p, 0);
+            s->descriptor_pool_idx = 0;
+        }
         s->descriptors_used = false;
     }
     g_tail = std::max(g_tail, s->ring_end);
@@ -231,6 +245,7 @@ bool begin_part(VkCommandBuffer cb) {
     mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0,
                            nullptr, 0, nullptr);
+    gpu_checkpoint(cb, "part_begin");
     return true;
 }
 
@@ -246,6 +261,7 @@ bool submit_part(VkCommandBuffer cb, VkFence fence, VkSemaphore wait, VkSemaphor
         p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr,
                                0, nullptr);
     }
+    gpu_checkpoint(cb, "part_end");
     p_vkEndCommandBuffer(cb);
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -358,9 +374,9 @@ uint64_t trim_reusable_image_cache() {
     {
         std::lock_guard lk(g_grave_lock);
         for (auto& [key, entry] : g_reusable) {
-            if (!entry.second) continue;
-            released += entry.second->allocation_size;
-            g_grave.push_back({g_submitted + 1, std::move(entry.second)});
+            if (!entry.image) continue;
+            released += entry.image->allocation_size;
+            g_grave.push_back({std::max(entry.safe_serial, g_submitted + 1), std::move(entry.image)});
             ++count;
         }
         g_reusable.clear();
@@ -378,11 +394,18 @@ uint64_t reclaim_reusable_images_now() {
         retire_through(g_submitted);
         free_retired_images(frame_completed());
     }
+    const bool recording = async_gpu() && g_current != nullptr;
+    const uint64_t completed = async_gpu() ? frame_completed() : UINT64_MAX;
     std::vector<std::shared_ptr<GpuImage>> dead;
     {
         std::lock_guard lk(g_grave_lock);
-        for (auto& [key, entry] : g_reusable)
-            if (entry.second) dead.push_back(std::move(entry.second));
+        for (auto& [key, entry] : g_reusable) {
+            if (!entry.image) continue;
+            if (!recording || entry.safe_serial <= completed)
+                dead.push_back(std::move(entry.image));
+            else
+                g_grave.push_back({entry.safe_serial, std::move(entry.image)});
+        }
         g_reusable.clear();
         g_reusable_bytes = 0;
     }
@@ -484,6 +507,7 @@ VkCommandBuffer frame_begin(bool replay) {
     g_next = (g_next + 1) % g_slot_count;
     g_begin = g_head;
     s.replay = replay, s.part = s.queued = s.waited = 0, s.split_part = -1, s.ok = true;
+    s.descriptor_pool_idx = 0;
     s.descriptors_count = 0;
     s.begin_ns = plat::monotonic_ns();
     g_plan_dispatches = g_seen_dispatches = 0;
@@ -669,15 +693,42 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
 VkDescriptorSet frame_descriptor_set(VkDescriptorSetLayout layout) {
     if (!g_current) return VK_NULL_HANDLE;
     Slot& s = *g_current;
-    if (!s.descriptors) s.descriptors = make_descriptor_pool();
+    if (s.descriptors.empty()) {
+        if (VkDescriptorPool p = make_descriptor_pool())
+            s.descriptors.push_back(p);
+        else
+            return VK_NULL_HANDLE;
+    }
+    if (s.descriptor_pool_idx >= s.descriptors.size()) s.descriptor_pool_idx = 0;
     s.descriptors_used = true;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    ai.descriptorPool = s.descriptors;
+    ai.descriptorPool = s.descriptors[s.descriptor_pool_idx];
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &layout;
     VkDescriptorSet set = VK_NULL_HANDLE;
-    if (p_vkAllocateDescriptorSets(vk_device(), &ai, &set) != VK_SUCCESS) log("nvn/vk: descriptor pool exhausted");
-    else s.descriptors_count++;
+    VkResult r = p_vkAllocateDescriptorSets(vk_device(), &ai, &set);
+    if (r == VK_ERROR_OUT_OF_POOL_MEMORY || r == VK_ERROR_FRAGMENTED_POOL) {
+        s.descriptor_pool_idx++;
+        if (s.descriptor_pool_idx >= s.descriptors.size()) {
+            if (VkDescriptorPool extra = make_descriptor_pool()) {
+                s.descriptors.push_back(extra);
+                log("nvn/vk: descriptor pool grew to %zu pools for slot", s.descriptors.size());
+            }
+        }
+        if (s.descriptor_pool_idx < s.descriptors.size()) {
+            ai.descriptorPool = s.descriptors[s.descriptor_pool_idx];
+            set = VK_NULL_HANDLE;
+            r = p_vkAllocateDescriptorSets(vk_device(), &ai, &set);
+        }
+    }
+    if (r != VK_SUCCESS) {
+        static uint64_t exh = 0;
+        const uint64_t n = ++exh;
+        if (n <= 8 || (n & 1023) == 0)
+            log("nvn/vk: descriptor pool exhausted (%d, count=%llu)", int(r), (unsigned long long)n);
+        return VK_NULL_HANDLE;
+    }
+    s.descriptors_count++;
     return set;
 }
 
@@ -704,9 +755,9 @@ void free_retired_images(uint64_t completed) {
         std::lock_guard lk(g_grave_lock);
         g_reuse_clock++;  // once per submit and present
         for (auto it = g_reusable.begin(); it != g_reusable.end();)
-            if (it->second.first + 8 < g_reuse_clock) {
-                if (it->second.second) g_reusable_bytes -= std::min(g_reusable_bytes, it->second.second->allocation_size);
-                g_grave.push_back({g_submitted + 1, std::move(it->second.second)});
+            if (it->second.clock + 8 < g_reuse_clock) {
+                if (it->second.image) g_reusable_bytes -= std::min(g_reusable_bytes, it->second.image->allocation_size);
+                g_grave.push_back({std::max(it->second.safe_serial, g_submitted + 1), std::move(it->second.image)});
                 it = g_reusable.erase(it);
             } else {
                 ++it;
@@ -774,24 +825,24 @@ Texture::~Texture() {
     std::lock_guard lk(g_grave_lock);
     if (image->rendered && image->image && memory) {
         auto& slot = g_reusable[reuse_key(*this)];
-        if (slot.second) {
-            g_reusable_bytes -= std::min(g_reusable_bytes, slot.second->allocation_size);
-            g_grave.push_back({g_submitted + 1, std::move(slot.second)});
+        if (slot.image) {
+            g_reusable_bytes -= std::min(g_reusable_bytes, slot.image->allocation_size);
+            g_grave.push_back({std::max(slot.safe_serial, g_submitted + 1), std::move(slot.image)});
         }
         const uint64_t image_bytes = image->allocation_size;
-        slot = {g_reuse_clock, std::move(image)};
+        slot = {g_reuse_clock, g_submitted + 1, std::move(image)};
         g_reusable_bytes += image_bytes;
         size_t evicted = 0;
         uint64_t evicted_bytes = 0;
         while (g_reusable_bytes > kReusableImageCacheBudget && !g_reusable.empty()) {
             auto oldest = std::min_element(g_reusable.begin(), g_reusable.end(),
-                                           [](const auto& a, const auto& b) { return a.second.first < b.second.first; });
+                                           [](const auto& a, const auto& b) { return a.second.clock < b.second.clock; });
             if (oldest == g_reusable.end()) break;
-            if (oldest->second.second) {
-                const uint64_t bytes = oldest->second.second->allocation_size;
+            if (oldest->second.image) {
+                const uint64_t bytes = oldest->second.image->allocation_size;
                 g_reusable_bytes -= std::min(g_reusable_bytes, bytes);
                 evicted_bytes += bytes;
-                g_grave.push_back({g_submitted + 1, std::move(oldest->second.second)});
+                g_grave.push_back({std::max(oldest->second.safe_serial, g_submitted + 1), std::move(oldest->second.image)});
             }
             g_reusable.erase(oldest);
             ++evicted;
@@ -848,7 +899,7 @@ std::shared_ptr<GpuImage> reuse_image(const Texture& t) {
     std::lock_guard lk(g_grave_lock);
     auto it = g_reusable.find(reuse_key(t));
     if (it == g_reusable.end()) return nullptr;
-    std::shared_ptr<GpuImage> img = std::move(it->second.second);
+    std::shared_ptr<GpuImage> img = std::move(it->second.image);
     if (img) g_reusable_bytes -= std::min(g_reusable_bytes, img->allocation_size);
     g_reusable.erase(it);
     g_reused++;

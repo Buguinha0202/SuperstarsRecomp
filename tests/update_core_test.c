@@ -297,8 +297,22 @@ static void retro(void) {
     CHECK(!uc_launcher_installed("C:\\Games\\SuperWonders", "C:\\Games", none, "0"));
 }
 
+static void release_notes(void) {
+    UcRelease r;
+    static const char json[] =
+        "[{\"tag_name\":\"v0.6.0\",\"draft\":false,"
+        "\"name\":\"SuperstarsRecomp v0.6.0\","
+        "\"body\":\"### Fixed\\n- A\\u2192B (acentua\\u00e7\\u00e3o)\","
+        "\"html_url\":\"https://example.test/r/v0.6.0\","
+        "\"assets\":[" SWZ("0.6.0") "]}]";
+    CHECK(uc_pick_release(json, "0.5.1", "-Windows-x64.zip", false, &r, NULL) == UC_PICK_UPDATE);
+    CHECK(!strcmp(r.title, "SuperstarsRecomp v0.6.0"));
+    CHECK(!strcmp(r.body, "### Fixed\n- A\xE2\x86\x92" "B (acentua\xC3\xA7\xC3\xA3o)"));
+}
+
 int main(void) {
     superwonders_rules();
+    release_notes();
     retro();
     versions();
     launchers();

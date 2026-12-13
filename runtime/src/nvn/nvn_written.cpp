@@ -83,6 +83,7 @@ Upload alloc_anchored(uint64_t bytes, uint64_t anchor) {
 // visible to everything after. What the dispatches recorded so far wrote is there when the copy runs: dispatch()
 // ends each one with a barrier to all later commands. Outside render passes.
 void copy_regions(VkCommandBuffer cb, size_t rlo, size_t rhi, const uint8_t* p, uint64_t size, const Upload& to) {
+    gpu_checkpoint(cb, "writ_cpy");
     for (size_t i = rlo; i < rhi; ++i) {
         const Region& r = g_regions[i];
         const uint8_t* lo = std::max(r.p, p);
@@ -354,12 +355,16 @@ bool alloc_frag_ssbo(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64
     if (!vk_device() || !p || !size || !cap) return false;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = cap;
-    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+               VK_BUFFER_USAGE_TRANSFER_SRC_BIT | (vk_bda() ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
     VkBuffer buf = VK_NULL_HANDLE;
     if (p_vkCreateBuffer(vk_device(), &bi, nullptr, &buf) != VK_SUCCESS) return false;
     VkMemoryRequirements req{};
     p_vkGetBufferMemoryRequirements(vk_device(), buf, &req);
+    VkMemoryAllocateFlagsInfo mafi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+    mafi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    if (vk_bda()) ai.pNext = &mafi;
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -369,7 +374,9 @@ bool alloc_frag_ssbo(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint64
         p_vkDestroyBuffer(vk_device(), buf, nullptr);
         return false;
     }
+    gpu_track_buffer("frag_ssbo", buf, cap);
     constexpr uint64_t kChunk = 1ull << 20;
+    gpu_checkpoint(cb, "frag_ssbo");
     for (uint64_t off = 0; off < cap; off += kChunk) {
         uint64_t n = std::min<uint64_t>(kChunk, cap - off);
         Upload u = upload_alloc(n, 16);

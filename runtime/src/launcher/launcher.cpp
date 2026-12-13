@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -572,6 +573,8 @@ struct State {
     int mps_home_focus_idx = 0;
     bool mps_open_profiles = false;
     bool mps_uw_warn_open = false;
+    bool mps_open_update_modal = false;
+    std::string update_popup_shown_ver;
     std::string mps_active_profile;
     std::atomic<bool> want_precompile{false};
     bool precompile_after_job = false;
@@ -2218,6 +2221,173 @@ void ultrawide_warning_dialog(float w, float h, float k) {
     ImGui::PopStyleVar(3);
 }
 
+void update_available_dialog(float w, float h, float k) {
+    const UpdateInfo info = updates_info();
+    if (info.available && !info.new_ver.empty() && g->update_popup_shown_ver != info.new_ver && !g->job.running &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
+        g->update_popup_shown_ver = info.new_ver;
+        g->mps_open_update_modal = true;
+    }
+    if (g->mps_open_update_modal) {
+        ImGui::OpenPopup("##update_available_modal");
+        g->mps_open_update_modal = false;
+    }
+
+    const bool pt = overlay::menu_language() == 13;
+    const ui::Theme& th = ui::theme();
+    ImGui::SetNextWindowPos({w * 0.5f, h * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(w * 0.86f, 760 * k), 0}, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {28 * k, 24 * k});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8 * k);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(th.card));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(th.accent));
+    const bool open = ImGui::BeginPopupModal(
+        "##update_available_modal", nullptr,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    if (open) {
+        if (!info.available && !info.applying && !info.restarting && !info.failed) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            const uint64_t pad_now = overlay::pad_buttons();
+            static uint64_t prev_upd_pad = 0;
+            if (ImGui::IsWindowAppearing()) prev_upd_pad = pad_now;
+            const bool pad_b = (pad_now & ~prev_upd_pad & plat::kB) != 0;
+            prev_upd_pad = pad_now;
+
+            const char* heading = pt ? "Nova Atualização Disponível!" : "New Update Available!";
+            ImGui::PushFont(ui::title());
+            ImGui::SetWindowFontScale(0.64f);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.accent));
+            ImGui::TextUnformatted(heading);
+            ImGui::PopStyleColor();
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::PopFont();
+            ImGui::Dummy({0, 4 * k});
+
+            char ver_line[192];
+            const unsigned long long size_mb = static_cast<unsigned long long>(info.zip_size >> 20);
+            if (size_mb > 0) {
+                std::snprintf(ver_line, sizeof ver_line, "v%s  ->  v%s  (%llu MB)",
+                              info.current_ver.c_str(), info.new_ver.c_str(), size_mb);
+            } else {
+                std::snprintf(ver_line, sizeof ver_line, "v%s  ->  v%s",
+                              info.current_ver.c_str(), info.new_ver.c_str());
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.accent2));
+            ImGui::TextUnformatted(ver_line);
+            ImGui::PopStyleColor();
+            if (!info.title.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text_dim));
+                ImGui::TextWrapped("%s", info.title.c_str());
+                ImGui::PopStyleColor();
+            }
+            ImGui::Dummy({0, 10 * k});
+
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text_dim));
+            ImGui::TextUnformatted(pt ? "O que há de novo e corrigido:" : "What's new & fixed:");
+            ImGui::PopStyleColor();
+            ImGui::Dummy({0, 4 * k});
+
+            const float scroll_h = std::clamp(h * 0.42f, 200 * k, 420 * k);
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(th.panel));
+            ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(160, 200, 255, 45));
+            ImGui::BeginChild("##update_changelog_scroll", {0, scroll_h}, ImGuiChildFlags_Borders);
+            if (info.notes.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text));
+                ImGui::TextWrapped("%s", pt ? "Uma nova versão está disponível com correções e melhorias."
+                                            : "A new release is available with fixes and improvements.");
+                ImGui::PopStyleColor();
+            } else {
+                std::istringstream iss(info.notes);
+                std::string line;
+                bool first_line = true;
+                while (std::getline(iss, line)) {
+                    if (line.empty()) {
+                        ImGui::Dummy({0, 6 * k});
+                    } else if (line.rfind("# ", 0) == 0) {
+                        if (!first_line) ImGui::Dummy({0, 6 * k});
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.accent2));
+                        ImGui::TextWrapped("%s", line.c_str() + 2);
+                        ImGui::PopStyleColor();
+                    } else {
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text));
+                        ImGui::TextWrapped("%s", line.c_str());
+                        ImGui::PopStyleColor();
+                    }
+                    first_line = false;
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor(2);
+            ImGui::Dummy({0, 12 * k});
+
+            if (info.applying || info.restarting) {
+                const char* step_lbl = info.step.c_str();
+                if (info.restarting) step_lbl = pt ? "Reiniciando..." : "Restarting...";
+                else if (pt) {
+                    if (info.step == "Downloading") step_lbl = "Baixando...";
+                    else if (info.step == "Checking") step_lbl = "Verificando...";
+                    else if (info.step == "Unpacking") step_lbl = "Descompactando...";
+                    else if (info.step == "Checking files") step_lbl = "Verificando arquivos...";
+                    else if (info.step == "Installing") step_lbl = "Instalando...";
+                }
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.accent2));
+                ImGui::Text("%s (%d%%)", step_lbl, int(info.progress * 100.0f + 0.5f));
+                ImGui::PopStyleColor();
+                ImGui::Dummy({0, 6 * k});
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const float bw = ImGui::GetContentRegionAvail().x;
+                ui::progress_bar(ImGui::GetWindowDrawList(), p, {p.x + bw, p.y + 20 * k}, info.progress);
+                ImGui::Dummy({bw, 26 * k});
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text_dim));
+                ImGui::TextUnformatted(pt ? "Atualizando, aguarde..." : "Updating, please wait...");
+                ImGui::PopStyleColor();
+            } else {
+                if (info.failed && !info.message.empty()) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.warn));
+                    ImGui::TextWrapped("%s", info.message.c_str());
+                    ImGui::PopStyleColor();
+                    ImGui::Dummy({0, 8 * k});
+                }
+
+                if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.accent));
+                if (ImGui::Button(pt ? "Atualizar agora" : "Update now", {0, 44 * k})) {
+                    updates_start_apply();
+                }
+                ImGui::PopStyleColor(3);
+
+                if (!info.page_url.empty()) {
+                    ImGui::SameLine(0, 12 * k);
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.panel));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.card));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.panel));
+                    if (ImGui::Button(pt ? "Ver no GitHub" : "View on GitHub", {0, 44 * k})) {
+                        plat::open_folder(info.page_url);
+                    }
+                    ImGui::PopStyleColor(3);
+                }
+
+                ImGui::SameLine(0, 12 * k);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.panel));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.card));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.panel));
+                if (ImGui::Button(pt ? "Depois" : "Later", {0, 44 * k}) ||
+                    ImGui::IsKeyPressed(ImGuiKey_Escape, false) || pad_b) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::PopStyleColor(3);
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
+
 struct LangWarningText {
     const char* title;
     const char* body_fmt;
@@ -2698,9 +2868,13 @@ void mps_screen(float w, float h) {
         ImGui::SetCursorPos({upd_x, top_y});
         ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
         if (ImGui::InvisibleButton("##updates_pill", {upd_w, pill_h})) {
-            g->mps_view = 3;
-            g->browse = 0;
-            rows::focus_first();
+            if (has_upd) {
+                g->mps_open_update_modal = true;
+            } else {
+                g->mps_view = 3;
+                g->browse = 0;
+                rows::focus_first();
+            }
         }
         ImGui::PopStyleColor();
         const bool uh = ImGui::IsItemHovered();
@@ -2968,6 +3142,7 @@ void mps_screen(float w, float h) {
     profile_dialog(open_prof);
     low_vram_warning_dialog(w, h, k);
     ultrawide_warning_dialog(w, h, k);
+    update_available_dialog(w, h, k);
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
@@ -3218,6 +3393,7 @@ void screen(float w, float h) {
     low_vram_warning_dialog(w, h, k);
     ultrawide_warning_dialog(w, h, k);
     if (!is_mps()) unsupported_language_warning_dialog(w, h, k);
+    update_available_dialog(w, h, k);
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();

@@ -335,6 +335,12 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
         if (dimg->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ri.pStencilAttachment = &stencil;
     }
     g_render_pass = render_pass_objects();
+    if (gpu_checkpoints_on()) {
+        char dim[20], tgt[20];
+        std::snprintf(dim, sizeof dim, "%ux%u", extent.width, extent.height);
+        std::snprintf(tgt, sizeof tgt, "c%ud%u", color_count, dimg ? 1u : 0u);
+        gpu_checkpoint(cb, "pass_begin", dim, tgt);
+    }
     if (g_render_pass)
         begin_render_pass(cb, color_count, formats, colors, dimg ? dimg->format : VK_FORMAT_UNDEFINED, depth, stencil,
                           extent);
@@ -379,6 +385,7 @@ void dispatch(VkCommandBuffer cb, const Cmd& c) {
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     bind_sets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout);
     if (gpu_profile_on()) gpu_profile_mark(cb, "compute " + cs->hash);
+    if (gpu_checkpoints_on()) gpu_checkpoint(cb, "dispatch", cs->hash.c_str());
     if (!gpu_args || !written_indirect(cb, args)) p_vkCmdDispatch(cb, x, y, z);
     if (gpu_profile_on()) gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -1196,10 +1203,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             g_bound.has_index = true, g_bound.index = in.index, g_bound.index_type = in.index_type, g_state_set++;
         }
         bool q = zero_draws_on() && zero_draws_begin(cb, vs->hash + " " + (fs ? fs->hash : std::string("-")));
+        if (gpu_checkpoints_on()) gpu_checkpoint(cb, "draw_idx", vs->hash.c_str(), fs ? fs->hash.c_str() : "-");
         p_vkCmdDrawIndexed(cb, count, uint32_t(std::max(1, c.i[3])), 0, c.i[1], uint32_t(c.i[2]));
         if (q) zero_draws_end(cb);
     } else {
         bool q = zero_draws_on() && zero_draws_begin(cb, vs->hash + " " + (fs ? fs->hash : std::string("-")));
+        if (gpu_checkpoints_on()) gpu_checkpoint(cb, "draw", vs->hash.c_str(), fs ? fs->hash.c_str() : "-");
         p_vkCmdDraw(cb, uint32_t(c.i[1]), uint32_t(std::max(1, c.i[3])), uint32_t(c.i[0]), uint32_t(c.i[2]));
         if (q) zero_draws_end(cb);
     }
@@ -1313,6 +1322,7 @@ void draw_log_stats() {
 void pass_end_only(VkCommandBuffer cb, int reason) {
     if (!g_rendering) return;
     g_pass_ends[reason & 7]++, trace_pass("end: reason", g_pass, uint32_t(reason), 0);
+    gpu_checkpoint(cb, "pass_end");
     if (g_render_pass)
         p_vkCmdEndRenderPass(cb);
     else
