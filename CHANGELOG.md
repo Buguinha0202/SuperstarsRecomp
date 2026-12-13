@@ -7,6 +7,7 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ### Fixed
 - **CI release notes race:** ensured the `windows-x64` release job applies the release title and notes via `gh release edit` when `linux-x64` creates the GitHub Release first.
+- **Stale pre-v0.6.0 game library rebuild:** bumped `kGameLibAbi` from `1` to `2` in `runtime/include/nx/gamelib.h` so users upgrading from `v0.5.x` automatically rebuild their compiled game library with the `volatile` `nx::ld` PhysX spinlock fix (`main_00C7E130`).
 
 ### Added
 - *(Add verified features here)*
