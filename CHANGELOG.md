@@ -6,10 +6,15 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 ## [Unreleased]
 
 ### Fixed
-- **Vulkan/NVN GPU hang, UAF & sync fixes (`#5`, `#9`, `#10`, `#11`, `#12`, `#14`, `#18`, `#19`, `#21`):** moved dummy view fallbacks, `FragSsbo` pipeline barriers, and button atlas layout transitions out of active render passes; replaced blocking `vkDeviceWaitIdle()` destruction in Intel depth-only placeholder views and button atlas uploads with deferred retirement; switched present semaphores to dynamic per-image acquisition with fence-retired cleanup (`VUID-vkQueueSubmit-pSignalSemaphores-00067`); fixed host-format sizing and 3D depth bounds/underflow in `replay_copy_buf_to_tex()`; synchronized `Texture::image` access and deferred snapshot resets under a dedicated lock; wired pool/static-buffer invalidation into `FragSsbo` cache; and tightened `descriptor_array_shrunk()` layout counts (`OpSpecConstant` / `OpTypeRuntimeArray`). Validated locally with Vulkan Validation Layers + NV checkpoints and verified at 60 FPS across `nro_hsmg439`, `nro_hsmg501`, `nro_hsmg203`, `nro_hsbd01`, and `nro_hsmg428`.
+- *(Add verified fixes here with `#issue`)*
 
 ### Added
 - *(Add verified features here)*
+
+## [0.6.1] - 2026-12-13
+
+### Fixed
+- **Vulkan/NVN GPU hang, UAF & sync fixes (`#5`, `#9`, `#10`, `#11`, `#12`, `#14`, `#18`, `#19`, `#21`):** moved dummy view fallbacks, `FragSsbo` pipeline barriers, and button atlas layout transitions out of active render passes; replaced blocking `vkDeviceWaitIdle()` destruction in Intel depth-only placeholder views and button atlas uploads with deferred retirement; switched present semaphores to dynamic per-image acquisition with fence-retired cleanup (`VUID-vkQueueSubmit-pSignalSemaphores-00067`); fixed host-format sizing and 3D depth bounds/underflow in `replay_copy_buf_to_tex()`; synchronized `Texture::image` access and deferred snapshot resets under a dedicated lock; wired pool/static-buffer invalidation into `FragSsbo` cache; and tightened `descriptor_array_shrunk()` layout counts (`OpSpecConstant` / `OpTypeRuntimeArray`). **Tested on an NVIDIA GeForce RTX 2060** at locked 60 FPS across `nro_hsmg439`, `nro_hsmg501`, `nro_hsmg203`, `nro_hsbd01`, and `nro_hsmg428` (`#5`), with 0 runtime errors under Vulkan Validation Layers (`VK_LAYER_KHRONOS_validation` + `NX_GPU_CHECKPOINTS=1`).
 
 ## [0.6.0] - 2026-12-13
 
