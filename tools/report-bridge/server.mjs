@@ -72,6 +72,40 @@ function pruneMaps(now) {
 }
 
 function readJsonBody(req) {
+  if (req.body !== undefined) {
+    if (typeof req.body === "string" || Buffer.isBuffer(req.body)) {
+      const raw = typeof req.body === "string" ? req.body : req.body.toString("utf8");
+      if (Buffer.byteLength(raw, "utf8") > MAX_BODY_BYTES) {
+        const err = new Error("Payload too large (max 80 KB).");
+        err.statusCode = 413;
+        return Promise.reject(err);
+      }
+      if (!raw.trim()) {
+        const err = new Error("Empty JSON body.");
+        err.statusCode = 400;
+        return Promise.reject(err);
+      }
+      try {
+        return Promise.resolve(JSON.parse(raw));
+      } catch {
+        const err = new Error("Invalid JSON body.");
+        err.statusCode = 400;
+        return Promise.reject(err);
+      }
+    }
+    if (req.body && typeof req.body === "object") {
+      if (Buffer.byteLength(JSON.stringify(req.body), "utf8") > MAX_BODY_BYTES) {
+        const err = new Error("Payload too large (max 80 KB).");
+        err.statusCode = 413;
+        return Promise.reject(err);
+      }
+      return Promise.resolve(req.body);
+    }
+    const err = new Error("Body must be a JSON object.");
+    err.statusCode = 400;
+    return Promise.reject(err);
+  }
+
   return new Promise((resolve, reject) => {
     const chunks = [];
     let totalBytes = 0;
@@ -143,7 +177,7 @@ function createHandler(options = {}) {
   return async function handler(req, res) {
     const urlPath = (req.url || "/").split("?")[0];
 
-    if (req.method === "GET" && urlPath === "/") {
+    if (req.method === "GET" && (urlPath === "/" || urlPath === "/api/index")) {
       sendHtml(
         res,
         200,
