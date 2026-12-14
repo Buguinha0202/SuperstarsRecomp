@@ -774,6 +774,26 @@ struct DynamicNroRecord {
     std::vector<std::string> exported_names;
 };
 std::vector<DynamicNroRecord> g_dynamic_nros;
+constexpr size_t kMaxRetiredNros = 8;
+size_t g_next_nro_slot = 0;
+std::vector<DynamicNroRecord> g_retired_nros;
+
+void reclaim_retired_nro_locked(DynamicNroRecord& rec) {
+    g_fast[rec.fast_idx].text_size = 0;
+    g_fast[rec.fast_idx].base = 0;
+    g_fast[rec.fast_idx].table = nullptr;
+    for (auto mit = g_modules.begin(); mit != g_modules.end(); ++mit) {
+        if (mit->base == rec.base) {
+            g_modules.erase(mit);
+            break;
+        }
+    }
+    if (rec.base_ptr && *rec.base_ptr == rec.base) *rec.base_ptr = 0;
+    delete[] rec.table;
+    vm_set(rec.base, rec.size, kMemFree, 0);
+    decommit(rec.base, rec.size);
+    g_nro_slot_used[rec.slot] = false;
+}
 
 void parse_nro_dynamic_init_fini(uint64_t base, uint64_t total_size, uint64_t& dt_init, uint64_t& dt_fini) {
     dt_init = 0;
@@ -810,12 +830,30 @@ uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, u
 
     {
         std::lock_guard lk(g_mod_lock);
+        if (base_ptr) {
+            for (auto it = g_retired_nros.begin(); it != g_retired_nros.end();) {
+                if (it->base_ptr == base_ptr) {
+                    reclaim_retired_nro_locked(*it);
+                    it = g_retired_nros.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
         size_t slot = kNroMaxSlots;
-        for (size_t i = 0; i < kNroMaxSlots; i++) {
-            if (!g_nro_slot_used[i]) {
-                slot = i;
-                g_nro_slot_used[i] = true;
-                break;
+        for (size_t attempt = 0; attempt < 2 && slot == kNroMaxSlots; ++attempt) {
+            for (size_t i = 0; i < kNroMaxSlots; i++) {
+                size_t cand = (g_next_nro_slot + i) % kNroMaxSlots;
+                if (!g_nro_slot_used[cand]) {
+                    slot = cand;
+                    g_nro_slot_used[slot] = true;
+                    g_next_nro_slot = (slot + 1) % kNroMaxSlots;
+                    break;
+                }
+            }
+            if (slot == kNroMaxSlots && !g_retired_nros.empty()) {
+                reclaim_retired_nro_locked(g_retired_nros.front());
+                g_retired_nros.erase(g_retired_nros.begin());
             }
         }
         if (slot == kNroMaxSlots) fatal("out of dynamic NRO slots");
@@ -980,22 +1018,16 @@ void unload_dynamic_module(CPU& c, uint64_t base) {
     std::lock_guard lk(g_mod_lock);
     for (auto it = g_dynamic_nros.begin(); it != g_dynamic_nros.end(); ++it) {
         if (it->base != base) continue;
-        log("ro: unloading dynamic NRO %s at %llx", it->info->name, (unsigned long long)base);
-        g_fast[it->fast_idx].text_size = 0;
-        g_fast[it->fast_idx].base = 0;
         for (const auto& name : it->exported_names) g_exports.erase(name);
-        for (auto mit = g_modules.begin(); mit != g_modules.end(); ++mit) {
-            if (mit->base == base) {
-                g_modules.erase(mit);
-                break;
-            }
-        }
-        if (it->base_ptr) *it->base_ptr = 0;
-        delete[] it->table;
-        vm_set(it->base, it->size, kMemFree, 0);
-        decommit(it->base, it->size);
-        g_nro_slot_used[it->slot] = false;
+        DynamicNroRecord rec = std::move(*it);
         g_dynamic_nros.erase(it);
+        g_retired_nros.push_back(std::move(rec));
+        while (g_retired_nros.size() > kMaxRetiredNros) {
+            reclaim_retired_nro_locked(g_retired_nros.front());
+            g_retired_nros.erase(g_retired_nros.begin());
+        }
+        log("ro: unloading dynamic NRO %s at %llx (deferred reclaim, %zu retired)", rec.info->name,
+            (unsigned long long)base, g_retired_nros.size());
         crash_recovery::set_active_nro(g_dynamic_nros.empty() ? "" : g_dynamic_nros.back().info->name);
         break;
     }
