@@ -57,6 +57,8 @@ std::array<uint64_t, 4> g_uw_cull_wrappers{};
 size_t g_uw_cull_wrapper_count = 0;
 uint64_t g_uw_cull_job = 0;
 uint64_t g_uw_cull_effect_lr = 0;
+uint64_t g_mps_px_set_kinematic_target = 0;
+uint64_t g_mps_rb_set_kinematic_lr = 0;
 
 bool is_guest_vol(uint64_t vol) {
     if (!vol) return false;
@@ -144,6 +146,97 @@ void init_mps_uw_culling() {
     g_uw_cull_active = (g_uw_cull_wrapper_count > 0 || g_uw_cull_job != 0 || g_uw_cull_effect_lr != 0);
     log("nvn: ultrawide: MPS frustum hooks: %zu wrappers, job=%llx, effect_lr=%llx",
         g_uw_cull_wrapper_count, (unsigned long long)g_uw_cull_job, (unsigned long long)g_uw_cull_effect_lr);
+}
+
+void init_mps_physx_guards() {
+    if (!game::kInfo.id || std::strcmp(game::kInfo.id, "mps") != 0) return;
+
+    const LoadedModule* main_lm = nullptr;
+    for (const LoadedModule& lm : g_modules) {
+        if (lm.info && lm.info->name && std::strcmp(lm.info->name, "main") == 0) {
+            main_lm = &lm;
+            break;
+        }
+    }
+    if (!main_lm || !main_lm->info || !main_lm->table) return;
+
+    const ModuleInfo* mi = main_lm->info;
+    const uint64_t base = main_lm->base;
+    const uint64_t text_end = mi->text + mi->text_size;
+    auto find_enclosing_fn = [&](uint64_t call_off) -> uint64_t {
+        const uint64_t min_off = std::max(mi->text, call_off > 0x1000 ? call_off - 0x1000 : mi->text);
+        for (uint64_t p = call_off; p >= min_off; p -= 4) {
+            if (main_lm->table[p >> 2] != nullptr) return p;
+            if (p < 4) break;
+        }
+        return UINT64_MAX;
+    };
+
+    g_mps_px_set_kinematic_target = 0;
+    g_mps_rb_set_kinematic_lr = 0;
+
+    // Scan 1: Scb::Body::setKinematicTarget loads *(float*)(mScene + 0x2210) right after ldr x0, [x19].
+    uint64_t scb_set_kt = 0;
+    for (uint64_t pc_off = mi->text; pc_off + 4 <= text_end; pc_off += 4) {
+        const uint32_t insn = ld<uint32_t>(base + pc_off);
+        if ((insn & 0xFFFFFFE0u) != 0xBD621000u) continue;
+        bool has_ldr_x0_x19 = false;
+        for (uint64_t back = 4; back <= 12 && pc_off >= mi->text + back; back += 4) {
+            if (ld<uint32_t>(base + pc_off - back) == 0xF9400260u) {
+                has_ldr_x0_x19 = true;
+                break;
+            }
+        }
+        if (!has_ldr_x0_x19) continue;
+        const uint64_t fn_off = find_enclosing_fn(pc_off);
+        if (fn_off != UINT64_MAX) {
+            scb_set_kt = base + fn_off;
+            break;
+        }
+    }
+
+    // Scan 2: NpRigidDynamic::setKinematicTarget calls bl <scb_set_kt> right after add x0, x19, #0x60.
+    if (scb_set_kt != 0) {
+        for (uint64_t pc_off = mi->text; pc_off + 4 <= text_end; pc_off += 4) {
+            const uint32_t insn = ld<uint32_t>(base + pc_off);
+            if ((insn & 0xFC000000u) != 0x94000000u) continue;
+            const int32_t imm26 = int32_t(insn << 6) >> 6;
+            const uint64_t dst = base + pc_off + int64_t(imm26) * 4;
+            if (dst != scb_set_kt) continue;
+            bool has_add_x0_x19_60 = false;
+            for (uint64_t back = 4; back <= 48 && pc_off >= mi->text + back; back += 4) {
+                if (ld<uint32_t>(base + pc_off - back) == 0x91018260u) {
+                    has_add_x0_x19_60 = true;
+                    break;
+                }
+            }
+            if (!has_add_x0_x19_60) continue;
+            const uint64_t fn_off = find_enclosing_fn(pc_off);
+            if (fn_off != UINT64_MAX) {
+                g_mps_px_set_kinematic_target = base + fn_off;
+                break;
+            }
+        }
+    }
+
+    // Scan 3: RigidBody::SetKinematicTarget sits right after nn::bezel::RigidBody::GetShape() const
+    // and issues ldr x8, [x8, #0x1b8] + blr x8.
+    const uint64_t get_shape = find_symbol("_ZNK2nn5bezel9RigidBody8GetShapeEv");
+    if (get_shape >= base + mi->text && get_shape < base + text_end) {
+        const uint64_t start_off = get_shape - base;
+        const uint64_t scan_end = std::min(text_end, start_off + 0x200);
+        for (uint64_t off = start_off; off + 8 <= scan_end; off += 4) {
+            if (ld<uint32_t>(base + off) == 0xF940DD08u && ld<uint32_t>(base + off + 4) == 0xD63F0100u) {
+                g_mps_rb_set_kinematic_lr = base + off + 8;
+                break;
+            }
+        }
+    }
+
+    log("mps: PhysX setKinematicTarget guard: scb=%llx, target=%llx, rb_lr=%llx",
+        (unsigned long long)scb_set_kt,
+        (unsigned long long)g_mps_px_set_kinematic_target,
+        (unsigned long long)g_mps_rb_set_kinematic_lr);
 }
 
 }  // namespace
@@ -387,6 +480,27 @@ void call(CPU& c, uint64_t t) {
                 static std::atomic<bool> logged_fx{false};
                 if (!logged_fx.exchange(true, std::memory_order_relaxed))
                     log("nvn: ultrawide: frustum effect relaxed ViewVolume %llx", (unsigned long long)vol);
+            }
+        }
+    }
+    if ((g_mps_px_set_kinematic_target && t == g_mps_px_set_kinematic_target) ||
+        (g_mps_rb_set_kinematic_lr && c.x[30] == g_mps_rb_set_kinematic_lr)) [[unlikely]] {
+        const uint64_t actor = c.x[0];
+        if (actor && ld<uint64_t>(actor + 0x60) == 0) {
+            static std::atomic<uint32_t> logged_null_scene{0};
+            const uint32_t n = logged_null_scene.fetch_add(1, std::memory_order_relaxed);
+            if (n < 5) {
+                const uint32_t scb_state = ld<uint32_t>(actor + 0x68);
+                log("mps: PhysX setKinematicTarget on actor %llx with null scene (state=%08x, target=%s, lr=%s) -> fallback to setGlobalPose",
+                    (unsigned long long)actor, scb_state, describe(t).c_str(), describe(c.x[30]).c_str());
+            }
+            const uint64_t vtable = ld<uint64_t>(actor);
+            const uint64_t set_global_pose = vtable ? ld<uint64_t>(vtable + 0xb0) : 0;
+            if (set_global_pose) {
+                c.x[2] = 1;  // autowake = true (matches RigidBody::SetKinematicTarget's !mEnabled path)
+                t = set_global_pose;
+            } else {
+                return;
             }
         }
     }
@@ -637,6 +751,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
     }
     log("linked: %zu to HLE, %zu across modules, %zu unresolved", hle, linked, missing);
     init_mps_uw_culling();
+    init_mps_physx_guards();
 }
 
 namespace {
