@@ -170,34 +170,32 @@ jobs:
           $tag = "${{ steps.ver.outputs.tag }}"
           $ver = "${{ steps.ver.outputs.version }}"
           $zip = "C:\mps_release\SuperstarsRecomp-v$ver-Windows-x64.zip"
-          $notes = @"
-          ## SuperstarsRecomp v$ver (Windows x64 & Linux / Steam Deck)
+          $changelog = Get-Content -Raw -Encoding UTF8 "CHANGELOG.md"
+          $escaped = [regex]::Escape($ver)
+          $body = ""
+          if ($changelog -match "(?ms)^## \[$escaped\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)") {
+            $body = $Matches[1].Trim()
+          } else {
+            $body = "### Release Notes`n- Maintenance and stability updates for **v$ver**."
+          }
+          $notes = @'
+          ## SuperstarsRecomp v__VER__ (Windows x64 & Linux / Steam Deck)
 
           Native PC static recompilation of **Mario Party Superstars** (v1.0.0 / v1.1.0 / v1.1.1) powered by a Vulkan NVN backend, with built-in HD launcher, Online Lobby & Relay multiplayer, and full **RecompLauncher** support.
 
-          ### Fixed (GPU Hang, Stability & Vulkan Sync)
-          - **Render-Pass & Barrier Violations (#10):** Moved dummy texture view fallbacks, ``FragSsbo`` pipeline barriers (plus memory-pool/static-buffer invalidation), and dynamic button-atlas layout transitions cleanly outside active render passes.
-          - **Intel Iris Xe & Upload UAF Fixes (#19):** Replaced blocking ``vkDeviceWaitIdle()`` image/set destruction in Intel depth-only placeholder views and button-atlas uploads with deferred frame retirement.
-          - **WSI Present Semaphore Synchronization (#9, #21):** Switched present semaphores to dynamic per-image acquisition retired on the next submit fence (fixing ``VUID-vkQueueSubmit-pSignalSemaphores-00067``).
-          - **Buffer-to-Texture Copy & 3D Bounds Safety:** Fixed host-format staging sizing (e.g. R11G11B10F/BC/ASTC conversions), block alignment checks, and 3D depth bounds/unsigned underflow in ``replay_copy_buf_to_tex()``.
-          - **Thread-Safe ``Texture::image`` Lifetime:** Synchronized ``Texture::image`` access across game and replay threads with deferred image retirement for expired snapshots.
-          - **Descriptor Array Layout Shrinking:** Updated ``descriptor_array_shrunk()`` / ``program_layout()`` to account for ``OpSpecConstant`` and ``OpTypeRuntimeArray`` cases cleanly.
+          __BODY__
 
-          ### Testing Note
-          - **Tested on an NVIDIA GeForce RTX 2060:** Verified at locked **60 FPS** across *Sneak 'n' Snore*, *Beach Volley Folly*, *Dungeon Duos*, *Bowser's Big Blast* (**#5**), and boards, with **0 runtime errors** under Vulkan Validation Layers (``VK_LAYER_KHRONOS_validation`` + ``NX_GPU_CHECKPOINTS=1``).
-          - If you play on **AMD**, **Intel**, or another **NVIDIA** GPU and still run into a crash or hang, please send a **1-Click Discord Report** from the Crash Recovery modal or ``F1 → System → Diagnostics & Saves`` (or reply on the corresponding GitHub issue).
-
-          > *If an earlier version didn't run well on your PC, please give **v$ver** a try — and if it runs smoothly for you, updating your rating on RecompLauncher really helps other players discover the current state of the project!*
+          > *If an earlier version didn't run well on your PC, please give **v__VER__** a try — and if it runs smoothly for you, updating your rating on RecompLauncher really helps other players discover the current state of the project!*
 
           ### Core Features
           - **Full native PC execution:** Static AArch64-to-C++ recompilation of core modules plus all dynamic NRO boards, menus, and 100+ minigames (**v1.0.0, v1.1.0, and v1.1.1**).
           - **1-Click Discord Crash & Bug Reporting, Save Backup Manager & Emulator Save Importer, Dynamic Discord Rich Presence, and In-Launcher Auto-Updates.**
           - **Real-Time Dynamic Button Prompts:** Crisp vector/Nunito ExtraBold **Nintendo**, **Xbox**, **PlayStation**, and **Keyboard** glyphs in-game, in the launcher, and in the F1 menu — switching automatically on the fly as you use a controller or keyboard.
-          - **Optional 2× Frame Generation (120 FPS):** Asynchronous 2-pass optical-flow GPU frame generation (``8×8`` RGB block flow + ``3×3`` median-filtered warp) in ``F1 → Video``.
-          - **Modern PC Graphics:** Locked 60 FPS pacing, live internal resolution scaling (900p / 1080p / 1440p / 4K / Native) with 4-tap supersampling, NVIDIA DLSS/DLAA, FSR 3 / Temporal AA, FSR 1 (EASU + RCAS), FXAA / SMAA, and ``High (Crisp)`` / ``Steam Deck (800p)`` presets.
-          - **One-click setup:** Direct ``.nsp`` / ``.xci`` unpacking via bundled ``nstool`` (with auto-detected ``prod.keys``), **or** extracted ``exefs/`` + ``romfs/`` folder with **no ``prod.keys`` required**.
+          - **Optional 2× Frame Generation (120 FPS):** Asynchronous 2-pass optical-flow GPU frame generation (`8×8` RGB block flow + `3×3` median-filtered warp) in `F1 → Video`.
+          - **Modern PC Graphics:** Locked 60 FPS pacing, live internal resolution scaling (900p / 1080p / 1440p / 4K / Native) with 4-tap supersampling, NVIDIA DLSS/DLAA, FSR 3 / Temporal AA, FSR 1 (EASU + RCAS), FXAA / SMAA, and `High (Crisp)` / `Steam Deck (800p)` presets.
+          - **One-click setup:** Direct `.nsp` / `.xci` unpacking via bundled `nstool` (with auto-detected `prod.keys`), **or** extracted `exefs/` + `romfs/` folder with **no `prod.keys` required**.
           - **No Nintendo game files, keys, shaders, or copyrighted assets are included.**
-          "@
+          '@.Replace('__VER__', $ver).Replace('__BODY__', $body)
           $exists = $false
           gh release view "$tag" *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
