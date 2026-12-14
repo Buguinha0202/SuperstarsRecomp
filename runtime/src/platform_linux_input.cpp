@@ -600,14 +600,14 @@ void sample_input() {
             if (a == 2) players[player] = p, connected[player] = true;
             else if (a >= 3 && a <= 6 && pad_connected[a - 3]) {
                 players[player] = physical_pads[a - 3]; connected[player] = true; player_slots[player] = a - 3;
-                if (player == 0 && !used[2] && !separate) {
-                    players[0].buttons |= p.buttons;
-                    if (p.lx) players[0].lx = p.lx;
-                    if (p.ly) players[0].ly = p.ly;
-                    if (p.rx) players[0].rx = p.rx;
-                    if (p.ry) players[0].ry = p.ry;
-                }
             }
+        }
+        if (!used[2] && !separate && connected[0] && player_slots[0] >= 0) {
+            players[0].buttons |= p.buttons;
+            if (p.lx) players[0].lx = p.lx;
+            if (p.ly) players[0].ly = p.ly;
+            if (p.rx) players[0].rx = p.rx;
+            if (p.ry) players[0].ry = p.ry;
         }
     }
     p = players[0];

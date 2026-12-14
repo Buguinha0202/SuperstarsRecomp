@@ -368,8 +368,10 @@ void ShowControllerSupport(CPU& c) {                     // (ControllerSupportRe
     while (count < max_players && player_connected(unsigned(count))) ++count;
 #endif
     log("hid: controller support selects %d players", count);
-    st<int8_t>(c.x[0], int8_t(count));
-    st<uint32_t>(c.x[0] + 4, 0);  // selected npad id: No1
+    if (c.x[0]) {
+        st<int8_t>(c.x[0], int8_t(count));
+        st<uint32_t>(c.x[0] + 4, 0);  // selected npad id: No1
+    }
     c.x[0] = 0;
 }
 void GetNpadControllerColorSingle(CPU& c) {  // (NpadControllerColor* out, const NpadIdType&)
