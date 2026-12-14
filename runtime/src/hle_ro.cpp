@@ -54,7 +54,9 @@ void load_nro_dll(const std::string& path, const GameLibHost* host) {
     }
     size_t n = 0;
     const NroEntry* entries = fn(host, &n);
-    if (entries && n) g_nro_entries.insert(g_nro_entries.end(), entries, entries + n);
+    if (!entries || n == 0)
+        fatal("The NRO code in %s was built for another version of this program. Build the game code again.", path.c_str());
+    g_nro_entries.insert(g_nro_entries.end(), entries, entries + n);
     log("ro: loaded %zu pre-recompiled NROs from %s", n, path.c_str());
 }
 #elif defined(__linux__) || defined(__APPLE__)
@@ -71,7 +73,9 @@ void load_nro_so(const std::string& path, const GameLibHost* host) {
     }
     size_t n = 0;
     const NroEntry* entries = fn(host, &n);
-    if (entries && n) g_nro_entries.insert(g_nro_entries.end(), entries, entries + n);
+    if (!entries || n == 0)
+        fatal("The NRO code in %s was built for another version of this program. Build the game code again.", path.c_str());
+    g_nro_entries.insert(g_nro_entries.end(), entries, entries + n);
     log("ro: loaded %zu pre-recompiled NROs from %s", n, path.c_str());
 }
 #endif
