@@ -1936,14 +1936,14 @@ static PlayerInputs sample_players_uncached() {
                 result.players[player] = physical[a - 3];
                 result.connected[player] = true;
                 result.slots[player] = a - 3;
-                if (player == 0 && !used[2] && !separate) {
-                    result.players[0].buttons |= keyboard.buttons;
-                    if (keyboard.lx) result.players[0].lx = keyboard.lx;
-                    if (keyboard.ly) result.players[0].ly = keyboard.ly;
-                    if (keyboard.rx) result.players[0].rx = keyboard.rx;
-                    if (keyboard.ry) result.players[0].ry = keyboard.ry;
-                }
             }
+        }
+        if (!used[2] && !separate && result.connected[0] && result.slots[0] >= 0) {
+            result.players[0].buttons |= keyboard.buttons;
+            if (keyboard.lx) result.players[0].lx = keyboard.lx;
+            if (keyboard.ly) result.players[0].ly = keyboard.ly;
+            if (keyboard.rx) result.players[0].rx = keyboard.rx;
+            if (keyboard.ry) result.players[0].ry = keyboard.ry;
         }
     }
     // Player lights: each device shows the player its controller plays as (Joy-Cons, Pro Controllers)
