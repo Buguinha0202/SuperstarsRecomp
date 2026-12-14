@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Fixed
+- **Automatic game library ABI rebuild detection in launcher:** unconditionally probe `game_lib_path()` in `check_status()` (`runtime/src/launcher/launcher.cpp`) and use `fs::equivalent()` instead of raw `/` vs `\` string comparison so Windows users upgrading across ABI bumps (e.g. `v0.6.1` -> `v0.6.2`) are automatically directed to rebuild instead of seeing `Ready` and hitting a fatal layout mismatch at launch.
+
 ## [0.6.2] - 2026-12-14
 
 ### Fixed

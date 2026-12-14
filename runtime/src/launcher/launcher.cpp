@@ -206,15 +206,17 @@ Status check_status(const Kit& kit) {
         s.why = out.missing_reason;
         return s;
     }
+    const std::string active_lib = game_lib_path();
+    std::string abi_why;
+    if (!probe_game_lib(active_lib, abi_why)) {
+        s.ready = Ready::Rebuild;
+        s.why = abi_why.empty() ? (std::string("This version of ") + app_name() + " requires rebuilding the game code.") : abi_why;
+        return s;
+    }
     const std::string built = read_line(d / "game" / "build-id.txt", "kit");
-    const std::string local_lib = str(d / "game" / NX_GAMELIB_FILE);
-    if (!kit.id.empty() && !built.empty() && built != kit.id && game_lib_path() == local_lib) {
-        std::string abi_why;
-        if (!probe_game_lib(local_lib, abi_why)) {
-            s.ready = Ready::Rebuild;
-            s.why = abi_why.empty() ? (std::string("This version of ") + app_name() + " requires rebuilding the game code.") : abi_why;
-            return s;
-        }
+    std::error_code ec;
+    const bool using_local_lib = fs::equivalent(u8(active_lib), d / "game" / NX_GAMELIB_FILE, ec);
+    if (!kit.id.empty() && !built.empty() && built != kit.id && using_local_lib) {
         s.kit_outdated = true;
     }
     s.ready = Ready::Yes;
