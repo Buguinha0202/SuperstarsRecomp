@@ -72,6 +72,7 @@ class Analysis:
     jump_tables: dict = field(default_factory=dict)  # br addr -> sorted target list
     names: dict = field(default_factory=dict)  # addr -> symbol name
     unresolved_br: list = field(default_factory=list)
+    lsda_sites: dict = field(default_factory=dict)  # fn_start -> [(cs_start, cs_end, lp, action)]
 
     def function_at(self, addr):
         starts = [f.start for f in self.functions]
@@ -107,6 +108,11 @@ def analyze(m, log=print):
 
     # Seeds.
     fdes = [f for f in ehframe.parse(m) if t0 <= f.start < text_end]
+    for fde in fdes:
+        if fde.lsda:
+            sites = ehframe.parse_lsda(m, fde)
+            if sites:
+                an.lsda_sites[fde.start] = sites
     entries = {f.start for f in fdes} | set(an.plt) | set(an.names)
     entries |= {a for a in m.init_array + m.fini_array if t0 <= a < text_end}
     for r in m.relocs:

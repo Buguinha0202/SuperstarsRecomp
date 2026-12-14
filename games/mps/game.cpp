@@ -40,22 +40,28 @@ void mps_cxa_throw(CPU& c) {
         return;
     }
     // 2. Bezel Engine (bex::Fiber::Change / Sleep) cancels a fiber on scene transitions via __cxa_throw.
-    //    Switch back to the root fiber directly without C++ unwinding across guest DLLs (which faults on Windows).
+    //    Cooperatively unwind the guest call stack via .eh_frame LSDA so C++ destructors run cleanly
+    //    before main_0012F890's catch(...) returns the fiber to svc_fiber.
     //    Works on all versions (v1.0.0 / v1.1.0 / v1.1.1) via active guest fiber check.
     if (fiber != 0 || (c.x[30] >= main_base + 0x12fea0ull && c.x[30] <= main_base + 0x12ff40ull)) {
-        if (cancel_current_fiber()) return;
-        log("mps: __cxa_throw at %s outside active host fiber (guest_fiber=%llx)",
-            describe(c.x[30]).c_str(), (unsigned long long)fiber);
+        c.unwind_exc = c.x[0];
+        c.unwinding = 1;
         return;
     }
     fatal("mps: unhandled __cxa_throw at %s", describe(c.x[30]).c_str());
 }
 
 void mps_cxa_begin_catch(CPU& c) {
-    // Return the exception pointer passed in x0.
+    // Clear unwinding state and return the exception pointer passed in x0.
+    c.unwinding = 0;
 }
 
 void mps_cxa_end_catch(CPU&) {}
+
+void mps_unwind_resume(CPU& c) {
+    c.unwind_exc = c.x[0];
+    c.unwinding = 1;
+}
 
 void mps_strlen(CPU& c) {
     if (!c.x[0]) {
@@ -362,6 +368,7 @@ void mps_cam_calc_transform(CPU& c) {
 NX_HLE("__cxa_throw", mps_cxa_throw);
 NX_HLE("__cxa_begin_catch", mps_cxa_begin_catch);
 NX_HLE("__cxa_end_catch", mps_cxa_end_catch);
+NX_HLE("_Unwind_Resume", mps_unwind_resume);
 NX_HLE("strlen", mps_strlen);
 NX_HLE("_ZN2nn3ngc15ProfanityFilterC1Ev", mps_ngc_ctor);
 NX_HLE("_ZN2nn3ngc15ProfanityFilterC2Ev", mps_ngc_ctor);

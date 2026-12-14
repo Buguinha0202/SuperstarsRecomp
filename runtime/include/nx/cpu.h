@@ -50,6 +50,8 @@ struct CPU {
     uint64_t tpidr, tpidrro;
     uint64_t excl_addr = ~0ull;
     uint64_t excl_val, excl_val_hi;
+    uint64_t unwind_exc = 0;
+    uint8_t unwinding = 0;
 };
 
 using Fn = void (*)(CPU&);

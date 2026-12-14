@@ -84,9 +84,9 @@ def emit_chunk_task(task):
 
     bodies = []
     chunk_called = set()
-    for start, end, code in func_slices:
+    for start, end, code, lsda in func_slices:
         f = types.SimpleNamespace(start=start, end=end)
-        bodies.append(emitter.function(f, code=code, jt=chunk_jt))
+        bodies.append(emitter.function(f, code=code, jt=chunk_jt, lsda=lsda))
         chunk_called.update(emitter.called)
 
     hdr = _chunk_header(prefix, base, dynamic_base, chunk_called, minimal_decls)
@@ -182,7 +182,7 @@ def analyze_module_to_chunks(nso_path, out_dir, name="main", base=REF_BASE, dyna
     for idx, ch in enumerate(chunks):
         fname = f"code_{idx:03d}.cpp"
         files.append(fname)
-        func_slices = [(f.start, f.end, bytes(img[f.start:f.end])) for f in ch]
+        func_slices = [(f.start, f.end, bytes(img[f.start:f.end]), an.lsda_sites.get(f.start)) for f in ch]
         chunk_jt = {}
         if jt_keys:
             for f in ch:

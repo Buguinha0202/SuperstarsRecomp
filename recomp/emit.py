@@ -240,10 +240,26 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
 
     # ---- function ---------------------------------------------------------------------------------------
 
-    def function(self, f, code=None, jt=None):
+    def _unwind_after_call(self, addr):
+        if self.cur_lsda:
+            for cs_start, cs_end, lp, act in self.cur_lsda:
+                if cs_start <= addr < cs_end and self.cur_fn_start <= lp < self.cur_fn_end:
+                    self.labels.add(lp)
+                    return (
+                        f" if (c.unwinding) [[unlikely]] {{ c.unwinding = 0; c.x[0] = c.unwind_exc; "
+                        f"c.x[1] = {1 if act else 0}; goto L_{lp:X}; }}"
+                    )
+        self.needs_unwind_epilogue = True
+        return " if (c.unwinding) [[unlikely]] goto L_UNWIND_;"
+
+    def function(self, f, code=None, jt=None, lsda=None):
         self.labels = set()
         self.setjmp_sites = []
         self.called = set()
+        self.cur_lsda = lsda if lsda is not None else (self.an.lsda_sites.get(f.start) if self.an is not None else None)
+        self.cur_fn_start = f.start
+        self.cur_fn_end = f.end
+        self.needs_unwind_epilogue = False
         body = []
         if code is None:
             code = bytes(self.m.image[f.start:f.end])
@@ -271,6 +287,16 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
             body.append((a, f"{stmt} // {i.mnemonic} {i.op_str}" if emit_comments else stmt))
             last_term = i.mnemonic in ("b", "br", "ret", "udf", "brk") or stmt.endswith("return; }")
         out = [f"void {self.fn(f.start)}(nx::CPU& NX_RESTRICT c) {{"]
+        saved_gp = []
+        saved_fp = []
+        if self.needs_unwind_epilogue:
+            body_text = "\n".join(stmt for _, stmt in body)
+            saved_gp = [r for r in range(19, 32) if f"c.x[{r}]" in body_text]
+            saved_fp = [r for r in range(8, 16) if f"c.v[{r}]" in body_text]
+            if saved_gp or saved_fp:
+                saves = [f"const uint64_t _ux{r} = c.x[{r}];" for r in saved_gp]
+                saves += [f"const nx::V128 _uv{r} = c.v[{r}];" for r in saved_fp]
+                out.append("    " + " ".join(saves))
         sj = self.setjmp_sites
         if sj:
             # Functions that call setjmp run inside a try: a longjmp on one of their buffers resumes after the call.
@@ -286,9 +312,9 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
             # Falls off the end: continue into whatever follows.
             if f.end in self.entries:
                 self.called.add(f.end)
-                out.append(f"    {self.fn(f.end)}(c);")
+                out.append(f"    {self.fn(f.end)}(c);" + (" return;" if self.needs_unwind_epilogue and not sj else ""))
             else:
-                out.append(f"    nx::call(c, {B} + {f.end:#x}ull);")
+                out.append(f"    nx::call(c, {B} + {f.end:#x}ull);" + (" return;" if self.needs_unwind_epilogue and not sj else ""))
         if sj:
             out.append("    return;")
             out.append("    } catch (const nx::LongJmp& e_) {")
@@ -297,6 +323,13 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
             out.append("        if (jr_ < 0) throw;")
             out.append("        js_[jr_].restore(c); c.x[0] = e_.val ? e_.val : 1;")
             out.append("    } }")
+        if self.needs_unwind_epilogue:
+            out.append("L_UNWIND_:;")
+            if saved_gp or saved_fp:
+                restores = [f"c.x[{r}] = _ux{r};" for r in saved_gp]
+                restores += [f"c.v[{r}] = _uv{r};" for r in saved_fp]
+                out.append("    " + " ".join(restores))
+            out.append("    return;")
         out.append("}")
         return "\n".join(out)
 
@@ -331,11 +364,11 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
             call = f"{self.fn(t)}(c);"
         else:
             call = f"nx::call(c, {B} + {t:#x}ull);"
-        return f"c.x[30] = {B} + {i.address + 4:#x}ull; {call}"
+        return f"c.x[30] = {B} + {i.address + 4:#x}ull; {call}{self._unwind_after_call(i.address)}"
 
     def i_blr(self, f, i, ops):
         r = self.regop(i, ops[0])
-        return f"{{ uint64_t t = {r.r()}; c.x[30] = {B} + {i.address + 4:#x}ull; nx::call(c, t); }}"
+        return f"{{ uint64_t t = {r.r()}; c.x[30] = {B} + {i.address + 4:#x}ull; nx::call(c, t);{self._unwind_after_call(i.address)} }}"
 
     def i_br(self, f, i, ops, jt):
         r = self.regop(i, ops[0])

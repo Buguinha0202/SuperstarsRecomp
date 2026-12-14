@@ -27,7 +27,8 @@ namespace nx {
 // Raised whenever the boundary changes: what the generated code calls, these structs, or the layout of CPU. A library
 // built for another version is refused (the program says to build the game code again) rather than run.
 // v2: force rebuild of pre-v0.6.0 game libraries that lacked the volatile nx::ld spinlock fix.
-constexpr uint32_t kGameLibAbi = 2;
+// v3: cooperative guest C++ stack unwinding via .eh_frame LSDA.
+constexpr uint32_t kGameLibAbi = 3;
 
 // Both sides check it: an older or newer cpu.h with the same kGameLibAbi still can't load.
 constexpr uint64_t gamelib_layout() {

@@ -140,3 +140,33 @@ def parse(m):
         fdes.append(Fde(start, size, lsda, pers))
     fdes.sort(key=lambda f: f.start)
     return fdes
+
+
+def parse_lsda(m, fde):
+    """Return [(cs_start, cs_end, landing_pad, action)] for call sites with non-zero landing pad."""
+    if not fde.lsda or fde.lsda >= len(m.image):
+        return []
+    b = m.image
+    p = fde.lsda
+    lp_enc = b[p]
+    p += 1
+    lp_start = fde.start
+    if lp_enc != DW_EH_PE_omit:
+        lp_start, p = _read(b, p, lp_enc)
+    tt_enc = b[p]
+    p += 1
+    if tt_enc != DW_EH_PE_omit:
+        _, p = _uleb(b, p)
+    cs_enc = b[p]
+    p += 1
+    cs_len, p = _uleb(b, p)
+    cs_end = p + cs_len
+    sites = []
+    while p < cs_end:
+        start, p = _read(b, p, cs_enc)
+        length, p = _read(b, p, cs_enc)
+        lp, p = _read(b, p, cs_enc)
+        action, p = _uleb(b, p)
+        if lp != 0:
+            sites.append((fde.start + start, fde.start + start + length, lp_start + lp, action))
+    return sites
