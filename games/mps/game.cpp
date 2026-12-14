@@ -57,6 +57,17 @@ void mps_cxa_begin_catch(CPU& c) {
 
 void mps_cxa_end_catch(CPU&) {}
 
+void mps_strlen(CPU& c) {
+    if (!c.x[0]) {
+        static std::atomic<uint32_t> logged_null_strlen{0};
+        if (logged_null_strlen.fetch_add(1, std::memory_order_relaxed) < 5)
+            log("mps: strlen(NULL) guarded -> 0 (lr=%s)", describe(c.x[30]).c_str());
+        c.x[0] = 0;
+        return;
+    }
+    c.x[0] = std::strlen(reinterpret_cast<const char*>(c.x[0]));
+}
+
 void mps_ngc_ok(CPU& c) { c.x[0] = 0; }
 void mps_ngc_nop(CPU&) {}
 void mps_ngc_check(CPU& c) {
@@ -351,6 +362,7 @@ void mps_cam_calc_transform(CPU& c) {
 NX_HLE("__cxa_throw", mps_cxa_throw);
 NX_HLE("__cxa_begin_catch", mps_cxa_begin_catch);
 NX_HLE("__cxa_end_catch", mps_cxa_end_catch);
+NX_HLE("strlen", mps_strlen);
 NX_HLE("_ZN2nn3ngc15ProfanityFilterC1Ev", mps_ngc_ctor);
 NX_HLE("_ZN2nn3ngc15ProfanityFilterC2Ev", mps_ngc_ctor);
 NX_HLE("_ZN2nn3ngc15ProfanityFilterD1Ev", mps_ngc_nop);
