@@ -830,17 +830,18 @@ uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, u
 
     {
         std::lock_guard lk(g_mod_lock);
+        size_t slot = kNroMaxSlots;
         if (base_ptr) {
-            for (auto it = g_retired_nros.begin(); it != g_retired_nros.end();) {
+            for (auto it = g_retired_nros.begin(); it != g_retired_nros.end(); ++it) {
                 if (it->base_ptr == base_ptr) {
+                    slot = it->slot;
                     reclaim_retired_nro_locked(*it);
-                    it = g_retired_nros.erase(it);
-                } else {
-                    ++it;
+                    g_retired_nros.erase(it);
+                    g_nro_slot_used[slot] = true;
+                    break;
                 }
             }
         }
-        size_t slot = kNroMaxSlots;
         for (size_t attempt = 0; attempt < 2 && slot == kNroMaxSlots; ++attempt) {
             for (size_t i = 0; i < kNroMaxSlots; i++) {
                 size_t cand = (g_next_nro_slot + i) % kNroMaxSlots;
