@@ -10,7 +10,7 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 - **Stale pre-v0.6.0 game library rebuild:** bumped `kGameLibAbi` from `1` to `2` in `runtime/include/nx/gamelib.h` so users upgrading from `v0.5.x` automatically rebuild their compiled game library with the `volatile` `nx::ld` PhysX spinlock fix (`main_00C7E130`).
 
 ### Added
-- *(Add verified features here)*
+- **Discord report fetcher & triage (`tools/fetch_reports.py`):** incremental CLI tool to download Discord crash/bug embeds and `.log` attachments locally into `private/discord_reports/` and build an automatic `SUMMARY.md` grouped by version, GPU, NRO, and failure signature.
 
 ## [0.6.1] - 2026-12-13
 
