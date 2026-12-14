@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -169,9 +170,23 @@ void log(const char* fmt, ...) {
         std::string def = root == game::kInfo.pc_data_root ? root + "/../nx.log" : root + "/nx.log";
 #endif
         std::string file = path ? path : def;
-        // Keep the previous session's log (a problem report should survive reopening the game).
-        std::remove((file + ".prev").c_str());
-        std::rename(file.c_str(), (file + ".prev").c_str());
+        // Keep the previous session's log (a problem report should survive reopening the game or updater).
+        const std::filesystem::path lock_p = std::filesystem::path(plat::data_root()) / "session.lock";
+        const std::filesystem::path log_p(file);
+        const std::filesystem::path prev_p(file + ".prev");
+        std::error_code ec;
+        const auto prev_sz = std::filesystem::file_size(prev_p, ec);
+        const bool has_rich_prev = !ec && prev_sz > 1024;
+        ec.clear();
+        const auto log_sz = std::filesystem::file_size(log_p, ec);
+        const bool short_or_missing_log = ec || log_sz < 1024;
+        ec.clear();
+        const bool keep_prev = std::filesystem::exists(lock_p, ec) && has_rich_prev && short_or_missing_log;
+        if (!keep_prev) {
+            std::filesystem::remove(prev_p, ec);
+            ec.clear();
+            std::filesystem::rename(log_p, prev_p, ec);
+        }
         g_log_file = plat::fopen_utf8(file, "w");
     }
     plat::log_line(buf);

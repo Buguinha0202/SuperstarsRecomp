@@ -28,6 +28,8 @@ RE_AT_LR = re.compile(r"^\s*at\s+lr\s+(.+)$")
 RE_FRAME0 = re.compile(r"^\s*#0\s+(.+)$")
 RE_DEVICE_LOST = re.compile(r"(VK_ERROR_DEVICE_LOST|device\s+lost|gpu\s+hang|GpuPhase[^\r\n]*|nv_checkpoints[^\r\n]*)", re.IGNORECASE)
 RE_CRASH = re.compile(r"(Unhandled exception|EXCEPTION_[A-Z0-9_]+|SIGSEGV|SIGABRT|Assertion failed|Fatal error)", re.IGNORECASE)
+RE_WIN_CRASH = re.compile(r"CRASH:\s+exception\s+([0-9a-f]+)\s+at\s+([^\s(]+)", re.IGNORECASE)
+RE_SANITIZED_TAIL = re.compile(r"^---\s+Sanitized Log Tail\s+\((\d+)\s+lines", re.IGNORECASE)
 RE_PLAYER_NOTE = re.compile(r"\*\*Player note:\*\*\s*(.+?)(?:\n\n|\*\*Reason:\*\*|$)", re.DOTALL)
 RE_REASON = re.compile(r"\*\*Reason:\*\*\s*`([^`]*)`")
 
@@ -285,7 +287,12 @@ def analyze_report_dir(report_dir: Path, meta: dict) -> dict:
     reason_text = f"{meta.get('reason', '')} {meta.get('player_note', '')} {meta.get('title', '')}"
     if RE_DEVICE_LOST.search(reason_text):
         add_sig("VK_ERROR_DEVICE_LOST / GPU Hang")
-    if RE_CRASH.search(reason_text):
+    m_win_reason = RE_WIN_CRASH.search(reason_text)
+    if m_win_reason:
+        add_sig(f"Crash (exception {m_win_reason.group(1).lower()})")
+        if not crash_detail:
+            crash_detail = m_win_reason.group(0).strip()
+    elif RE_CRASH.search(reason_text):
         add_sig("Crash / Exception")
 
     log_files = sorted(
@@ -293,6 +300,7 @@ def analyze_report_dir(report_dir: Path, meta: dict) -> dict:
         key=lambda p: p.name,
     )
 
+    tail_line_count: int | None = None
     for log_path in log_files:
         in_hang_dump = False
         saw_running = False
@@ -301,6 +309,12 @@ def analyze_report_dir(report_dir: Path, meta: dict) -> dict:
         try:
             with log_path.open("r", encoding="utf-8-sig", errors="replace") as fh:
                 for line in fh:
+                    m_tail = RE_SANITIZED_TAIL.match(line.strip())
+                    if m_tail:
+                        val = int(m_tail.group(1))
+                        tail_line_count = val if tail_line_count is None else max(tail_line_count, val)
+                        continue
+
                     m_nro = RE_LOADED_NRO.search(line)
                     if m_nro:
                         last_nro = m_nro.group(1)
@@ -311,9 +325,16 @@ def analyze_report_dir(report_dir: Path, meta: dict) -> dict:
                         if not device_lost_detail:
                             device_lost_detail = m_dev.group(1).strip()
 
+                    m_wcr = RE_WIN_CRASH.search(line)
+                    if m_wcr:
+                        add_sig(f"Crash (exception {m_wcr.group(1).lower()})")
+                        if not crash_detail:
+                            crash_detail = f"exception {m_wcr.group(1).lower()} at {m_wcr.group(2)}"
+
                     m_cr = RE_CRASH.search(line)
                     if m_cr:
-                        add_sig("Crash / Exception")
+                        if not m_wcr:
+                            add_sig("Crash / Exception")
                         if not crash_detail:
                             crash_detail = m_cr.group(1).strip()
 
@@ -351,7 +372,9 @@ def analyze_report_dir(report_dir: Path, meta: dict) -> dict:
                 hang_detail = combo
 
     if not signatures:
-        if meta.get("type") == "crash":
+        if meta.get("reason") == "Unexpected termination" and tail_line_count is not None and tail_line_count <= 6:
+            add_sig("Truncated boot log (Unexpected termination)")
+        elif meta.get("type") == "crash":
             add_sig("Crash (see meta/log)")
         elif meta.get("type") == "bug":
             add_sig("Bug Report (manual)")
