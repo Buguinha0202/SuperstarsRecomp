@@ -39,11 +39,14 @@ void mps_cxa_throw(CPU& c) {
         c.x[1] = 1;
         return;
     }
-    // 2. Bezel Engine (bex::Fiber::Change / Sleep) throws a C++ exception when a fiber is cancelled on
-    //    scene transitions; caught by fiber_entry_proc to cleanly unwind and finish the fiber.
+    // 2. Bezel Engine (bex::Fiber::Change / Sleep) cancels a fiber on scene transitions via __cxa_throw.
+    //    Switch back to the root fiber directly without C++ unwinding across guest DLLs (which faults on Windows).
     //    Works on all versions (v1.0.0 / v1.1.0 / v1.1.1) via active guest fiber check.
     if (fiber != 0 || (c.x[30] >= main_base + 0x12fea0ull && c.x[30] <= main_base + 0x12ff40ull)) {
-        throw FiberCancelException{};
+        if (cancel_current_fiber()) return;
+        log("mps: __cxa_throw at %s outside active host fiber (guest_fiber=%llx)",
+            describe(c.x[30]).c_str(), (unsigned long long)fiber);
+        return;
     }
     fatal("mps: unhandled __cxa_throw at %s", describe(c.x[30]).c_str());
 }

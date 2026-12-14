@@ -520,6 +520,37 @@ void dump_active_fibers(std::string (*describe)(uint64_t)) {
     }
 }
 
+bool cancel_current_fiber() {
+    auto& fiber_st = thread_fiber_state();
+    HostFiber* hf = fiber_st.current_host;
+    if (!hf) return false;
+#if defined(_WIN32)
+    void* root_fiber = fiber_st.root_fiber;
+    if (!root_fiber) return false;
+#else
+    if (!fiber_st.has_root) return false;
+#endif
+    hf->finished.store(true, std::memory_order_release);
+    if (hf->guest_fiber) st<uint8_t>(hf->guest_fiber + 0x20, 4);  // FiberStatus_Exited
+    static int cancel_logs = 0;
+    if (cancel_logs < 25) {
+        ++cancel_logs;
+        log("fiber: [tid=%lu] cancel %llx -> 0", current_tid(), (unsigned long long)hf->guest_fiber);
+    }
+    uint64_t tpidr = 0, tpidrro = 0;
+    read_thread_tls_ptrs(tpidr, tpidrro);
+    fiber_st.current_guest = 0;
+    fiber_st.current_host = nullptr;
+    fiber_st.prev_to_release = hf;
+    write_thread_current_fiber(tpidrro, 0);
+#if defined(_WIN32)
+    win_switch_fiber(root_fiber);
+#else
+    ::setcontext(&fiber_st.root_ctx);
+#endif
+    return true;
+}
+
 NX_HLE("_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi", hle_initialize_fiber);
 NX_HLE("_ZN2nn2os13SwitchToFiberEPNS0_9FiberTypeE", hle_switch_to_fiber);
 NX_HLE("_ZN2nn2os13FinalizeFiberEPNS0_9FiberTypeE", hle_finalize_fiber);

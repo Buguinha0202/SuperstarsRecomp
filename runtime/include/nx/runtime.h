@@ -113,6 +113,9 @@ uint64_t hid_buttons();
 // Thrown by game-specific __cxa_throw HLE when a guest fiber cancels itself (e.g. Bezel Engine bex::Fiber::Change).
 struct FiberCancelException {};
 
+// Directly exit the active guest fiber back to the root fiber without C++ unwinding across guest DLLs.
+bool cancel_current_fiber();
+
 // Call guest code at `addr` on context c (args already in x0..).
 inline void guest_call(CPU& c, uint64_t addr) { call(c, addr); }
 

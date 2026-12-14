@@ -9,6 +9,7 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 - **CI release notes race:** ensured the `windows-x64` release job applies the release title and notes via `gh release edit` when `linux-x64` creates the GitHub Release first.
 - **Stale pre-v0.6.0 game library rebuild:** bumped `kGameLibAbi` from `1` to `2` in `runtime/include/nx/gamelib.h` so users upgrading from `v0.5.x` automatically rebuild their compiled game library with the `volatile` `nx::ld` PhysX spinlock fix (`main_00C7E130`).
 - **Crash log preservation:** guarded `nx.log.prev` rotation in `runtime/src/loader.cpp` so short launcher/updater boots cannot overwrite a real previous crash log while `session.lock` is pending.
+- **Fiber cancellation unwind crash (`SR-446868`):** replaced C++ `throw FiberCancelException{}` unwinding across guest DLLs in `__cxa_throw` with direct `nx::cancel_current_fiber()` switch back to the root fiber, preventing `0x20474343` / `0xC00000FF` (`STATUS_BAD_FUNCTION_TABLE`) crashes on scene/effect transitions.
 
 ### Added
 - **Discord report fetcher & triage (`tools/fetch_reports.py`):** incremental CLI tool to download Discord crash/bug embeds and `.log` attachments locally into `private/discord_reports/` and build an automatic `SUMMARY.md` grouped by version, GPU, NRO, and failure signature.
