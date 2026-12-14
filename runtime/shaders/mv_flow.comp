@@ -48,14 +48,30 @@ void main() {
     vec2 best_mv_px = vec2(0.0);
     float best_err = zero_err;
 
-    // Level 1 (Coarse): 5x5 grid, step 6 px -> +-12 px at 1080p.
-    float step1 = 6.0 * res_scale;
+    // Level 0 (Ultra-Coarse): 5x5 grid, step 18 px -> +-36 px at 1080p (+-72 px at 4K).
+    float step0 = 18.0 * res_scale;
     for (int oy = -2; oy <= 2; ++oy) {
         for (int ox = -2; ox <= 2; ++ox) {
             if (ox == 0 && oy == 0) continue;
-            vec2 cand_px = vec2(float(ox), float(oy)) * step1;
+            vec2 cand_px = vec2(float(ox), float(oy)) * step0;
             float e = block_sad(center_uv, cand_px * inv_size, inv_size);
             float reg = length(vec2(float(ox), float(oy))) * 0.004;
+            if (e + reg < best_err) {
+                best_err = e + reg;
+                best_mv_px = cand_px;
+            }
+        }
+    }
+
+    // Level 1 (Coarse): 3x3 step 6 px around Level 0 (+-42 px at 1080p / +-84 px at 4K).
+    vec2 c1 = best_mv_px;
+    float step1 = 6.0 * res_scale;
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            if (ox == 0 && oy == 0) continue;
+            vec2 cand_px = c1 + vec2(float(ox), float(oy)) * step1;
+            float e = block_sad(center_uv, cand_px * inv_size, inv_size);
+            float reg = length(cand_px) * (0.0005 / max(res_scale, 0.5));
             if (e + reg < best_err) {
                 best_err = e + reg;
                 best_mv_px = cand_px;

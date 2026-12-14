@@ -60,6 +60,7 @@ VkFormat g_sc_format = VK_FORMAT_B8G8R8A8_UNORM;
 std::atomic<bool> g_sc_hdr{false};  // the swapchain is RGBA16F scRGB (hdr_wanted and the surface offers it): nvn_hdr.cpp
 VkFormat g_sc_sdr_format = VK_FORMAT_B8G8R8A8_UNORM;  // the format without HDR (the fallback when the HDR pass fails)
 bool g_colorspace_ext = false;  // VK_EXT_swapchain_colorspace is enabled (asked for only with hdr_wanted)
+bool g_fse_ext = false;         // VK_EXT_full_screen_exclusive disallowed on Windows to keep borderless in DWM
 VkImageUsageFlags g_sc_usage = 0;  // the swapchain images' usage (make_swapchain)
 bool dump_presented() {
     static const bool on = std::getenv("NX_DUMP_PRESENTED") != nullptr;
@@ -334,6 +335,10 @@ bool init() {
         exts.push_back("VK_KHR_get_physical_device_properties2");
     if (has_extension(iext, "VK_KHR_external_memory_capabilities"))
         exts.push_back("VK_KHR_external_memory_capabilities");
+#ifdef _WIN32
+    const bool surf_caps2 = has_extension(iext, "VK_KHR_get_surface_capabilities2");
+    if (surf_caps2) exts.push_back("VK_KHR_get_surface_capabilities2");
+#endif
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = nx::game::kInfo.title;
     app.apiVersion = VK_API_VERSION_1_3;
@@ -385,6 +390,12 @@ bool init() {
     std::vector<VkExtensionProperties> dext(n);
     p_vkEnumerateDeviceExtensionProperties(g_physical, nullptr, &n, dext.data());
     std::vector<const char*> dexts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+#ifdef _WIN32
+    if (surf_caps2 && has_extension(dext, "VK_EXT_full_screen_exclusive")) {
+        dexts.push_back("VK_EXT_full_screen_exclusive");
+        g_fse_ext = true;
+    }
+#endif
     // Features: everything core the GPU has, dynamic rendering (1.3), 8-bit indices (NVN has them), clip-space
     // depth -1..1 (NVN's default depth mode, what Wonder uses), and on MoltenVK the portability subset's own
     // features, which must be enabled to be used.
@@ -866,6 +877,14 @@ bool make_swapchain() {
     static const char* const mode_names[] = {"IMMEDIATE", "MAILBOX", "FIFO", "FIFO_RELAXED"};
     log("nvn/vk: present mode %s (%u modes offered)", ci.presentMode <= 3 ? mode_names[ci.presentMode] : "?", modes_n);
     ci.clipped = VK_TRUE;
+#ifdef _WIN32
+    struct {
+        VkStructureType sType = VkStructureType(1000255000);  // VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT
+        const void* pNext = nullptr;
+        int fullScreenExclusive = 2;  // VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT
+    } fse_info;
+    if (g_fse_ext) ci.pNext = &fse_info;
+#endif
     if (!check(p_vkCreateSwapchainKHR(g_device, &ci, nullptr, &g_swapchain), "vkCreateSwapchainKHR")) return false;
     g_sc_usage = ci.imageUsage;
     uint32_t n = 0;
@@ -879,8 +898,9 @@ bool make_swapchain() {
         log("nvn/vk: present pass failed: swapchain made again for the blit");
         return make_swapchain();
     }
-    log("nvn/vk: swapchain %ux%u, %u images, transform %u, %s", extent.width, extent.height, n,
-        unsigned(ci.preTransform), drawn ? "drawn by the present pass" : "blitted");
+    log("nvn/vk: swapchain %ux%u, %u images, transform %u, %s%s", extent.width, extent.height, n,
+        unsigned(ci.preTransform), drawn ? "drawn by the present pass" : "blitted",
+        g_fse_ext ? ", FSE disallowed" : "");
     if (g_sc_hdr && !hdr_targets(g_sc_format, g_sc_images, extent)) {
         // Without the pass the scRGB swapchain would show the encoded picture as linear light (far too dark): an SDR
         // swapchain again. The window textures stay RGBA16F; the blit to UNORM clamps them to the SDR picture.

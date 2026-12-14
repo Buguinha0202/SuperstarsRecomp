@@ -682,7 +682,7 @@ bool ensure_dlss(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t fw, uint
     ngx_param_set_ui(g_ngx_params, NVSDK_NGX_Parameter_OutHeight, fh);
     ngx_param_set_i(g_ngx_params, NVSDK_NGX_Parameter_PerfQualityValue, int(pq));
     ngx_param_set_i(g_ngx_params, NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags,
-                    int(NVSDK_NGX_DLSS_Feature_Flags_None));
+                    int(NVSDK_NGX_DLSS_Feature_Flags_MVLowRes));
     ngx_param_set_i(g_ngx_params, NVSDK_NGX_Parameter_DLSS_Enable_Output_Subrects, 0);
 
     NVSDK_NGX_Result r = ngx_create_feature1(vk_device(), cb, g_ngx_params, &g_dlss_handle);
