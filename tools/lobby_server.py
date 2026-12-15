@@ -14,6 +14,9 @@ What it does:
 """
 
 import argparse
+import hashlib
+import json
+import os
 import random
 import socket
 import struct
@@ -30,6 +33,7 @@ PKT_KEEPALIVE = 0x05
 PKT_SET_LDN_INFO = 0x06
 PKT_SCAN_PUBLIC = 0x07
 PKT_PEER_LAN = 0x08
+PKT_STATS_REQ = 0x09
 PKT_SCAN_PUBLIC_RESP = 0x87
 PKT_PEER_LIST = 0x88
 
@@ -37,6 +41,7 @@ PKT_PEER_LIST = 0x88
 PKT_ROOM_JOINED = 0x81
 PKT_ROOM_LIST = 0x84
 PKT_KEEPALIVE_ACK = 0x85
+PKT_STATS_RESP = 0x89
 
 # Bidirectional Relay
 PKT_LDN_RELAY = 0x10
@@ -96,12 +101,31 @@ class Room:
 
 
 class LobbyServer:
-    def __init__(self, host: str, port: int, verbose: bool = True):
+    def __init__(self, host: str, port: int, verbose: bool = True, stats_file: str = ""):
         self.host = host
         self.port = port
         self.verbose = verbose
+        self.stats_file = stats_file
         self.rooms: dict[str, Room] = {}
         self.addr_to_room: dict[tuple[str, int], tuple[str, int]] = {}  # addr -> (code, slot)
+        self.boot_wall = time.time()
+        self.boot_mono = time.monotonic()
+        self._ip_salt = os.urandom(16)
+        self._unique_ip_hashes: set[bytes] = set()
+        self._stats_last_req: dict[str, float] = {}
+        self._stats_dirty = False
+        self._last_stats_save = self.boot_mono
+        self.stats = {
+            "first_started_at": int(self.boot_wall),
+            "total_rooms_created": 0,
+            "total_player_sessions": 0,
+            "total_guest_joins": 0,
+            "peak_rooms": 0,
+            "peak_players": 0,
+            "relay_packets": 0,
+            "last_activity_at": 0,
+        }
+        self._load_stats()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -111,6 +135,83 @@ class LobbyServer:
             pass
         self.sock.bind((host, port))
         self.sock.settimeout(0.5)
+
+    def _load_stats(self):
+        if not self.stats_file or not os.path.isfile(self.stats_file):
+            return
+        try:
+            with open(self.stats_file, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, dict):
+                for key in self.stats:
+                    if isinstance(saved.get(key), (int, float)):
+                        self.stats[key] = int(saved[key])
+                self.log(
+                    f"loaded stats from {self.stats_file} "
+                    f"(rooms={self.stats['total_rooms_created']}, sessions={self.stats['total_player_sessions']})"
+                )
+        except Exception as exc:
+            self.log(f"warning: failed to load stats file {self.stats_file}: {exc}")
+
+    def _save_stats(self, force: bool = False):
+        if not self.stats_file or (not self._stats_dirty and not force):
+            return
+        try:
+            parent = os.path.dirname(os.path.abspath(self.stats_file))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp = self.stats_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.stats, f, indent=2, sort_keys=True)
+            os.replace(tmp, self.stats_file)
+            self._stats_dirty = False
+            self._last_stats_save = time.monotonic()
+        except Exception as exc:
+            self.log(f"warning: failed to save stats file {self.stats_file}: {exc}")
+
+    def _record_activity(self, ip: str, created_room: bool = False, guest_join: bool = False):
+        digest = hashlib.blake2b(self._ip_salt + ip.encode("utf-8", "replace"), digest_size=8).digest()
+        self._unique_ip_hashes.add(digest)
+        if created_room:
+            self.stats["total_rooms_created"] += 1
+            self.stats["total_player_sessions"] += 1
+        elif guest_join:
+            self.stats["total_guest_joins"] += 1
+            self.stats["total_player_sessions"] += 1
+        active_rooms = len(self.rooms)
+        active_players = sum(r.player_count() for r in self.rooms.values())
+        if active_rooms > self.stats["peak_rooms"]:
+            self.stats["peak_rooms"] = active_rooms
+        if active_players > self.stats["peak_players"]:
+            self.stats["peak_players"] = active_players
+        self.stats["last_activity_at"] = int(time.time())
+        self._stats_dirty = True
+
+    def build_stats_payload(self) -> bytes:
+        now_wall = int(time.time())
+        active_public = sum(1 for r in self.rooms.values() if not r.is_private)
+        active_private = len(self.rooms) - active_public
+        active_players = sum(r.player_count() for r in self.rooms.values())
+        last_act = self.stats["last_activity_at"]
+        payload = {
+            "v": 1,
+            "uptime_sec": int(time.monotonic() - self.boot_mono),
+            "first_started_at": self.stats["first_started_at"],
+            "active_rooms_public": active_public,
+            "active_rooms_private": active_private,
+            "active_rooms_total": len(self.rooms),
+            "active_players": active_players,
+            "peak_rooms": self.stats["peak_rooms"],
+            "peak_players": self.stats["peak_players"],
+            "total_rooms_created": self.stats["total_rooms_created"],
+            "total_player_sessions": self.stats["total_player_sessions"],
+            "total_guest_joins": self.stats["total_guest_joins"],
+            "unique_players_since_boot": len(self._unique_ip_hashes),
+            "relay_packets": self.stats["relay_packets"],
+            "last_activity_at": last_act,
+            "last_activity_sec_ago": (max(0, now_wall - last_act) if last_act > 0 else None),
+        }
+        return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
     def log(self, msg: str):
         if self.verbose:
@@ -211,6 +312,7 @@ class LobbyServer:
             room.members[0] = Member(addr, 0, host_name, now)
             self.rooms[code] = room
             self.addr_to_room[addr] = (code, 0)
+            self._record_activity(host_ip, created_room=True)
             self.log(f"room {code} created by '{host_name}' ({'private' if is_priv else 'public'}, max {room.max_players})")
             self.send_room_joined(addr, seq, 0, 0, code, 1, room.max_players)
 
@@ -238,6 +340,7 @@ class LobbyServer:
                 return
             room.members[slot] = Member(addr, slot, player_name, now)
             self.addr_to_room[addr] = (code, slot)
+            self._record_activity(addr[0], guest_join=True)
             self.log(f"room {code}: '{player_name}' joined slot {slot} ({room.player_count()}/{room.max_players})")
             self.send_room_joined(addr, seq, 0, slot, code, room.player_count(), room.max_players)
             self.broadcast_peer_list(room)
@@ -300,6 +403,17 @@ class LobbyServer:
             if len(room.members) > 1:
                 self.broadcast_peer_list(room, only_addr=addr)
 
+        elif ptype == PKT_STATS_REQ:
+            ip = addr[0]
+            last_req = self._stats_last_req.get(ip, 0.0)
+            if now - last_req < 0.5:
+                return
+            self._stats_last_req[ip] = now
+            if len(self._stats_last_req) > 1024:
+                self._stats_last_req = {k: v for k, v in self._stats_last_req.items() if now - v < 60.0}
+            hdr = struct.pack(HEADER_FMT, MAGIC, PKT_STATS_RESP, 0, seq)
+            self.sock.sendto(hdr + self.build_stats_payload(), addr)
+
         elif ptype == PKT_LDN_RELAY:
             info = self.addr_to_room.get(addr)
             if not info or len(payload) < 2:
@@ -317,8 +431,12 @@ class LobbyServer:
                 for s, m in room.members.items():
                     if s != src_slot:
                         self.sock.sendto(out, m.addr)
+                        self.stats["relay_packets"] += 1
+                        self._stats_dirty = True
             elif dst_slot in room.members:
                 self.sock.sendto(out, room.members[dst_slot].addr)
+                self.stats["relay_packets"] += 1
+                self._stats_dirty = True
 
         elif ptype == PKT_UDP_RELAY:
             info = self.addr_to_room.get(addr)
@@ -337,8 +455,12 @@ class LobbyServer:
                 for s, m in room.members.items():
                     if s != src_slot:
                         self.sock.sendto(out, m.addr)
+                        self.stats["relay_packets"] += 1
+                        self._stats_dirty = True
             elif dst_slot in room.members:
                 self.sock.sendto(out, room.members[dst_slot].addr)
+                self.stats["relay_packets"] += 1
+                self._stats_dirty = True
 
     def run(self):
         self.log(f"listening on {self.host}:{self.port} (UDP)")
@@ -349,6 +471,8 @@ class LobbyServer:
                 if now - last_sweep >= 5.0:
                     self.sweep_timeouts(now)
                     last_sweep = now
+                if self._stats_dirty and (now - self._last_stats_save) >= 30.0:
+                    self._save_stats()
                 try:
                     data, addr = self.sock.recvfrom(65535)
                 except socket.timeout:
@@ -359,6 +483,7 @@ class LobbyServer:
         except KeyboardInterrupt:
             self.log("shutting down")
         finally:
+            self._save_stats(force=True)
             self.sock.close()
 
 
@@ -366,9 +491,10 @@ def main():
     p = argparse.ArgumentParser(description="SuperstarsRecomp Lobby & UDP Relay Server")
     p.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
     p.add_argument("--port", type=int, default=49153, help="UDP port (default: 49153)")
+    p.add_argument("--stats-file", default="", help="Optional JSON file to persist cumulative lobby stats across restarts")
     p.add_argument("--quiet", action="store_true", help="Suppress room logs")
     args = p.parse_args()
-    LobbyServer(args.host, args.port, verbose=not args.quiet).run()
+    LobbyServer(args.host, args.port, verbose=not args.quiet, stats_file=args.stats_file).run()
 
 
 if __name__ == "__main__":

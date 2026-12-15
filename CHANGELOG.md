@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Added
+- **Online Lobby health & stats telemetry (`tools/lobby_server.py`, `tools/lobby_stats.py`):** added privacy-safe UDP stats query (`PKT_STATS_REQ 0x09` / `PKT_STATS_RESP 0x89`) with optional `--stats-file` JSON persistence across restarts (tracking active public/private rooms, concurrent players, peaks, cumulative rooms/sessions, hashed in-memory unique IPs, and relayed packets) plus a local 1-command checker (`python tools/lobby_stats.py`).
+
 ## [0.6.3] - 2026-12-14
 
 ### Fixed
