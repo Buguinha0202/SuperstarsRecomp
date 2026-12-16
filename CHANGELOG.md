@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Fixed
+- **Slow Local Play over Wi-Fi:** in a LAN room, `nn::socket::SendTo` broadcasts (the game's per-frame sync packets) now also go straight to each player as unicasts (`runtime/src/hle_net.cpp`, `runtime/src/lan_unicast.h`), because Wi-Fi access points hold broadcast frames back and release them in bursts (measured p99 gap 281 ms vs 56 ms for unicast), which made the game wait for other players' packets and run slowly at 60 fps. The real broadcast still goes out every second, and on every packet while a player has not been heard for 500 ms; Online Lobby relay traffic is unchanged; `NX_LAN_UNICAST=0` turns it off.
+
 ## [0.6.3] - 2026-12-14
 
 ### Fixed

@@ -1,11 +1,13 @@
 // Networking HLE: offline by default, or real Winsock2/POSIX sockets + Nextendo DNS redirect when online mode is on.
 #include "hle_net.h"
+#include "lan_unicast.h"
 #include "lobby_client.h"
 
 #include <nx/runtime.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -398,6 +400,7 @@ namespace nx {
 void request_thread_dump_in_ms(uint64_t ms);
 void backtrace(CPU& c);
 bool ldn_is_active();
+bool ldn_lan_peers(uint32_t& self_be, std::vector<uint32_t>& peers_be);
 
 namespace {
 
@@ -555,6 +558,120 @@ void nsd_resolve_ex(CPU& c) {
     std::memset(reinterpret_cast<void*>(out_fqdn), 0, 256);
     std::memcpy(reinterpret_cast<void*>(out_fqdn), s.data(), std::min<size_t>(s.size(), 255));
     c.x[0] = 0;
+}
+
+// ---- Local Play broadcast -> unicast. The why and the healing rules are in lan_unicast.h. ----
+
+bool lan_unicast_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("NX_LAN_UNICAST");
+        const bool v = !(e && std::strcmp(e, "0") == 0);
+        if (!v) log("net: NX_LAN_UNICAST=0: Local Play broadcasts are sent as broadcasts only");
+        return v;
+    }();
+    return on;
+}
+
+int64_t lan_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// 255.255.255.0, what nn::ldn::GetIpv4Address reports to the game, so the broadcast address it computes.
+const uint32_t kLanMaskBe = htonl(0xFFFFFF00u);
+
+std::mutex g_lan_mu;  // guards everything below except g_lan_listening; never held across a host send
+lan::Tracker g_lan_tracker;
+std::unordered_map<int, lan::SocketTimer> g_lan_timers;  // guest fd -> when its real broadcast last went out
+uint32_t g_lan_self_be = 0;
+bool g_lan_session = false;     // a LAN room with us in it has been seen by a broadcast send
+bool g_lan_unicasting = false;  // logged "unicast on" for this session
+int g_lan_quiet_logs = 0;
+std::atomic<bool> g_lan_listening{false};  // = g_lan_session, read lock-free by the receive paths
+
+void lan_end_session_locked() {
+    if (g_lan_unicasting) log("net: Local Play room left: broadcasts are sent as broadcasts again");
+    g_lan_tracker = {};
+    g_lan_timers.clear();
+    g_lan_session = g_lan_unicasting = false;
+    g_lan_quiet_logs = 0;
+    g_lan_listening.store(false, std::memory_order_relaxed);
+}
+
+void lan_forget_socket(int fd) {
+    std::lock_guard lk(g_lan_mu);
+    g_lan_timers.erase(fd);
+}
+
+// Receive paths: a datagram from `from` arrived on one of the game's sockets.
+void lan_note_heard(const sockaddr_in& from) {
+    if (!g_lan_listening.load(std::memory_order_relaxed) || from.sin_family != AF_INET) return;
+    std::lock_guard lk(g_lan_mu);
+    if (g_lan_session) lan::note_heard(g_lan_tracker, from.sin_addr.s_addr, g_lan_self_be, kLanMaskBe, lan_now_ms());
+}
+
+// Sends a Local Play broadcast as unicasts to the room's players (plus the real broadcast when lan_unicast.h says so).
+// Returns false when `dst` is not such a broadcast, or nobody is known to send to: the caller then sends as asked.
+// Online Lobby relay traffic never gets here (ldn_lan_peers is false while lobby:: is active).
+bool lan_sendto(int fd, net::HostSocket s, const sockaddr_in& dst, const void* buf, size_t len, int host_flags,
+                int& sent) {
+    if (dst.sin_family != AF_INET || reinterpret_cast<const uint8_t*>(&dst.sin_addr.s_addr)[3] != 0xFF) return false;
+    if (!lan_unicast_enabled()) return false;
+    uint32_t self_be = 0;
+    std::vector<uint32_t> room_be;
+    const bool in_room = ldn_lan_peers(self_be, room_be);
+    if (!in_room || !lan::is_broadcast(dst.sin_addr.s_addr, self_be, kLanMaskBe)) {
+        if (!in_room) {
+            std::lock_guard lk(g_lan_mu);
+            if (g_lan_session) lan_end_session_locked();
+        }
+        return false;
+    }
+    lan::Plan plan;
+    {
+        std::lock_guard lk(g_lan_mu);
+        if (!g_lan_session || g_lan_self_be != self_be) {
+            if (g_lan_session) lan_end_session_locked();
+            g_lan_session = true;
+            g_lan_self_be = self_be;
+            g_lan_listening.store(true, std::memory_order_relaxed);
+        }
+        plan = lan::plan_broadcast(g_lan_tracker, g_lan_timers[fd], room_be, self_be, lan_now_ms());
+        if (!plan.unicast_be.empty() && !g_lan_unicasting) {
+            g_lan_unicasting = true;
+            log("net: Local Play broadcasts (port %u) now also go straight to %zu player(s), the real broadcast every "
+                "%lld ms (NX_LAN_UNICAST=0 turns this off)",
+                unsigned(ntohs(dst.sin_port)), g_lan_tracker.peers.size(), (long long)lan::kBroadcastEveryMs);
+        }
+        if (plan.silent_changed && g_lan_quiet_logs < 32) {
+            ++g_lan_quiet_logs;
+            if (plan.silent > 0)
+                log("net: %d Local Play player(s) not heard for over %lld ms: every packet is broadcast as well",
+                    plan.silent, (long long)lan::kSilentAfterMs);
+            else
+                log("net: all Local Play players heard again: back to unicast plus a broadcast every %lld ms",
+                    (long long)lan::kBroadcastEveryMs);
+        }
+    }
+    if (plan.unicast_be.empty()) return false;
+    // Each copy is sent on its own; one unreachable player must not fail the game's send. The game sees success when
+    // any copy (or the broadcast) went out, else the last host error, as a failed broadcast would have reported.
+    bool any_ok = false;
+    int last = -1;
+    for (const uint32_t ip_be : plan.unicast_be) {
+        sockaddr_in to = dst;
+        to.sin_addr.s_addr = ip_be;
+        last = ::sendto(s, reinterpret_cast<const char*>(buf), int(len), host_flags,
+                        reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+        any_ok |= last >= 0;
+    }
+    if (plan.broadcast) {
+        last = ::sendto(s, reinterpret_cast<const char*>(buf), int(len), host_flags,
+                        reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+        any_ok |= last >= 0;
+    }
+    sent = any_ok ? int(len) : last;
+    return true;
 }
 
 void sock_init(CPU& c) {
@@ -914,11 +1031,18 @@ void sock_recv(CPU& c) {
 #else
     const int recv_flags = (flags & ~net::kNxMsgDontWait) | ((flags & net::kNxMsgDontWait) ? MSG_DONTWAIT : 0);
 #endif
-    const int recvd = ::recv(s, reinterpret_cast<char*>(buf), int(len), recv_flags);
+    // During a Local Play session the source is taken too, for lan_note_heard (a TCP socket leaves it empty).
+    sockaddr_in from{};
+    socklen_t from_len = sizeof(from);
+    const int recvd = g_lan_listening.load(std::memory_order_relaxed)
+                          ? ::recvfrom(s, reinterpret_cast<char*>(buf), int(len), recv_flags,
+                                       reinterpret_cast<sockaddr*>(&from), &from_len)
+                          : ::recv(s, reinterpret_cast<char*>(buf), int(len), recv_flags);
     if (recvd < 0) {
         c.x[0] = uint64_t(int64_t(net::capture_host_error()));
         return;
     }
+    if (recvd > 0) lan_note_heard(from);
     c.x[0] = uint64_t(int64_t(recvd));
 }
 
@@ -971,6 +1095,7 @@ void sock_close(CPU& c) {
     net::close_host_socket(it->second.sock);
     net::close_host_socket(it->second.event_peer);
     net::g_fds.erase(it);
+    lan_forget_socket(fd);
     c.x[0] = 0;
 }
 
@@ -1101,7 +1226,9 @@ void sock_sendto(CPU& c) {
         }
     }
     const int host_flags = (flags & ~net::kNxMsgDontWait);
-    const int sent = ::sendto(s, reinterpret_cast<const char*>(buf), int(len), host_flags, sa, salen);
+    int sent = 0;
+    if (!sa || !lan_sendto(fd, s, sin, buf, len, host_flags, sent))
+        sent = ::sendto(s, reinterpret_cast<const char*>(buf), int(len), host_flags, sa, salen);
     static int st_logs = 0;
     static int st_err_logs = 0;
     if (st_logs < 64 || (sent < 0 && st_err_logs < 20)) {
@@ -1171,9 +1298,9 @@ void sock_recvfrom(CPU& c) {
 #else
     const int host_flags = (flags & ~net::kNxMsgDontWait) | ((flags & net::kNxMsgDontWait) ? MSG_DONTWAIT : 0);
 #endif
+    // The source is always taken (even when the game passes no address) so lan_note_heard sees every player.
     const int recvd = ::recvfrom(s, reinterpret_cast<char*>(buf), int(len), host_flags,
-                                 addr_ptr ? reinterpret_cast<sockaddr*>(&sin) : nullptr,
-                                 addr_ptr ? &salen : nullptr);
+                                 reinterpret_cast<sockaddr*>(&sin), &salen);
     const int werr = recvd < 0 ? net::host_last_sock_error() : 0;
     if (recvd < 0) {
         c.x[0] = uint64_t(int64_t(net::capture_host_error()));
@@ -1188,6 +1315,7 @@ void sock_recvfrom(CPU& c) {
     if (recvd < 0) {
         return;
     }
+    lan_note_heard(sin);
     if (addr_ptr) net::host_to_guest_addr(sin, addr_ptr, len_ptr);
     net::record_op("RecvFrom", fd, recvd);
     c.x[0] = uint64_t(int64_t(recvd));

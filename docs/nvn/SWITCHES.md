@@ -75,3 +75,9 @@ Shaders: `spirv-cross private/wonder/spirv/<hash>.spv --version 450` shows the t
 | `NX_FRAME_SIG=1` or `=<fs prefix>,...[+]` | one `fsig <present>` line per frame: frame time, draws, a hash of their shader order, the per-shader draw count changes, uniform blocks all zero or rewritten before the present; with prefixes, the first draw of those fragment shaders: its textures (image, size, format, last render serial) and fragment blocks; `+` also how each rendered texture's pool slot resolved (DEBUG-2 #92). Slow | nvn_draw_trace.cpp, nvn_sets.cpp |
 | `NX_CMD_DROPS=1` | remembers what dropped each command list (the list recorded over it, its pool, the safety net) and tells it on each `called handle ... is unknown` line; `nvn: handles: live, queued, dropped by ...` is logged every 4096 lists either way | nvn_cmd.cpp |
 | `NX_CHECK_VERTS=1` | logs draws that fetch vertices or instances past their bound vertex buffer range (vs/fs, indices, bound size; DEBUG-2 #90) | nvn_written.cpp |
+
+## Networking (Local Play)
+
+| Variable | What it does | Code |
+|---|---|---|
+| `NX_LAN_UNICAST=0` | Local Play broadcasts (the game's per-frame sync packets to x.x.x.255) go out only as broadcasts again, as before; by default, in a LAN room, each also goes straight to every player as a unicast (Wi-Fi access points hold broadcasts back and release them in bursts), with the real broadcast every second, or on every packet while a player has not been heard for 500 ms. Online Lobby relay traffic is never affected | hle_net.cpp, lan_unicast.h |
