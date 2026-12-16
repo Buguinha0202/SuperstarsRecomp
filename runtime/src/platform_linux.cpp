@@ -791,9 +791,16 @@ bool upgrade_button_font(const std::string& out_path) {
     const auto bundled_py = exe_dir / "game-build" / "python" / "bin" / "python3";
     const std::string py = std::filesystem::is_regular_file(bundled_py, ec) ? bundled_py.string() : std::string("python3");
     std::string base;
+    // Debian / Ubuntu keep fonts under truetype/, Arch / SteamOS under noto/ and TTF/, Fedora in per-family folders
+    // (the same places tools/setup_game.py looks). Without the latter, the font could never be regenerated on a
+    // Steam Deck or Steam Machine.
     for (const char* cand : {"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
                              "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-                             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"}) {
+                             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                             "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                             "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+                             "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"}) {
         if (std::filesystem::is_regular_file(cand, ec)) {
             base = cand;
             break;
