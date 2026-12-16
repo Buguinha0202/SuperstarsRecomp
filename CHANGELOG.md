@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Fixed
+- **Local Play "multiple players are using the same save data" between PCs (`#28`):** `svcGetInfo(RandomEntropy)` (`runtime/src/svc_process.cpp`) returned the constant `0x1234567890ABCDEF ^ sub`, so the SDK's random generator produced the same values on every install and new saves on different PCs got the same IDs. It now returns 4 values drawn once per process from `std::random_device`.
+
 ### Added
 - **Online Lobby health & stats telemetry (`tools/lobby_server.py`, `tools/lobby_stats.py`):** added privacy-safe UDP stats query (`PKT_STATS_REQ 0x09` / `PKT_STATS_RESP 0x89`) with optional `--stats-file` JSON persistence across restarts (tracking active public/private rooms, concurrent players, peaks, cumulative rooms/sessions, hashed in-memory unique IPs, and relayed packets) plus a local 1-command checker (`python tools/lobby_stats.py`).
 
