@@ -115,7 +115,7 @@ void rumble_player(unsigned player, float low, float high);
 // its left and right actuator. Windows plays it on Switch 2 controllers (switch2/); elsewhere nothing (rumble_player).
 void rumble_player_hd(unsigned player, const float left[4], const float right[4]);
 struct ButtonPromptConfig {
-    int style = 1;                  // 1 Nintendo, 2 Xbox, 3 PlayStation
+    int style = 1;                  // a gamepad_style.h style: 1 Nintendo ... 6 Steam Controller
     std::array<int, 16> bindings{}; // overlay::Control -> overlay::Physical
 };
 ButtonPromptConfig button_prompt_config();

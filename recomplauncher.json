@@ -246,6 +246,18 @@
           "set": {
             "button_icons": "4"
           }
+        },
+        {
+          "label": "Steam Deck",
+          "set": {
+            "button_icons": "5"
+          }
+        },
+        {
+          "label": "Steam Controller",
+          "set": {
+            "button_icons": "6"
+          }
         }
       ],
       "defaults": {

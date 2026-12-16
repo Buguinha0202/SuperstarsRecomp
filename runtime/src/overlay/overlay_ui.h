@@ -71,7 +71,7 @@ struct Hint {
     const char* text;
 };
 struct PromptLabels {
-    int style;  // 1=Nintendo, 2=Xbox, 3=PlayStation, 4=Keyboard
+    int style;  // 1=Nintendo, 2=Xbox, 3=PlayStation, 4=Keyboard, 5=Steam Deck, 6=Steam Controller
     const char* accept;
     const char* back;
     const char* l;

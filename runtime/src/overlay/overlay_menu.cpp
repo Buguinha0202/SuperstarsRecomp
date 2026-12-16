@@ -1969,8 +1969,10 @@ void controls(MenuContext& c, const Labels& l) {
         else s.pad_presets[size_t(edit_slot)] = slot_preset;
         settings_changed(true);
     }
-    const char* icon_styles[] = {t.automatic, "Nintendo", "Xbox", "PlayStation", t.keyboard};
-    if (rows::choice(t.icons, &s.button_icons, icon_styles, 5, kDefaults.button_icons, t.icons_help))
+    // in gamepad_style.h order; the Steam names are product names, the same in every language
+    const char* icon_styles[] = {t.automatic, "Nintendo", "Xbox", "PlayStation",
+                                 t.keyboard, "Steam Deck", "Steam Controller"};
+    if (rows::choice(t.icons, &s.button_icons, icon_styles, 7, kDefaults.button_icons, t.icons_help))
         settings_changed(true), ui::notify(t.icons_restart);
     if (rows::integer(kCommon[lang][8], &s.rumble, 0, 100, 10, kDefaults.rumble, "%d%%", translated_desc(desc::rumble, lang))) settings_changed(true);
     {

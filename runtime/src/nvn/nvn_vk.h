@@ -45,8 +45,8 @@ struct GpuImage {
     int scale_shadow = -1;                 // cached shadow_scale_multiplier()
     bool scale_rt = false;                 // cached is_rt flag when scale was validated
     bool is_button_atlas = false;          // true only for the 3 MPS BFFNT button icon sheets
-    VkImageView button_views[3] = {};      // 0=Xbox, 1=PlayStation, 2=Keyboard
-    VkImageView button_array_views[3] = {};
+    VkImageView button_views[4] = {};      // 0=Xbox, 1=PlayStation, 2=Keyboard, 3=Steam Deck / Steam Controller
+    VkImageView button_array_views[4] = {};
 };
 
 struct GpuImageMemoryStats {
@@ -107,7 +107,8 @@ void frame_gen_release();
 void frame_gen_forget_image(VkImage image);
 bool precompile_shaders_now();
 
-// nvn_button_icons.cpp: live in-game Xbox / PlayStation / Keyboard button atlas replacement for MPS BFFNT sheets.
+// nvn_button_icons.cpp: live in-game Xbox / PlayStation / Keyboard / Steam button atlas replacement for MPS BFFNT
+// sheets.
 void button_icons_begin_frame();
 void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
                             const uint8_t* linear_blocks, size_t linear_size);

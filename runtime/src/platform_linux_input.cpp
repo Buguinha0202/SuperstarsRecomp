@@ -23,6 +23,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "gamepad_style.h"
 #include "lobby_client.h"
 #include "nvn/nvn_vk.h"
 #include "overlay/overlay.h"
@@ -157,7 +158,7 @@ void apply_settings(const overlay::Settings& s, bool persist) {
         g_pad_right_deadzone[slot] = std::clamp(s.pad_right_deadzones[slot], 0, 34);
     }
     g_keyboard_separate = s.keyboard_separate;
-    g_button_icons = std::clamp(s.button_icons, 0, 4);
+    g_button_icons = std::clamp(s.button_icons, 0, int(kIconsLast));
     g_controller_preset = std::clamp(s.controller_preset, 0, 1);
     for (size_t h = 0; h < overlay::kHotkeyCount; ++h)
         if (s.hotkey_bindings[h] > 0) g_hotkey_bindings[h] = s.hotkey_bindings[h];
@@ -204,40 +205,32 @@ overlay::Key menu_key(SDL_Keycode k) {
     }
 }
 
+// Runs on every input sample, not only on connect: Steam's stand-in pads can change name and type after opening.
 int detect_gamepad_style(SDL_Gamepad* pad) {
     if (!pad) return 0;
+    int type_style = 0;
     switch (SDL_GetGamepadType(pad)) {
         case SDL_GAMEPAD_TYPE_PS3:
         case SDL_GAMEPAD_TYPE_PS4:
         case SDL_GAMEPAD_TYPE_PS5:
-            return 3;
+            type_style = kIconsPlayStation;
+            break;
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
         case SDL_GAMEPAD_TYPE_GAMECUBE:
-            return 1;
+            type_style = kIconsNintendo;
+            break;
         case SDL_GAMEPAD_TYPE_XBOX360:
         case SDL_GAMEPAD_TYPE_XBOXONE:
-            return 2;
+            type_style = kIconsXbox;
+            break;
         default:
             break;
     }
-    if (const char* name = SDL_GetGamepadName(pad)) {
-        std::string lower;
-        lower.reserve(std::strlen(name));
-        for (const unsigned char ch : std::string_view(name)) lower.push_back(char(std::tolower(ch)));
-        if (lower.find("dualsense") != std::string::npos || lower.find("dualshock") != std::string::npos ||
-            lower.find("playstation") != std::string::npos || lower.find("ps5") != std::string::npos ||
-            lower.find("ps4") != std::string::npos)
-            return 3;
-        if (lower.find("nintendo") != std::string::npos || lower.find("switch") != std::string::npos ||
-            lower.find("joy-con") != std::string::npos || lower.find("pro controller") != std::string::npos)
-            return 1;
-        if (lower.find("xbox") != std::string::npos || lower.find("xinput") != std::string::npos)
-            return 2;
-    }
-    return 0;
+    return gamepad_icon_style(SDL_GetGamepadName(pad), type_style, SDL_GetGamepadVendor(pad),
+                              SDL_GetGamepadProduct(pad));
 }
 
 }  // namespace
@@ -303,16 +296,16 @@ ButtonPromptConfig button_prompt_config() {
     ButtonPromptConfig cfg;
     for (size_t a = 0; a < overlay::kControlCount; ++a) cfg.bindings[a] = g_pad_binding[slot][a].load();
     const int pref = g_button_icons.load();
-    if (pref >= 1 && pref <= 4) {
+    if (pref >= 1 && pref <= kIconsLast) {
         cfg.style = pref;
     } else if (assigned == 2 || (g_keyboard_separate.load() && assigned == 0)) {
         cfg.style = 4;  // Keyboard
-    } else if (styles[slot] >= 1 && styles[slot] <= 3) {
+    } else if (is_pad_icon_style(styles[slot])) {
         cfg.style = styles[slot];
     } else {
         int found = 0;
         for (int s : styles) {
-            if (s >= 1 && s <= 3) {
+            if (is_pad_icon_style(s)) {
                 found = s;
                 break;
             }

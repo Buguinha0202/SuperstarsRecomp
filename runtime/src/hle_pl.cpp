@@ -8,6 +8,7 @@
 // So any TrueType font works: <data root>/fonts/shared_<type>.ttf (0 standard, 1 simplified Chinese, 2 its
 // extension, 3 traditional Chinese, 4 Korean, 5 Nintendo extension), else shared.ttf, else the host's own
 // (NX_SHARED_FONT, or a system font on macOS, Android and Windows). The fonts on our own firmware dump can go there once decoded.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -115,10 +116,17 @@ const Font& font(uint32_t type) {
                 }
             }
         }
+        // A font made before the Steam glyph set (0xE240..) that could not be regenerated: the Steam styles have
+        // the Xbox face-button positions and letters, so its Xbox set is the closest stand-in.
+        int font_style = cfg.style;
+        if (!remapped && (cfg.style == 5 || cfg.style == 6) && remap_button_font_cmap(ttf, 2, cfg.bindings))
+            remapped = true, font_style = 2;
         if (remapped) {
-            const char* style_name = cfg.style == 4 ? "Keyboard" : cfg.style == 3 ? "PlayStation" : cfg.style == 2 ? "Xbox" : "Nintendo";
+            static constexpr const char* kStyleNames[] = {"Nintendo", "Nintendo", "Xbox", "PlayStation",
+                                                          "Keyboard", "Steam Deck", "Steam Controller"};
             log("pl: remapped button icons (%s, A->phy %d, B->phy %d, X->phy %d, Y->phy %d)",
-                style_name, cfg.bindings[0], cfg.bindings[1], cfg.bindings[2], cfg.bindings[3]);
+                kStyleNames[std::clamp(font_style, 0, 6)], cfg.bindings[0], cfg.bindings[1], cfg.bindings[2],
+                cfg.bindings[3]);
         } else {
             log("pl: button icons not remapped (update data/fonts/shared_5.ttf with make_button_font.py)");
         }

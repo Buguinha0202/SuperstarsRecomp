@@ -54,6 +54,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include "pc_menu_win.h"
 #include "svc_am.h"
 #include "dualsense_haptics.h"
+#include "gamepad_style.h"
 #include "switch2/switch2.h"
 #include "platform.h"
 
@@ -536,7 +537,7 @@ static void apply_metrics_settings(const PcMenuState& state) {
 
 static void apply_input_bindings(const PcMenuState& state) {
     g_keyboard_separate.store(state.keyboard_separate);
-    g_button_icons.store(std::clamp(state.button_icons, 0, 4));
+    g_button_icons.store(std::clamp(state.button_icons, 0, int(kIconsLast)));
     for (size_t slot = 0; slot < 4; ++slot) {
         g_pad_left_deadzone[slot].store(std::clamp(state.pad_left_deadzones[slot], 0, 34), std::memory_order_relaxed);
         g_pad_right_deadzone[slot].store(std::clamp(state.pad_right_deadzones[slot], 0, 34), std::memory_order_relaxed);
@@ -698,7 +699,7 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
             state.pad_presets[0] = state.controller_preset;
         }
         else if (std::sscanf(line.c_str(), "button_icons=%d", &value) == 1)
-            state.button_icons = std::clamp(value, 0, 4);
+            state.button_icons = std::clamp(value, 0, int(kIconsLast));
         else if (std::sscanf(line.c_str(), "metrics_enabled=%d", &value) == 1) state.metrics_enabled = value != 0;
         else if (std::sscanf(line.c_str(), "metric_fps=%d", &value) == 1) state.metric_fps = value != 0;
         else if (std::sscanf(line.c_str(), "metric_one_percent_low=%d", &value) == 1)
@@ -1094,7 +1095,7 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     g_pc_settings.game_language = std::clamp(g_pc_settings.game_language, 0, 17);
     g_pc_settings.memory_limit_gb = std::clamp(g_pc_settings.memory_limit_gb, 2, 32);
     g_pc_settings.controller_preset = std::clamp(g_pc_settings.controller_preset, 0, 1);
-    g_pc_settings.button_icons = std::clamp(g_pc_settings.button_icons, 0, 4);
+    g_pc_settings.button_icons = std::clamp(g_pc_settings.button_icons, 0, int(kIconsLast));
     g_pc_settings.overlay_position = std::clamp(g_pc_settings.overlay_position, 0, 3);
     apply_input_bindings(g_pc_settings);
     g_pause_in_background.store(g_pc_settings.pause_in_background, std::memory_order_relaxed);
@@ -1505,7 +1506,7 @@ struct PlayerInputs {
     std::array<PadState, 4> players{};
     std::array<bool, 4> connected{};
     std::array<int, 4> slots{{-1, -1, -1, -1}};
-    std::array<int, 4> styles{};  // 0 unknown, 1 Nintendo, 2 Xbox, 3 PlayStation
+    std::array<int, 4> styles{};  // 0 no pad, else a gamepad_style.h style (never Keyboard)
     std::array<std::string, 4> names{};
 };
 
@@ -1538,41 +1539,32 @@ static JoyCon joycon_side(SDL_Gamepad* pad) {
     }
 }
 
+// Runs on every input sample, not only on connect: Steam's stand-in pads can change name and type after opening.
 static int detect_gamepad_style(SDL_Gamepad* pad) {
     if (!pad) return 0;
+    int type_style = 0;
     switch (SDL_GetGamepadType(pad)) {
         case SDL_GAMEPAD_TYPE_PS3:
         case SDL_GAMEPAD_TYPE_PS4:
         case SDL_GAMEPAD_TYPE_PS5:
-            return 3;
+            type_style = kIconsPlayStation;
+            break;
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
         case SDL_GAMEPAD_TYPE_GAMECUBE:
-            return 1;
+            type_style = kIconsNintendo;
+            break;
         case SDL_GAMEPAD_TYPE_XBOX360:
         case SDL_GAMEPAD_TYPE_XBOXONE:
-            return 2;
+            type_style = kIconsXbox;
+            break;
         default:
             break;
     }
-    if (SDL_GetGamepadVendor(pad) == 0x054C) return 3;  // Sony Interactive Entertainment (DualShock / DualSense)
-    if (const char* name = SDL_GetGamepadName(pad)) {
-        std::string lower;
-        lower.reserve(std::strlen(name));
-        for (const unsigned char ch : std::string_view(name)) lower.push_back(char(std::tolower(ch)));
-        if (lower.find("dualsense") != std::string::npos || lower.find("dualshock") != std::string::npos ||
-            lower.find("playstation") != std::string::npos || lower.find("ps5") != std::string::npos ||
-            lower.find("ps4") != std::string::npos || lower.find("wireless controller") != std::string::npos)
-            return 3;
-        if (lower.find("nintendo") != std::string::npos || lower.find("switch") != std::string::npos ||
-            lower.find("joy-con") != std::string::npos || lower.find("pro controller") != std::string::npos)
-            return 1;
-        if (lower.find("xbox") != std::string::npos || lower.find("xinput") != std::string::npos)
-            return 2;
-    }
-    return 0;
+    return gamepad_icon_style(SDL_GetGamepadName(pad), type_style, SDL_GetGamepadVendor(pad),
+                              SDL_GetGamepadProduct(pad));
 }
 
 static void scan_gamepads_locked() {
@@ -2109,16 +2101,16 @@ ButtonPromptConfig button_prompt_config() {
     for (size_t a = 0; a < kPcControlCount; ++a) cfg.bindings[a] = g_device_bindings[slot][a].load();
     const int pref = g_button_icons.load();
     const int last_mode = g_last_input_mode.load(std::memory_order_relaxed);
-    if (pref >= 1 && pref <= 4) {
+    if (pref >= 1 && pref <= kIconsLast) {
         cfg.style = pref;
     } else if (assigned == 2 || (g_keyboard_separate.load() && assigned == 0) || last_mode == 2) {
         cfg.style = 4;  // Keyboard
-    } else if (inputs.styles[slot] >= 1 && inputs.styles[slot] <= 3) {
+    } else if (is_pad_icon_style(inputs.styles[slot])) {
         cfg.style = inputs.styles[slot];
     } else {
         int found = 0;
         for (int s : inputs.styles) {
-            if (s >= 1 && s <= 3) {
+            if (is_pad_icon_style(s)) {
                 found = s;
                 break;
             }

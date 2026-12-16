@@ -607,6 +607,9 @@ PromptLabels prompt_labels() {
             return {3, "X", "O", "L1", "R1", "Options", "Options", "Tri", "Sq", "O", "X"};
         case 4:  // Keyboard
             return {4, "Enter", "Esc", "Q", "E", "Enter", "F1", "X", "Y", "A", "B"};
+        case 5:  // Steam Deck
+        case 6:  // Steam Controller (labelled like the Deck)
+            return {style, "A", "B", "L1", "R1", "Menu", "Menu", "Y", "X", "B", "A"};
         default:  // Nintendo
             return {1, "A", "B", "L", "R", "+", "\xe2\x80\x93 +", "X", "Y", "A", "B"};
     }

@@ -149,6 +149,24 @@ ICONS = {
     0xE23D: ("kb_dpad_up", "dpad", "up"),
     0xE23E: ("kb_dpad_right", "dpad", "right"),
     0xE23F: ("kb_dpad_down", "dpad", "down"),
+    # Steam Deck and Steam Controller (0xE240..0xE24F; both print the same labels): monochrome A/B/X/Y in Xbox
+    # positions, L1/R1 and L2/R2, and the Menu / View symbols on the start and select buttons
+    0xE240: ("steam_south", "circle_letter", "A"),
+    0xE241: ("steam_east", "circle_letter", "B"),
+    0xE242: ("steam_west", "circle_letter", "X"),
+    0xE243: ("steam_north", "circle_letter", "Y"),
+    0xE244: ("steam_l1", "shoulder", "L1"),
+    0xE245: ("steam_r1", "shoulder", "R1"),
+    0xE246: ("steam_l2", "trigger", "L2"),
+    0xE247: ("steam_r2", "trigger", "R2"),
+    0xE248: ("steam_menu", "xbox_menu", ""),
+    0xE249: ("steam_view", "xbox_view", ""),
+    0xE24A: ("steam_l3", "stick", "L3"),
+    0xE24B: ("steam_r3", "stick", "R3"),
+    0xE24C: ("steam_dpad_left", "dpad", "left"),
+    0xE24D: ("steam_dpad_up", "dpad", "up"),
+    0xE24E: ("steam_dpad_right", "dpad", "right"),
+    0xE24F: ("steam_dpad_down", "dpad", "down"),
 }
 
 

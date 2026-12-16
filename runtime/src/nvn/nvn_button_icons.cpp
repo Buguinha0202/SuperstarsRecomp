@@ -1,7 +1,7 @@
 // Dynamic in-game button prompt replacement for Mario Party Superstars (Bezel Engine BFFNT atlases).
 // Intercepts the 3 NintendoWare extension bitmap font sheets (hsfont_large/middle/small_extension.bffnt)
 // when uploaded as BC7 textures, decodes them once on the CPU, and synthesizes crisp RGBA8 variants
-// for Xbox, PlayStation, and Keyboard using embedded Nunito ExtraBold (stb_truetype) + isotropic
+// for Xbox, PlayStation, Keyboard and Steam using embedded Nunito ExtraBold (stb_truetype) + isotropic
 // 4x-SSAA SDF shapes, while keeping every non-button glyph (coins, stars, hearts, sticks, D-pad)
 // untouched. Swaps the bound VkImageView live in sampled_view() with zero restart.
 #include <algorithm>
@@ -63,11 +63,26 @@ constexpr AtlasSpec kAtlases[] = {
     {"small",   512, 1024,  68,  69, 7, 14, 5, 0x27AA3F1F07692325ULL},
 };
 
+// Variant atlases, by the prompt style each one draws: Xbox, PlayStation, Keyboard, Steam. The Steam Deck (5) and
+// the Steam Controller (6) print the same labels, so they share the Steam atlas.
+constexpr int kVariantStyles[] = {2, 3, 4, 5};
+constexpr int kVariantCount = int(sizeof kVariantStyles / sizeof kVariantStyles[0]);
+
+int variant_for_style(int style) {
+    if (style == 6) style = 5;
+    for (int v = 0; v < kVariantCount; ++v)
+        if (kVariantStyles[v] == style) return v;
+    return -1;  // 1 = original Nintendo atlas
+}
+
+bool is_steam_style(int style) { return style == 5 || style == 6; }
+
 struct VariantSet {
     VkImage src_image = VK_NULL_HANDLE;
-    GpuImage variants[3];          // 0 = Xbox (style 2), 1 = PlayStation (style 3), 2 = Keyboard (style 4)
-    VkImageView array_views[3]{};  // 2D_ARRAY views of variants[0..2] for shaders declaring sampler2DArray
+    GpuImage variants[kVariantCount];          // one per kVariantStyles entry
+    VkImageView array_views[kVariantCount]{};  // 2D_ARRAY views of variants[] for shaders declaring sampler2DArray
 };
+static_assert(sizeof(GpuImage::button_views) / sizeof(VkImageView) == kVariantCount);
 
 std::mutex g_lock;
 std::vector<VariantSet> g_sets;
@@ -112,10 +127,11 @@ float sd_ring(float px, float py, float cx, float cy, float r, float half_w) {
 // Outer shape SDF in pixel-centered coordinates (dx, dy) around (0,0), with half-extents (hx, hy).
 float eval_outer_sdf(int style, int btn_slot, float dx, float dy, float hx, float hy) {
     const float s = std::min(hx, hy);
-    if ((style == 2 || style == 3) && btn_slot <= 3) {
+    const bool xbox_shapes = style == 2 || is_steam_style(style);  // Steam: Xbox shapes, monochrome like all variants
+    if ((xbox_shapes || style == 3) && btn_slot <= 3) {
         return sd_circle(dx, dy, 0.0f, 0.0f, s * 0.96f);
     }
-    if (style == 2 && btn_slot >= 10) {
+    if (xbox_shapes && btn_slot >= 10) {
         return sd_circle(dx, dy, 0.0f, 0.0f, s * 0.94f);
     }
     if (style == 3 && btn_slot >= 10) {
@@ -154,7 +170,8 @@ float eval_symbol_cutout_sdf(int style, int btn_slot, float dx, float dy, float 
                          sd_segment(dx, dy, -x_bot, y_bot, x_bot, y_bot, sw),
                          sd_segment(dx, dy, x_bot, y_bot, 0.0f, y_top, sw)});
     }
-    if ((style == 2 || style == 3) && btn_slot == 10) {  // Menu / Options (3 clean horizontal bars)
+    const bool menu_view = style == 2 || style == 3 || is_steam_style(style);
+    if (menu_view && btn_slot == 10) {  // Menu / Options (3 clean horizontal bars)
         const float bw = s * 0.44f;
         const float bh = s * 0.095f;
         const float sp = s * 0.34f;
@@ -163,7 +180,7 @@ float eval_symbol_cutout_sdf(int style, int btn_slot, float dx, float dy, float 
         d = std::min(d, sd_segment(dx, dy, -bw, sp, bw, sp, bh));
         return d;
     }
-    if ((style == 2 || style == 3) && btn_slot == 11) {  // View / Share (2 overlapping squares)
+    if (menu_view && btn_slot == 11) {  // View / Share (2 overlapping squares)
         const float sw = s * 0.085f;
         const float r = s * 0.25f;
         const float off = s * 0.14f;
@@ -178,6 +195,11 @@ const char* label_for(int style, int btn_slot) {
     if (style == 2) {
         static constexpr const char* kXbox[12] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LB", "RB", nullptr, nullptr};
         return kXbox[btn_slot];
+    }
+    if (is_steam_style(style)) {  // the Steam Controller's printed labels match the Deck's
+        static constexpr const char* kSteam[12] = {"A",  "B",  "X",  "Y",  "L1",    "R1",
+                                                   "L2", "R2", "L1", "R1", nullptr, nullptr};
+        return kSteam[btn_slot];
     }
     if (style == 3) {
         static constexpr const char* kPs[12] = {nullptr, nullptr, nullptr, nullptr, "L1", "R1", "L2", "R2", "L1", "R1", nullptr, nullptr};
@@ -443,7 +465,7 @@ void destroy_img(GpuImage& img) {
 
 void destroy_variant_set(VariantSet& set) {
     VkDevice d = vk_device();
-    for (int s = 0; s < 3; ++s) {
+    for (int s = 0; s < kVariantCount; ++s) {
         if (set.array_views[s]) p_vkDestroyImageView(d, set.array_views[s], nullptr);
         set.array_views[s] = VK_NULL_HANDLE;
         destroy_img(set.variants[s]);
@@ -503,9 +525,9 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
     VariantSet set;
     set.src_image = img.image;
     bool ok = true;
-    for (int s = 0; s < 3; ++s) {
+    for (int s = 0; s < kVariantCount; ++s) {
         std::vector<uint8_t> var_rgba;
-        render_variant_atlas(base_rgba, *matched, s + 2, var_rgba);
+        render_variant_atlas(base_rgba, *matched, kVariantStyles[s], var_rgba);
         if (!create_rgba_image(cb, matched->width, matched->height, var_rgba, set.variants[s], &set.array_views[s])) {
             ok = false;
             break;
@@ -517,7 +539,7 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
     }
 
     img.is_button_atlas = true;
-    for (int s = 0; s < 3; ++s) {
+    for (int s = 0; s < kVariantCount; ++s) {
         img.button_views[s] = set.variants[s].view;
         img.button_array_views[s] = set.array_views[s];
     }
@@ -543,16 +565,16 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
         log("nvn/buttons: refreshed dynamic button atlas (%s %ux%u)", matched->name, matched->width, matched->height);
         return;
     }
-    log("nvn/buttons: dynamic button atlas ready (%s %ux%u -> Xbox / PlayStation / Keyboard, Nunito ExtraBold)",
+    log("nvn/buttons: dynamic button atlas ready (%s %ux%u -> Xbox / PlayStation / Keyboard / Steam, Nunito)",
         matched->name, matched->width, matched->height);
 }
 
 VkImageView button_icons_view(const GpuImage& img, VkImageViewType want_type) {
     if (!img.is_button_atlas) return VK_NULL_HANDLE;
-    const int style = g_live_style.load(std::memory_order_relaxed);
-    if (style < 2 || style > 4) return VK_NULL_HANDLE;  // 1 = original Nintendo atlas
-    if (want_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) return img.button_array_views[style - 2];
-    if (want_type == VK_IMAGE_VIEW_TYPE_2D) return img.button_views[style - 2];
+    const int v = variant_for_style(g_live_style.load(std::memory_order_relaxed));
+    if (v < 0) return VK_NULL_HANDLE;
+    if (want_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) return img.button_array_views[v];
+    if (want_type == VK_IMAGE_VIEW_TYPE_2D) return img.button_views[v];
     return VK_NULL_HANDLE;
 }
 

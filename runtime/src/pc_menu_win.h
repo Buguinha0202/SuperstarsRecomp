@@ -50,7 +50,7 @@ struct PcMenuState {
     std::array<int, 4> pad_presets{{0, 0, 0, 0}};
     bool keyboard_separate = false;
     int controller_preset = 0;  // Xbox / DualSense, Nintendo
-    int button_icons = 0;       // 0 Auto, 1 Nintendo, 2 Xbox, 3 PlayStation
+    int button_icons = 0;       // 0 Auto, then a style from gamepad_style.h (1..6)
     int online_mode = 0;        // 0 Public (default server), 1 Private (custom / VPN IP)
     char private_ip[64] = "127.0.0.1";
     bool muted = false;
