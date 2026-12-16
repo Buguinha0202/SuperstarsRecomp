@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Fixed
+- **Local Play "multiple players are using the same save data" between PCs:** `svcGetInfo(RandomEntropy)` (`runtime/src/svc_process.cpp`) returned the constant `0x1234567890ABCDEF ^ sub`, so the SDK's random generator produced the same values on every install and new saves on different PCs got the same IDs. It now returns 4 values drawn once per process from `std::random_device`.
+
 ## [0.6.3] - 2026-12-14
 
 ### Fixed

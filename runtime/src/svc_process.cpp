@@ -1,7 +1,9 @@
 // Process-level SVCs and state that do not touch the scheduler: svcGetInfo, thread core masks, transfer memory
 // mappings, and the initial static TLS every thread starts with. kernel.cpp dispatches to these.
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <random>
 #include <vector>
 
 #include <nx/game.h>
@@ -28,7 +30,17 @@ uint64_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint32_t& rc) {
         case 8: return 0;  // IsCurrentProcessBeingDebugged
         case 9: return 0;  // ResourceLimit handle
         case 10: return 0;  // IdleTickCount
-        case 11: return 0x1234567890ABCDEFull ^ sub;  // RandomEntropy
+        case 11: {  // RandomEntropy: 4 values, random per process like the real kernel's. The SDK seeds its random
+                    // generator from these, so a constant made every install pick the same "random" save and
+                    // session IDs, and Local Play between two PCs reported players using the same save data.
+            static const std::array<uint64_t, 4> entropy = [] {
+                std::random_device rd;
+                std::array<uint64_t, 4> e{};
+                for (uint64_t& v : e) v = (uint64_t(rd()) << 32) | rd();
+                return e;
+            }();
+            return entropy[sub & 3];
+        }
         case 12: return kAddressSpaceBase;
         case 13: return kAddressSpaceSize;
         case 14: return kStackBase;
