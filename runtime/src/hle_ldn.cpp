@@ -190,6 +190,7 @@ struct LdnContext {
     uint32_t local_ip = 0;
     uint32_t host_ip = 0;
     int local_node_id = 0;
+    uint32_t room_gen = 0;  // bumped each time we host or join a room (ldn_lan_peers)
     SockFd ap_sock = kInvalidSock;
     std::atomic<bool> ap_running{false};
     std::thread ap_thread;
@@ -525,6 +526,7 @@ void ldn_create_network(CPU& c) {
             g_ldn.ap_running.store(true);
             g_ldn.ap_thread = std::thread(ap_worker);
             g_ldn.state = LdnState::AccessPointCreated;
+            ++g_ldn.room_gen;
             if (!is_private_online_mode()) {
                 std::string err;
                 if (!lobby::active()) {
@@ -821,6 +823,7 @@ void ldn_connect(CPU& c) {
                     g_ldn.local_ip = lobby::status().virtual_ip_be;
                     g_ldn.local_node_id = ack.node_id;
                     g_ldn.state = LdnState::StationConnected;
+                    ++g_ldn.room_gen;
                 }
                 g_ldn.station_running.store(true);
                 g_ldn.station_thread = std::thread(station_worker);
@@ -867,6 +870,7 @@ void ldn_connect(CPU& c) {
         g_ldn.host_ip = dst.sin_addr.s_addr;
         g_ldn.local_node_id = ack.node_id;
         g_ldn.state = LdnState::StationConnected;
+        ++g_ldn.room_gen;
         log("ldn: connected to LAN room as node %d", g_ldn.local_node_id);
         c.x[0] = 0;
         return;
@@ -1003,6 +1007,31 @@ void ldn_nop(CPU&) {}
 bool ldn_is_active() {
     std::lock_guard lk(g_ldn.mu);
     return g_ldn.state != LdnState::None;
+}
+
+// Local Play players for hle_net.cpp's broadcast -> unicast (lan_unicast.h): our IP and the other connected nodes'
+// IPs (network byte order), copied under g_ldn.mu so the caller sends without holding it, and room_gen, which changes
+// whenever we host or join a room, so a new room never inherits the previous one's players. False outside a LAN room:
+// no room, or the Online Lobby relay (its virtual 10.114.0.x addresses go through lobby:: and stay untouched).
+// A LAN station's node list is the one from its JoinAck (NetSync only travels over the relay); lan_unicast.h learns
+// later joiners from their packets. For node 0 a station uses the address its join actually reached.
+bool ldn_lan_peers(uint32_t& self_be, std::vector<uint32_t>& peers_be, uint32_t& room_gen) {
+    self_be = 0;
+    room_gen = 0;
+    peers_be.clear();
+    if (lobby::active()) return false;
+    std::lock_guard lk(g_ldn.mu);
+    const bool station = g_ldn.state == LdnState::StationConnected;
+    if (g_ldn.state != LdnState::AccessPointCreated && !station) return false;
+    self_be = g_ldn.local_ip;
+    room_gen = g_ldn.room_gen;
+    for (int i = 0; i < 8; ++i) {
+        const LdnNodeInfo& node = g_ldn.net.nodes[i];
+        if (!node.is_connected || node.ipv4_address == 0) continue;
+        const uint32_t ip_be = (station && i == 0 && g_ldn.host_ip != 0) ? g_ldn.host_ip : htonl(node.ipv4_address);
+        if (ip_be != self_be) peers_be.push_back(ip_be);
+    }
+    return true;
 }
 
 void ldn_ui_status(std::string& state, std::string& local_ip, uint16_t& port, int& players, int& max_players,
