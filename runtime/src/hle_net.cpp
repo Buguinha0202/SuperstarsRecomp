@@ -400,7 +400,7 @@ namespace nx {
 void request_thread_dump_in_ms(uint64_t ms);
 void backtrace(CPU& c);
 bool ldn_is_active();
-bool ldn_lan_peers(uint32_t& self_be, std::vector<uint32_t>& peers_be);
+bool ldn_lan_peers(uint32_t& self_be, std::vector<uint32_t>& peers_be, uint32_t& room_gen);
 
 namespace {
 
@@ -584,6 +584,7 @@ std::mutex g_lan_mu;  // guards everything below except g_lan_listening; never h
 lan::Tracker g_lan_tracker;
 std::unordered_map<int, lan::SocketTimer> g_lan_timers;  // guest fd -> when its real broadcast last went out
 uint32_t g_lan_self_be = 0;
+uint32_t g_lan_room_gen = 0;   // hle_ldn's room counter for this session: a new room starts a new session
 bool g_lan_session = false;     // a LAN room with us in it has been seen by a broadcast send
 bool g_lan_unicasting = false;  // logged "unicast on" for this session
 int g_lan_quiet_logs = 0;
@@ -618,8 +619,9 @@ bool lan_sendto(int fd, net::HostSocket s, const sockaddr_in& dst, const void* b
     if (dst.sin_family != AF_INET || reinterpret_cast<const uint8_t*>(&dst.sin_addr.s_addr)[3] != 0xFF) return false;
     if (!lan_unicast_enabled()) return false;
     uint32_t self_be = 0;
+    uint32_t room_gen = 0;
     std::vector<uint32_t> room_be;
-    const bool in_room = ldn_lan_peers(self_be, room_be);
+    const bool in_room = ldn_lan_peers(self_be, room_be, room_gen);
     if (!in_room || !lan::is_broadcast(dst.sin_addr.s_addr, self_be, kLanMaskBe)) {
         if (!in_room) {
             std::lock_guard lk(g_lan_mu);
@@ -630,10 +632,11 @@ bool lan_sendto(int fd, net::HostSocket s, const sockaddr_in& dst, const void* b
     lan::Plan plan;
     {
         std::lock_guard lk(g_lan_mu);
-        if (!g_lan_session || g_lan_self_be != self_be) {
+        if (!g_lan_session || g_lan_self_be != self_be || g_lan_room_gen != room_gen) {
             if (g_lan_session) lan_end_session_locked();
             g_lan_session = true;
             g_lan_self_be = self_be;
+            g_lan_room_gen = room_gen;
             g_lan_listening.store(true, std::memory_order_relaxed);
         }
         plan = lan::plan_broadcast(g_lan_tracker, g_lan_timers[fd], room_be, self_be, lan_now_ms());
