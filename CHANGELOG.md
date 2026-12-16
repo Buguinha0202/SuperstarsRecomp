@@ -5,6 +5,8 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+## [0.7.0-beta.1] - 2026-12-16
+
 ### Fixed
 - **Local Play "multiple players are using the same save data" between PCs (`#28`):** `svcGetInfo(RandomEntropy)` (`runtime/src/svc_process.cpp`) returned the constant `0x1234567890ABCDEF ^ sub`, so the SDK's random generator produced the same values on every install and new saves on different PCs got the same IDs. It now returns 4 values drawn once per process from `std::random_device`.
 - **Button font regeneration on SteamOS / Arch / Fedora (`#34`):** `upgrade_button_font()` (`runtime/src/platform_linux.cpp`) only looked for its base font at Debian / Ubuntu paths (`/usr/share/fonts/truetype/...`), so on a Steam Deck or Steam Machine a `shared_5.ttf` missing a glyph set could never be rebuilt at run time. It now also tries `/usr/share/fonts/noto`, `TTF`, `liberation` and `dejavu-sans-fonts`, the places `tools/setup_game.py` already checks.
