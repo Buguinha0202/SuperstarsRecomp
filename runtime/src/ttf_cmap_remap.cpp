@@ -250,8 +250,10 @@ bool remap_button_font_cmap(std::vector<uint8_t>& ttf, int style, const std::arr
     std::map<uint32_t, uint16_t> cmap;
     if (!parse_unicode_cmap(ttf.data() + cmap_off, cmap_len, cmap)) return false;
 
-    const int clamped_style = std::clamp(style, 1, 4);
-    const uint32_t base = 0xE200u + uint32_t(clamped_style - 1) * 16u;
+    // One physical set of 16 per style from 0xE200; Steam Deck (5) and Steam Controller (6) share 0xE240 (the
+    // Controller's printed labels match the Deck's).
+    const int clamped_style = std::clamp(style, 1, 6);
+    const uint32_t base = 0xE200u + uint32_t(std::min(clamped_style, 5) - 1) * 16u;
     std::array<uint16_t, 16> phys_gids{};
     for (size_t i = 0; i < 16; ++i) {
         auto it = cmap.find(base + uint32_t(i));

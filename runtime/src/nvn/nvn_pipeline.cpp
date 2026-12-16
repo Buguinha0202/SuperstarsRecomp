@@ -1599,7 +1599,7 @@ VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape&
     if (shape.depth && compare_twin_wanted(*img))
         if (VkImageView twin = compare_twin_view(cb, *img, view_type(shape))) return twin;
     if (img->is_button_atlas)
-        if (VkImageView alt = button_icons_view(*img, view_type(shape))) {
+        if (VkImageView alt = button_icons_view(cb, *img, view_type(shape))) {
             if (!img->rendered && img->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
                 transition(cb, *img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

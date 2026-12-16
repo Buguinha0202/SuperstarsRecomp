@@ -47,7 +47,7 @@ uint32_t checksum(const uint8_t* data, size_t len) {
     return sum;
 }
 
-std::vector<uint8_t> build_test_ttf(bool include_extended_sets) {
+std::vector<uint8_t> build_test_ttf(bool include_extended_sets, bool include_steam_set = true) {
     struct Seg {
         uint16_t start, end, delta;
     };
@@ -55,7 +55,8 @@ std::vector<uint8_t> build_test_ttf(bool include_extended_sets) {
     segs.push_back({0x0041, 0x005A, uint16_t(10 - 0x0041)});
     segs.push_back({0xE0A0, 0xE0AE, uint16_t(100 - 0xE0A0)});
     segs.push_back({0xE0E0, 0xE0F0, uint16_t(200 - 0xE0E0)});
-    if (include_extended_sets) segs.push_back({0xE200, 0xE22F, uint16_t(500 - 0xE200)});
+    if (include_extended_sets)
+        segs.push_back({0xE200, uint16_t(include_steam_set ? 0xE24F : 0xE23F), uint16_t(500 - 0xE200)});
     segs.push_back({0xFFFFu, 0xFFFFu, 1});
 
     const uint16_t seg_count = uint16_t(segs.size());
@@ -231,6 +232,21 @@ int main(int argc, char** argv) {
         {0xE0E4, 0xE214},  // L -> xbox_lb
         {0xE0EF, 0xE218},  // + -> xbox_menu
         {0xE0F0, 0xE219},  // - -> xbox_view
+    });
+
+    // 4. Steam Controller style uses the shared Steam set (0xE240..); a font without it is left alone.
+    std::vector<uint8_t> no_steam = build_test_ttf(true, false);
+    const std::vector<uint8_t> no_steam_copy = no_steam;
+    assert(!nx::remap_button_font_cmap(no_steam, 6, nintendo_bindings));
+    assert(no_steam == no_steam_copy);
+    std::vector<uint8_t> steam = build_test_ttf(true);
+    assert(nx::remap_button_font_cmap(steam, 6, nintendo_bindings));
+    verify_ttf(steam, {
+        {0xE0E0, 0xE241},  // A -> steam_east (B)
+        {0xE0E1, 0xE240},  // B -> steam_south (A)
+        {0xE0E4, 0xE244},  // L -> steam_l1
+        {0xE0EF, 0xE248},  // + -> steam_menu
+        {0xE0F0, 0xE249},  // - -> steam_view
     });
     return 0;
 }

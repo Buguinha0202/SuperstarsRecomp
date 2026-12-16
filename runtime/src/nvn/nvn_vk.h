@@ -45,8 +45,8 @@ struct GpuImage {
     int scale_shadow = -1;                 // cached shadow_scale_multiplier()
     bool scale_rt = false;                 // cached is_rt flag when scale was validated
     bool is_button_atlas = false;          // true only for the 3 MPS BFFNT button icon sheets
-    VkImageView button_views[3] = {};      // 0=Xbox, 1=PlayStation, 2=Keyboard
-    VkImageView button_array_views[3] = {};
+    VkImageView button_views[4] = {};      // 0=Xbox, 1=PlayStation, 2=Keyboard, 3=Steam Deck / Steam Controller
+    VkImageView button_array_views[4] = {};
 };
 
 struct GpuImageMemoryStats {
@@ -107,11 +107,15 @@ void frame_gen_release();
 void frame_gen_forget_image(VkImage image);
 bool precompile_shaders_now();
 
-// nvn_button_icons.cpp: live in-game Xbox / PlayStation / Keyboard button atlas replacement for MPS BFFNT sheets.
+// nvn_button_icons.cpp: live in-game Xbox / PlayStation / Keyboard / Steam button atlas replacement for MPS BFFNT
+// sheets.
 void button_icons_begin_frame();
 void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
                             const uint8_t* linear_blocks, size_t linear_size);
-VkImageView button_icons_view(const GpuImage& img, VkImageViewType want_type = VK_IMAGE_VIEW_TYPE_2D);
+// False while new variants for changed bindings wait to be uploaded: the draw ends its render pass first, and
+// button_icons_view() (outside a pass) uploads and swaps them in.
+bool button_icons_ready(const GpuImage& img);
+VkImageView button_icons_view(VkCommandBuffer cb, GpuImage& img, VkImageViewType want_type = VK_IMAGE_VIEW_TYPE_2D);
 void button_icons_forget_image(VkImage image);
 void button_icons_release();
 // nvn_sampler.cpp: anisotropic filtering (0 the game's, 2..16) and texture MIP LOD sharpness (0..3); live.

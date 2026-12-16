@@ -1,9 +1,12 @@
 // Dynamic in-game button prompt replacement for Mario Party Superstars (Bezel Engine BFFNT atlases).
 // Intercepts the 3 NintendoWare extension bitmap font sheets (hsfont_large/middle/small_extension.bffnt)
 // when uploaded as BC7 textures, decodes them once on the CPU, and synthesizes crisp RGBA8 variants
-// for Xbox, PlayStation, and Keyboard using embedded Nunito ExtraBold (stb_truetype) + isotropic
+// for Xbox, PlayStation, Keyboard and Steam using embedded Nunito ExtraBold (stb_truetype) + isotropic
 // 4x-SSAA SDF shapes, while keeping every non-button glyph (coins, stars, hearts, sticks, D-pad)
 // untouched. Swaps the bound VkImageView live in sampled_view() with zero restart.
+// Each button cell shows the physical button the player's bindings put that game action on (button_labels.h);
+// when the bindings change, a worker thread redraws the atlases from the kept decode and the next out-of-pass use
+// of each atlas uploads them, so a preset switch or remap neither needs a restart nor stalls a frame on the drawing.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -11,9 +14,12 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #include "nvn_vk.h"
+#include "../button_labels.h"
 #include "../platform.h"
 
 #define STBTT_STATIC
@@ -63,16 +69,66 @@ constexpr AtlasSpec kAtlases[] = {
     {"small",   512, 1024,  68,  69, 7, 14, 5, 0x27AA3F1F07692325ULL},
 };
 
+// Variant atlases, by the prompt style each one draws: Xbox, PlayStation, Keyboard, Steam. The Steam Deck (5) and
+// the Steam Controller (6) print the same labels, so they share the Steam atlas.
+constexpr int kVariantStyles[] = {2, 3, 4, 5};
+constexpr int kVariantCount = int(sizeof kVariantStyles / sizeof kVariantStyles[0]);
+
+int variant_for_style(int style) {
+    if (style == 6) style = 5;
+    for (int v = 0; v < kVariantCount; ++v)
+        if (kVariantStyles[v] == style) return v;
+    return -1;  // 1 = original Nintendo atlas
+}
+
+using Bindings = std::array<int, 16>;  // overlay::Control -> overlay::Physical (ButtonPromptConfig::bindings)
+
+// What a set of bindings changes in the atlas: the physical button of each cell, 4 bits per action.
+uint64_t bindings_key(const Bindings& bindings) {
+    uint64_t key = 0;
+    for (int cell = 0; cell < kAtlasCells; ++cell)
+        if (const int action = atlas_cell_action(cell); action >= 0)
+            key |= uint64_t(atlas_cell_physical(cell, bindings) & 15) << (4 * action);
+    return key;
+}
+
 struct VariantSet {
     VkImage src_image = VK_NULL_HANDLE;
-    GpuImage variants[3];          // 0 = Xbox (style 2), 1 = PlayStation (style 3), 2 = Keyboard (style 4)
-    VkImageView array_views[3]{};  // 2D_ARRAY views of variants[0..2] for shaders declaring sampler2DArray
+    GpuImage variants[kVariantCount];          // one per kVariantStyles entry
+    VkImageView array_views[kVariantCount]{};  // 2D_ARRAY views of variants[] for shaders declaring sampler2DArray
+    const AtlasSpec* spec = nullptr;
+    std::shared_ptr<const std::vector<uint8_t>> base;  // the decoded original, to redraw from
+    uint64_t key = 0;                                  // bindings_key() the variants were drawn with
+};
+static_assert(sizeof(GpuImage::button_views) / sizeof(VkImageView) == kVariantCount);
+
+// Variants redrawn for new bindings by the worker; rgba[v] is empty for Keyboard, which bindings do not change.
+// A redraw belongs to the atlas with its src_image AND base: a handle alone can be freed and reused by another atlas
+// (of another size) while the worker draws.
+struct Redraw {
+    VkImage src_image = VK_NULL_HANDLE;
+    std::shared_ptr<const std::vector<uint8_t>> base;
+    uint64_t key = 0;
+    std::vector<uint8_t> rgba[kVariantCount];
 };
 
 std::mutex g_lock;
 std::vector<VariantSet> g_sets;
 std::vector<std::pair<uint64_t, VariantSet>> g_retired_sets;
 std::atomic<int> g_live_style{1};  // refreshed once per frame in gpu_present() for lock-free sampled_view()
+Bindings g_live_bindings{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};  // under g_lock
+std::vector<Redraw> g_drawn;  // finished by the worker, published at the next frame start (under g_lock)
+// Published redraws, each uploaded at its atlas's next use outside a render pass (under g_lock). Only the frame start
+// changes which atlases are waiting, so button_icons_ready() and button_icons_view() agree within a draw.
+std::vector<Redraw> g_waiting;
+std::atomic<bool> g_any_waiting{false};
+std::atomic<bool> g_worker_busy{false};
+struct Worker {
+    std::thread thread;
+    ~Worker() {
+        if (thread.joinable()) thread.join();
+    }
+} g_worker;
 
 uint64_t fnv1a_64(const uint8_t* data, size_t len) {
     uint64_t h = 14695981039346656037ULL;
@@ -109,39 +165,56 @@ float sd_ring(float px, float py, float cx, float cy, float r, float half_w) {
     return std::fabs(std::hypot(px - cx, py - cy) - r) - half_w;
 }
 
+// A cell's glyph: the overlay::Physical button it is drawn as (button_labels.h), or for Keyboard (style 4)
+// the cell itself, whose keycaps are labelled per game action. Keyboard keeps its per-action keycaps for now: its
+// labels come from the default key bindings, which is a separate concern from the pad's physical buttons.
+bool is_face(int glyph) { return glyph <= overlay::PhyNorth; }
+bool is_start_back(int glyph) { return glyph == overlay::PhyStart || glyph == overlay::PhyBack; }
+bool is_stick(int glyph) { return glyph == overlay::PhyStickL || glyph == overlay::PhyStickR; }
+bool is_dpad(int glyph) { return glyph >= overlay::PhyLeft; }
+
+// D-pad arm centre for a direction (dy grows downwards on screen).
+void dpad_arm(int glyph, float s, float& ax, float& ay) {
+    ax = glyph == overlay::PhyLeft ? -s * 0.6f : glyph == overlay::PhyRight ? s * 0.6f : 0.0f;
+    ay = glyph == overlay::PhyUp ? -s * 0.6f : glyph == overlay::PhyDown ? s * 0.6f : 0.0f;
+}
+
 // Outer shape SDF in pixel-centered coordinates (dx, dy) around (0,0), with half-extents (hx, hy).
-float eval_outer_sdf(int style, int btn_slot, float dx, float dy, float hx, float hy) {
+float eval_outer_sdf(int style, int glyph, float dx, float dy, float hx, float hy) {
     const float s = std::min(hx, hy);
-    if ((style == 2 || style == 3) && btn_slot <= 3) {
-        return sd_circle(dx, dy, 0.0f, 0.0f, s * 0.96f);
-    }
-    if (style == 2 && btn_slot >= 10) {
-        return sd_circle(dx, dy, 0.0f, 0.0f, s * 0.94f);
-    }
-    if (style == 3 && btn_slot >= 10) {
-        return sd_box(dx, dy, 0.0f, 0.0f, hx * 0.96f, hy * 0.72f, s * 0.62f);
-    }
     if (style == 4) {  // Keyboard keycap
         return sd_box(dx, dy, 0.0f, 0.0f, hx * 0.96f, hy * 0.94f, s * 0.42f);
+    }
+    // Xbox and Steam: round face, Menu / View and stick buttons, monochrome like every variant
+    if (is_face(glyph) || is_stick(glyph) || (style != 3 && is_start_back(glyph))) {
+        return sd_circle(dx, dy, 0.0f, 0.0f, s * (is_start_back(glyph) ? 0.94f : 0.96f));
+    }
+    if (is_start_back(glyph)) {  // PlayStation Options / Create pill
+        return sd_box(dx, dy, 0.0f, 0.0f, hx * 0.96f, hy * 0.72f, s * 0.62f);
+    }
+    if (is_dpad(glyph)) {  // a plus
+        return std::min(sd_box(dx, dy, 0.0f, 0.0f, s * 0.34f, s * 0.94f, s * 0.1f),
+                        sd_box(dx, dy, 0.0f, 0.0f, s * 0.94f, s * 0.34f, s * 0.1f));
     }
     // Bumpers / triggers (LB/RB/LT/RT, L1/R1/L2/R2)
     return sd_box(dx, dy, 0.0f, 0.0f, hx * 0.96f, hy * 0.86f, s * 0.56f);
 }
 
-// Geometric cutout SDF for PlayStation face shapes & Menu/View icons (isotropic in pixel space).
+// Geometric cutout SDF for PlayStation face shapes, Menu/View icons and the d-pad (isotropic in pixel space).
 // Returns < 0 inside the cutout (transparent), >= 0 outside.
-float eval_symbol_cutout_sdf(int style, int btn_slot, float dx, float dy, float s) {
-    if (style == 3 && btn_slot <= 3) {
+float eval_symbol_cutout_sdf(int style, int glyph, float dx, float dy, float s) {
+    if (style == 4) return 1e9f;
+    if (style == 3 && is_face(glyph)) {
         const float sw = s * 0.135f;
-        if (btn_slot == 0) {  // Cross
+        if (glyph == overlay::PhySouth) {  // Cross
             const float r = s * 0.46f;
             return std::min(sd_segment(dx, dy, -r, -r, r, r, sw),
                             sd_segment(dx, dy, r, -r, -r, r, sw));
         }
-        if (btn_slot == 1) {  // Circle
+        if (glyph == overlay::PhyEast) {  // Circle
             return sd_ring(dx, dy, 0.0f, 0.0f, s * 0.48f, sw);
         }
-        if (btn_slot == 2) {  // Square
+        if (glyph == overlay::PhyWest) {  // Square
             const float r = s * 0.43f;
             return std::fabs(sd_box(dx, dy, 0.0f, 0.0f, r, r, s * 0.04f)) - sw;
         }
@@ -154,7 +227,7 @@ float eval_symbol_cutout_sdf(int style, int btn_slot, float dx, float dy, float 
                          sd_segment(dx, dy, -x_bot, y_bot, x_bot, y_bot, sw),
                          sd_segment(dx, dy, x_bot, y_bot, 0.0f, y_top, sw)});
     }
-    if ((style == 2 || style == 3) && btn_slot == 10) {  // Menu / Options (3 clean horizontal bars)
+    if (glyph == overlay::PhyStart) {  // Menu / Options (3 clean horizontal bars)
         const float bw = s * 0.44f;
         const float bh = s * 0.095f;
         const float sp = s * 0.34f;
@@ -163,7 +236,7 @@ float eval_symbol_cutout_sdf(int style, int btn_slot, float dx, float dy, float 
         d = std::min(d, sd_segment(dx, dy, -bw, sp, bw, sp, bh));
         return d;
     }
-    if ((style == 2 || style == 3) && btn_slot == 11) {  // View / Share (2 overlapping squares)
+    if (glyph == overlay::PhyBack) {  // View / Share (2 overlapping squares)
         const float sw = s * 0.085f;
         const float r = s * 0.25f;
         const float off = s * 0.14f;
@@ -171,20 +244,26 @@ float eval_symbol_cutout_sdf(int style, int btn_slot, float dx, float dy, float 
         const float r2 = std::fabs(sd_box(dx, dy, off, off, r, r, s * 0.03f)) - sw;
         return std::min(r1, r2);
     }
+    if (is_dpad(glyph)) {  // hollow arms but the bound direction's
+        float d = 1e9f;
+        for (int arm = overlay::PhyLeft; arm <= overlay::PhyDown; ++arm) {
+            if (arm == glyph) continue;
+            float ax = 0.0f, ay = 0.0f;
+            dpad_arm(arm, s, ax, ay);
+            const bool across = ay == 0.0f;
+            d = std::min(d, sd_box(dx, dy, ax, ay, s * (across ? 0.24f : 0.2f), s * (across ? 0.2f : 0.24f), 0.0f));
+        }
+        return d;
+    }
     return 1e9f;
 }
 
-const char* label_for(int style, int btn_slot) {
-    if (style == 2) {
-        static constexpr const char* kXbox[12] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LB", "RB", nullptr, nullptr};
-        return kXbox[btn_slot];
+const char* label_for(int style, int glyph) {
+    if (style == 4) {
+        static constexpr const char* kKb[12] = {"SPC", "SHF", "J", "K", "Q", "E", "Z", "C", "Q", "E", "ENT", "ESC"};
+        return kKb[glyph];
     }
-    if (style == 3) {
-        static constexpr const char* kPs[12] = {nullptr, nullptr, nullptr, nullptr, "L1", "R1", "L2", "R2", "L1", "R1", nullptr, nullptr};
-        return kPs[btn_slot];
-    }
-    static constexpr const char* kKb[12] = {"SPC", "SHF", "J", "K", "Q", "E", "Z", "C", "Q", "E", "ENT", "ESC"};
-    return kKb[btn_slot];
+    return physical_label(style, glyph);
 }
 
 // Rasterize crisp text with embedded Nunito ExtraBold and punch it out of the button alpha channel.
@@ -261,7 +340,7 @@ void punch_ttf_text(const stbtt_fontinfo& font, const char* text, float cx, floa
 }
 
 void render_variant_atlas(const std::vector<uint8_t>& base_rgba, const AtlasSpec& spec, int style,
-                          std::vector<uint8_t>& out_rgba) {
+                          const Bindings& bindings, std::vector<uint8_t>& out_rgba) {
     out_rgba = base_rgba;
     const uint32_t W = spec.width;
     const uint32_t H = spec.height;
@@ -326,7 +405,8 @@ void render_variant_atlas(const std::vector<uint8_t>& base_rgba, const AtlasSpec
         }
 
         const float s = std::min(hw, hh);
-        const char* lbl = label_for(style, btn);
+        const int glyph = style == 4 ? btn : atlas_cell_physical(btn, bindings);
+        const char* lbl = label_for(style, glyph);
         const bool is_geom_symbol = (lbl == nullptr);
 
         const uint32_t rx0 = std::max(x0, uint32_t(std::max(0.0f, std::floor(cx - hw - 1.0f))));
@@ -342,9 +422,9 @@ void render_variant_atlas(const std::vector<uint8_t>& base_rgba, const AtlasSpec
                     const float dy = (float(y) + (float(sy) + 0.5f) * 0.25f) - cy;
                     for (int sx = 0; sx < 4; ++sx) {
                         const float dx = (float(x) + (float(sx) + 0.5f) * 0.25f) - cx;
-                        float d = eval_outer_sdf(style, btn, dx, dy, hw, hh);
+                        float d = eval_outer_sdf(style, glyph, dx, dy, hw, hh);
                         if (is_geom_symbol) {
-                            const float cut = eval_symbol_cutout_sdf(style, btn, dx, dy, s);
+                            const float cut = eval_symbol_cutout_sdf(style, glyph, dx, dy, s);
                             d = std::max(d, -cut);
                         }
                         if (d < 0.0f) ++inside;
@@ -443,7 +523,7 @@ void destroy_img(GpuImage& img) {
 
 void destroy_variant_set(VariantSet& set) {
     VkDevice d = vk_device();
-    for (int s = 0; s < 3; ++s) {
+    for (int s = 0; s < kVariantCount; ++s) {
         if (set.array_views[s]) p_vkDestroyImageView(d, set.array_views[s], nullptr);
         set.array_views[s] = VK_NULL_HANDLE;
         destroy_img(set.variants[s]);
@@ -472,10 +552,128 @@ void drain_retired_sets(bool allow_sync_drain) {
     for (auto& s : dead) destroy_variant_set(s);
 }
 
+// The atlas a redraw belongs to, if it still exists (under g_lock).
+VariantSet* set_of_locked(const Redraw& r) {
+    for (VariantSet& set : g_sets)
+        if (set.src_image == r.src_image && set.base == r.base) return &set;
+    return nullptr;
+}
+
+void forget_redraws_locked(VkImage image) {
+    for (auto* list : {&g_drawn, &g_waiting})
+        list->erase(std::remove_if(list->begin(), list->end(), [&](const Redraw& r) { return r.src_image == image; }),
+                    list->end());
+    g_any_waiting.store(!g_waiting.empty(), std::memory_order_relaxed);
+}
+
+// At a frame start: publishes the worker's redraws for the current bindings (older ones are dropped) and, when the
+// worker is idle, hands it every atlas still drawn for other bindings.
+void schedule_redraws(const Bindings& bindings) {
+    const uint64_t key = bindings_key(bindings);
+    struct Job {
+        VkImage src_image;
+        const AtlasSpec* spec;
+        std::shared_ptr<const std::vector<uint8_t>> base;
+    };
+    std::vector<Job> jobs;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        g_live_bindings = bindings;
+        for (Redraw& r : g_drawn) {
+            if (r.key != key || !set_of_locked(r)) continue;
+            const VkImage src = r.src_image;
+            g_waiting.erase(std::remove_if(g_waiting.begin(), g_waiting.end(),
+                                           [&](const Redraw& w) { return w.src_image == src; }),
+                            g_waiting.end());
+            g_waiting.push_back(std::move(r));
+        }
+        g_drawn.clear();
+        g_waiting.erase(
+            std::remove_if(g_waiting.begin(), g_waiting.end(),
+                           [&](const Redraw& w) { return w.key != key || !set_of_locked(w); }),
+            g_waiting.end());
+        g_any_waiting.store(!g_waiting.empty(), std::memory_order_relaxed);
+        if (g_worker_busy.load(std::memory_order_acquire)) return;
+        for (const VariantSet& set : g_sets) {
+            const bool waiting = std::any_of(g_waiting.begin(), g_waiting.end(),
+                                             [&](const Redraw& w) { return w.src_image == set.src_image; });
+            if (set.key != key && !waiting && set.spec && set.base) jobs.push_back({set.src_image, set.spec, set.base});
+        }
+        if (jobs.empty()) return;
+        g_worker_busy.store(true, std::memory_order_relaxed);
+    }
+    if (g_worker.thread.joinable()) g_worker.thread.join();  // done: it cleared g_worker_busy last
+    g_worker.thread = std::thread([jobs = std::move(jobs), bindings, key] {
+        for (const Job& job : jobs) {
+            Redraw r;
+            r.src_image = job.src_image, r.base = job.base, r.key = key;
+            for (int v = 0; v < kVariantCount; ++v)
+                if (kVariantStyles[v] != 4)
+                    render_variant_atlas(*job.base, *job.spec, kVariantStyles[v], bindings, r.rgba[v]);
+            std::lock_guard<std::mutex> lk(g_lock);
+            if (set_of_locked(r)) g_drawn.push_back(std::move(r));  // else forgotten or re-uploaded meanwhile
+        }
+        g_worker_busy.store(false, std::memory_order_release);
+    });
+}
+
+// Uploads a waiting redraw of this atlas into new images and swaps them in; the replaced ones are retired until the
+// GPU is done with them, as on a re-upload. The Keyboard variant does not depend on the bindings and is kept.
+void apply_redraw(VkCommandBuffer cb, GpuImage& img) {
+    Redraw r;
+    VariantSet old;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        auto it = std::find_if(g_waiting.begin(), g_waiting.end(),
+                               [&](const Redraw& w) { return w.src_image == img.image; });
+        if (it == g_waiting.end()) return;
+        r = std::move(*it);
+        g_waiting.erase(it);
+        g_any_waiting.store(!g_waiting.empty(), std::memory_order_relaxed);
+        const VariantSet* current = set_of_locked(r);
+        if (!current || !current->spec) return;
+        old = *current;
+    }
+    const size_t bytes = size_t(old.spec->width) * old.spec->height * 4;
+    for (const auto& rgba : r.rgba)
+        if (!rgba.empty() && rgba.size() != bytes) return;
+    VariantSet set = old, retired = old;
+    // The images made so far when one fails: their uploads are already recorded in cb, so they are retired like
+    // replaced ones, never destroyed now. The atlas keeps its current variants.
+    VariantSet made;
+    set.key = r.key;
+    for (int v = 0; v < kVariantCount; ++v) {
+        if (r.rgba[v].empty()) {
+            retired.variants[v] = GpuImage{}, retired.array_views[v] = VK_NULL_HANDLE;  // still in use
+            continue;
+        }
+        set.variants[v] = GpuImage{}, set.array_views[v] = VK_NULL_HANDLE;
+        if (!create_rgba_image(cb, old.spec->width, old.spec->height, r.rgba[v], set.variants[v], &set.array_views[v])) {
+            std::lock_guard<std::mutex> lk(g_lock);
+            g_retired_sets.push_back({frame_recording_serial(), made});
+            return;
+        }
+        made.variants[v] = set.variants[v], made.array_views[v] = set.array_views[v];
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        VariantSet* live = set_of_locked(r);
+        g_retired_sets.push_back({frame_recording_serial(), live ? retired : made});
+        if (!live) return;
+        *live = set;
+    }
+    for (int v = 0; v < kVariantCount; ++v) {
+        img.button_views[v] = set.variants[v].view;
+        img.button_array_views[v] = set.array_views[v];
+    }
+}
+
 }  // namespace
 
 void button_icons_begin_frame() {
-    g_live_style.store(plat::button_prompt_config().style, std::memory_order_relaxed);
+    const plat::ButtonPromptConfig cfg = plat::button_prompt_config();
+    g_live_style.store(cfg.style, std::memory_order_relaxed);
+    schedule_redraws(cfg.bindings);
     drain_retired_sets(true);
 }
 
@@ -497,15 +695,23 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
     const size_t expected_bc = size_t(matched->width / 4) * (matched->height / 4) * 16;
     if (linear_size < expected_bc) return;
 
-    std::vector<uint8_t> base_rgba(size_t(matched->width) * matched->height * 4);
-    bc_decode(t.format, linear_blocks, matched->width, matched->height, 1, base_rgba.data());
+    auto base = std::make_shared<std::vector<uint8_t>>(size_t(matched->width) * matched->height * 4);
+    bc_decode(t.format, linear_blocks, matched->width, matched->height, 1, base->data());
+    Bindings bindings;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        bindings = g_live_bindings;
+    }
 
     VariantSet set;
     set.src_image = img.image;
+    set.spec = matched;
+    set.base = base;
+    set.key = bindings_key(bindings);
     bool ok = true;
-    for (int s = 0; s < 3; ++s) {
+    for (int s = 0; s < kVariantCount; ++s) {
         std::vector<uint8_t> var_rgba;
-        render_variant_atlas(base_rgba, *matched, s + 2, var_rgba);
+        render_variant_atlas(*base, *matched, kVariantStyles[s], bindings, var_rgba);
         if (!create_rgba_image(cb, matched->width, matched->height, var_rgba, set.variants[s], &set.array_views[s])) {
             ok = false;
             break;
@@ -517,7 +723,7 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
     }
 
     img.is_button_atlas = true;
-    for (int s = 0; s < 3; ++s) {
+    for (int s = 0; s < kVariantCount; ++s) {
         img.button_views[s] = set.variants[s].view;
         img.button_array_views[s] = set.array_views[s];
     }
@@ -528,6 +734,7 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
     bool replaced = false;
     {
         std::lock_guard<std::mutex> lk(g_lock);
+        forget_redraws_locked(img.image);  // drawn just now for the current bindings
         for (auto& existing : g_sets) {
             if (existing.src_image == img.image) {
                 g_retired_sets.push_back({frame_recording_serial(), existing});
@@ -543,22 +750,31 @@ void button_icons_on_upload(VkCommandBuffer cb, const Texture& t, GpuImage& img,
         log("nvn/buttons: refreshed dynamic button atlas (%s %ux%u)", matched->name, matched->width, matched->height);
         return;
     }
-    log("nvn/buttons: dynamic button atlas ready (%s %ux%u -> Xbox / PlayStation / Keyboard, Nunito ExtraBold)",
+    log("nvn/buttons: dynamic button atlas ready (%s %ux%u -> Xbox / PlayStation / Keyboard / Steam, Nunito)",
         matched->name, matched->width, matched->height);
 }
 
-VkImageView button_icons_view(const GpuImage& img, VkImageViewType want_type) {
+bool button_icons_ready(const GpuImage& img) {
+    if (!img.is_button_atlas || !g_any_waiting.load(std::memory_order_relaxed)) return true;
+    std::lock_guard<std::mutex> lk(g_lock);
+    return std::none_of(g_waiting.begin(), g_waiting.end(), [&](const Redraw& w) { return w.src_image == img.image; });
+}
+
+VkImageView button_icons_view(VkCommandBuffer cb, GpuImage& img, VkImageViewType want_type) {
     if (!img.is_button_atlas) return VK_NULL_HANDLE;
-    const int style = g_live_style.load(std::memory_order_relaxed);
-    if (style < 2 || style > 4) return VK_NULL_HANDLE;  // 1 = original Nintendo atlas
-    if (want_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) return img.button_array_views[style - 2];
-    if (want_type == VK_IMAGE_VIEW_TYPE_2D) return img.button_views[style - 2];
+    // In every style (the Nintendo one too): a waiting atlas is not ready and would end every pass sampling it.
+    if (g_any_waiting.load(std::memory_order_relaxed) && !pass_open()) apply_redraw(cb, img);
+    const int v = variant_for_style(g_live_style.load(std::memory_order_relaxed));
+    if (v < 0) return VK_NULL_HANDLE;
+    if (want_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) return img.button_array_views[v];
+    if (want_type == VK_IMAGE_VIEW_TYPE_2D) return img.button_views[v];
     return VK_NULL_HANDLE;
 }
 
 void button_icons_forget_image(VkImage image) {
     if (!image) return;
     std::lock_guard<std::mutex> lk(g_lock);
+    forget_redraws_locked(image);
     for (size_t i = 0; i < g_sets.size();) {
         if (g_sets[i].src_image == image) {
             g_retired_sets.push_back({frame_recording_serial(), g_sets[i]});
@@ -571,7 +787,10 @@ void button_icons_forget_image(VkImage image) {
 }
 
 void button_icons_release() {
+    if (g_worker.thread.joinable()) g_worker.thread.join();
     std::lock_guard<std::mutex> lk(g_lock);
+    g_drawn.clear(), g_waiting.clear();
+    g_any_waiting.store(false, std::memory_order_relaxed);
     for (auto& s : g_sets) destroy_variant_set(s);
     g_sets.clear();
     for (auto& [_, s] : g_retired_sets) destroy_variant_set(s);

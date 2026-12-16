@@ -1878,11 +1878,14 @@ void draw_ryujinx_mapper(MenuContext& c, int edit_slot, int slot_preset, const c
             const ui::PromptLabels pl = ui::prompt_labels();
             const ImVec2 fc(cx + 58.0f * u, cy - 14.0f * u);
             const float fr = 10.5f * u, fd = 19.0f * u;
-            auto draw_face = [&](float dx, float dy, int action, const char* lbl, int ps_shape) {
+            auto draw_face = [&](float dx, float dy, int action, const char* lbl) {
                 ImVec2 pos(fc.x + dx, fc.y + dy);
                 dl->AddCircleFilled(pos, fr, btn_color(action, IM_COL32(58, 64, 86, 255)), 22);
                 dl->AddCircle(pos, fr, body_edge, 22, 1.3f * u);
                 if (pl.style == 3) {
+                    // the shape of the physical button the action is bound to (prompt_labels() names it)
+                    const int ps_shape = std::strcmp(lbl, "Tri") == 0 ? 0 : std::strcmp(lbl, "Sq") == 0 ? 1
+                                       : std::strcmp(lbl, "O") == 0   ? 2 : 3;
                     const float r = fr * 0.48f;
                     const float sw = std::max(1.4f, 1.8f * u);
                     if (ps_shape == 0) {  // Triangle (top)
@@ -1904,10 +1907,10 @@ void draw_ryujinx_mapper(MenuContext& c, int edit_slot, int slot_preset, const c
                 }
                 hit_circle(pos, fr + 2.0f * u, action);
             };
-            draw_face(0.0f, -fd, CtlX, pl.face_top, 0);
-            draw_face(-fd, 0.0f, CtlY, pl.face_left, 1);
-            draw_face(fd, 0.0f, CtlA, pl.face_right, 2);
-            draw_face(0.0f, fd, CtlB, pl.face_bottom, 3);
+            draw_face(0.0f, -fd, CtlX, pl.face_top);
+            draw_face(-fd, 0.0f, CtlY, pl.face_left);
+            draw_face(fd, 0.0f, CtlA, pl.face_right);
+            draw_face(0.0f, fd, CtlB, pl.face_bottom);
 
             // Column 2: Right-side bindings (ZR, R, +, R3, X, Y, A, B)
             ImGui::TableSetColumnIndex(2);
@@ -1969,8 +1972,10 @@ void controls(MenuContext& c, const Labels& l) {
         else s.pad_presets[size_t(edit_slot)] = slot_preset;
         settings_changed(true);
     }
-    const char* icon_styles[] = {t.automatic, "Nintendo", "Xbox", "PlayStation", t.keyboard};
-    if (rows::choice(t.icons, &s.button_icons, icon_styles, 5, kDefaults.button_icons, t.icons_help))
+    // in gamepad_style.h order; the Steam names are product names, the same in every language
+    const char* icon_styles[] = {t.automatic, "Nintendo", "Xbox", "PlayStation",
+                                 t.keyboard, "Steam Deck", "Steam Controller"};
+    if (rows::choice(t.icons, &s.button_icons, icon_styles, 7, kDefaults.button_icons, t.icons_help))
         settings_changed(true), ui::notify(t.icons_restart);
     if (rows::integer(kCommon[lang][8], &s.rumble, 0, 100, 10, kDefaults.rumble, "%d%%", translated_desc(desc::rumble, lang))) settings_changed(true);
     {

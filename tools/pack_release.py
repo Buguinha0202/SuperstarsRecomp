@@ -318,7 +318,9 @@ def recomplauncher_json(version, repo, bundled_python):
                          {"label": "Nintendo", "set": {"button_icons": "1"}},
                          {"label": "Xbox", "set": {"button_icons": "2"}},
                          {"label": "PlayStation", "set": {"button_icons": "3"}},
-                         {"label": "Keyboard", "set": {"button_icons": "4"}}],
+                         {"label": "Keyboard", "set": {"button_icons": "4"}},
+                         {"label": "Steam Deck", "set": {"button_icons": "5"}},
+                         {"label": "Steam Controller", "set": {"button_icons": "6"}}],
              "defaults": {"button_icons": "0"}},
             {"id": "upscaler", "label": "Upscaling", "choices": [
                 {"label": "Bilinear", "set": {"upscaler": "0"}}, {"label": "FSR 1", "set": {"upscaler": "1"}}],

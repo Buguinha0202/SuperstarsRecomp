@@ -42,7 +42,7 @@ struct Settings {
     std::array<int, 4> pad_presets{{1, 1, 1, 1}};
     bool keyboard_separate = false;  // keyboard is player 1 and controllers start at player 2
     int controller_preset = 1;  // 1 Nintendo positions (the default, as on the Switch: A on the right), 0 Xbox / DualSense
-    int button_icons = 0;
+    int button_icons = 0;       // 0 Auto, else a style from gamepad_style.h (1 Nintendo ... 6 Steam Controller)
     int online_mode = 0;        // 0: Public (default server), 1: Private (custom/local IP)
     char private_ip[64] = "127.0.0.1";       // 0 Auto, 1 Nintendo, 2 Xbox, 3 PlayStation (applies after a restart)
     bool muted = false, mute_in_background = false, pause_in_background = false, ignore_pad_in_background = false, fullscreen = false, always_on_top = false;

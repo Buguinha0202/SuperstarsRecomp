@@ -18,6 +18,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 #include "platform.h"
+#include "button_labels.h"
 
 namespace nx::overlay::ui {
 
@@ -599,15 +600,21 @@ float badge(ImDrawList* dl, ImVec2 pos, float h, const char* label, float alpha)
 }
 
 PromptLabels prompt_labels() {
-    const int style = nx::plat::button_prompt_config().style;
-    switch (style) {
+    const nx::plat::ButtonPromptConfig cfg = nx::plat::button_prompt_config();
+    switch (cfg.style) {
         case 2:  // Xbox
-            return {2, "A", "B", "LB", "RB", "Menu", "Menu", "Y", "X", "B", "A"};
         case 3:  // PlayStation
-            return {3, "X", "O", "L1", "R1", "Options", "Options", "Tri", "Sq", "O", "X"};
+        case 5:  // Steam Deck
+        case 6: {  // Steam Controller (labelled like the Deck)
+            // The physical buttons the game's A, B, L, R, + ... are bound to (on the default Nintendo-position preset
+            // A is the east button: "B" on an Xbox pad).
+            const PadPromptNames n = pad_prompt_names(cfg.style, cfg.bindings);
+            return {cfg.style, n.accept, n.back, n.l, n.r, n.plus, n.plus, n.face_top, n.face_left, n.face_right,
+                    n.face_bottom};
+        }
         case 4:  // Keyboard
             return {4, "Enter", "Esc", "Q", "E", "Enter", "F1", "X", "Y", "A", "B"};
-        default:  // Nintendo
+        default:  // Nintendo: the Switch's own labels, as the game's Nintendo icons show them
             return {1, "A", "B", "L", "R", "+", "\xe2\x80\x93 +", "X", "Y", "A", "B"};
     }
 }

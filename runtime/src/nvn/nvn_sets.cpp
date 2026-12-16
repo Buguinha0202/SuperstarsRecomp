@@ -896,6 +896,7 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
             if (!sampled_view_compatible(*sampled, b->image, r.view) && !dummy_ready(b->image)) out |= kNeedBreak;
         }
         if (pass_wrote(sampled)) out |= kNeedBreak;
+        if (img && img->is_button_atlas && !button_icons_ready(*img)) out |= kNeedBreak;  // redrawn button icons to upload (bindings changed)
         if (b->image.depth && sampled) {  // a stale depth-compare twin is copied first (nvn_compare_twin.cpp)
             if (compare_twin_wanted(*sampled) && !compare_twin_ready(*sampled)) out |= kNeedBreak;
         }
