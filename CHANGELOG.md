@@ -7,6 +7,7 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ### Fixed
 - **Steam Deck / Steam Controller button prompts:** under Steam Input the Valve controllers report no SDL gamepad type, so Automatic button icons fell back to blank Keyboard keycaps. `detect_gamepad_style()` (`runtime/src/platform_linux_input.cpp`, `runtime/src/platform_win.cpp`, shared rules in `runtime/src/gamepad_style.h`) now checks the controller name first, then the SDL type, then the USB ids, and gives any other gamepad Xbox prompts; new `Steam Deck` (5) and `Steam Controller` (6) icon styles draw monochrome A/B/X/Y in Xbox positions with L1/R1, L2/R2 and Menu / View in the in-game atlas (`runtime/src/nvn/nvn_button_icons.cpp`), the button font (`tools/fonts/make_button_font.py`, set 0xE240..0xE24F) and the menus.
+- **In-game button icons showed the wrong face button:** the Xbox, PlayStation and Steam icon atlases (`runtime/src/nvn/nvn_button_icons.cpp`) labelled each game action with the button at its Switch position and ignored the controller bindings, so on the default Nintendo-position preset an Xbox pad showed "(B) Back" for the button on its south (A) face. Each cell is now drawn as the physical button its action is bound to (`runtime/src/nvn/nvn_button_labels.h`), and a preset switch or remap redraws the atlases on a worker thread and swaps them in at the next draw outside a render pass, without a restart.
 
 ## [0.6.3] - 2026-12-14
 
