@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Fixed
+- **Button font regeneration on SteamOS / Arch / Fedora:** `upgrade_button_font()` (`runtime/src/platform_linux.cpp`) only looked for its base font at Debian / Ubuntu paths (`/usr/share/fonts/truetype/...`), so on a Steam Deck or Steam Machine a `shared_5.ttf` missing a glyph set could never be rebuilt at run time. It now also tries `/usr/share/fonts/noto`, `TTF`, `liberation` and `dejavu-sans-fonts`, the places `tools/setup_game.py` already checks.
+
 ## [0.6.3] - 2026-12-14
 
 ### Fixed
