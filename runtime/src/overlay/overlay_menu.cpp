@@ -1878,11 +1878,14 @@ void draw_ryujinx_mapper(MenuContext& c, int edit_slot, int slot_preset, const c
             const ui::PromptLabels pl = ui::prompt_labels();
             const ImVec2 fc(cx + 58.0f * u, cy - 14.0f * u);
             const float fr = 10.5f * u, fd = 19.0f * u;
-            auto draw_face = [&](float dx, float dy, int action, const char* lbl, int ps_shape) {
+            auto draw_face = [&](float dx, float dy, int action, const char* lbl) {
                 ImVec2 pos(fc.x + dx, fc.y + dy);
                 dl->AddCircleFilled(pos, fr, btn_color(action, IM_COL32(58, 64, 86, 255)), 22);
                 dl->AddCircle(pos, fr, body_edge, 22, 1.3f * u);
                 if (pl.style == 3) {
+                    // the shape of the physical button the action is bound to (prompt_labels() names it)
+                    const int ps_shape = std::strcmp(lbl, "Tri") == 0 ? 0 : std::strcmp(lbl, "Sq") == 0 ? 1
+                                       : std::strcmp(lbl, "O") == 0   ? 2 : 3;
                     const float r = fr * 0.48f;
                     const float sw = std::max(1.4f, 1.8f * u);
                     if (ps_shape == 0) {  // Triangle (top)
@@ -1904,10 +1907,10 @@ void draw_ryujinx_mapper(MenuContext& c, int edit_slot, int slot_preset, const c
                 }
                 hit_circle(pos, fr + 2.0f * u, action);
             };
-            draw_face(0.0f, -fd, CtlX, pl.face_top, 0);
-            draw_face(-fd, 0.0f, CtlY, pl.face_left, 1);
-            draw_face(fd, 0.0f, CtlA, pl.face_right, 2);
-            draw_face(0.0f, fd, CtlB, pl.face_bottom, 3);
+            draw_face(0.0f, -fd, CtlX, pl.face_top);
+            draw_face(-fd, 0.0f, CtlY, pl.face_left);
+            draw_face(fd, 0.0f, CtlA, pl.face_right);
+            draw_face(0.0f, fd, CtlB, pl.face_bottom);
 
             // Column 2: Right-side bindings (ZR, R, +, R3, X, Y, A, B)
             ImGui::TableSetColumnIndex(2);

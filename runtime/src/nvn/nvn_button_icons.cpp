@@ -4,7 +4,7 @@
 // for Xbox, PlayStation, Keyboard and Steam using embedded Nunito ExtraBold (stb_truetype) + isotropic
 // 4x-SSAA SDF shapes, while keeping every non-button glyph (coins, stars, hearts, sticks, D-pad)
 // untouched. Swaps the bound VkImageView live in sampled_view() with zero restart.
-// Each button cell shows the physical button the player's bindings put that game action on (nvn_button_labels.h);
+// Each button cell shows the physical button the player's bindings put that game action on (button_labels.h);
 // when the bindings change, a worker thread redraws the atlases from the kept decode and the next out-of-pass use
 // of each atlas uploads them, so a preset switch or remap neither needs a restart nor stalls a frame on the drawing.
 #include <algorithm>
@@ -18,8 +18,8 @@
 #include <thread>
 #include <vector>
 
-#include "nvn_button_labels.h"
 #include "nvn_vk.h"
+#include "../button_labels.h"
 #include "../platform.h"
 
 #define STBTT_STATIC
@@ -103,8 +103,11 @@ struct VariantSet {
 static_assert(sizeof(GpuImage::button_views) / sizeof(VkImageView) == kVariantCount);
 
 // Variants redrawn for new bindings by the worker; rgba[v] is empty for Keyboard, which bindings do not change.
+// A redraw belongs to the atlas with its src_image AND base: a handle alone can be freed and reused by another atlas
+// (of another size) while the worker draws.
 struct Redraw {
     VkImage src_image = VK_NULL_HANDLE;
+    std::shared_ptr<const std::vector<uint8_t>> base;
     uint64_t key = 0;
     std::vector<uint8_t> rgba[kVariantCount];
 };
@@ -162,7 +165,7 @@ float sd_ring(float px, float py, float cx, float cy, float r, float half_w) {
     return std::fabs(std::hypot(px - cx, py - cy) - r) - half_w;
 }
 
-// A cell's glyph: the overlay::Physical button it is drawn as (nvn_button_labels.h), or for Keyboard (style 4)
+// A cell's glyph: the overlay::Physical button it is drawn as (button_labels.h), or for Keyboard (style 4)
 // the cell itself, whose keycaps are labelled per game action. Keyboard keeps its per-action keycaps for now: its
 // labels come from the default key bindings, which is a separate concern from the pad's physical buttons.
 bool is_face(int glyph) { return glyph <= overlay::PhyNorth; }
@@ -549,6 +552,13 @@ void drain_retired_sets(bool allow_sync_drain) {
     for (auto& s : dead) destroy_variant_set(s);
 }
 
+// The atlas a redraw belongs to, if it still exists (under g_lock).
+VariantSet* set_of_locked(const Redraw& r) {
+    for (VariantSet& set : g_sets)
+        if (set.src_image == r.src_image && set.base == r.base) return &set;
+    return nullptr;
+}
+
 void forget_redraws_locked(VkImage image) {
     for (auto* list : {&g_drawn, &g_waiting})
         list->erase(std::remove_if(list->begin(), list->end(), [&](const Redraw& r) { return r.src_image == image; }),
@@ -570,7 +580,7 @@ void schedule_redraws(const Bindings& bindings) {
         std::lock_guard<std::mutex> lk(g_lock);
         g_live_bindings = bindings;
         for (Redraw& r : g_drawn) {
-            if (r.key != key) continue;
+            if (r.key != key || !set_of_locked(r)) continue;
             const VkImage src = r.src_image;
             g_waiting.erase(std::remove_if(g_waiting.begin(), g_waiting.end(),
                                            [&](const Redraw& w) { return w.src_image == src; }),
@@ -579,7 +589,8 @@ void schedule_redraws(const Bindings& bindings) {
         }
         g_drawn.clear();
         g_waiting.erase(
-            std::remove_if(g_waiting.begin(), g_waiting.end(), [&](const Redraw& w) { return w.key != key; }),
+            std::remove_if(g_waiting.begin(), g_waiting.end(),
+                           [&](const Redraw& w) { return w.key != key || !set_of_locked(w); }),
             g_waiting.end());
         g_any_waiting.store(!g_waiting.empty(), std::memory_order_relaxed);
         if (g_worker_busy.load(std::memory_order_acquire)) return;
@@ -595,12 +606,12 @@ void schedule_redraws(const Bindings& bindings) {
     g_worker.thread = std::thread([jobs = std::move(jobs), bindings, key] {
         for (const Job& job : jobs) {
             Redraw r;
-            r.src_image = job.src_image, r.key = key;
+            r.src_image = job.src_image, r.base = job.base, r.key = key;
             for (int v = 0; v < kVariantCount; ++v)
                 if (kVariantStyles[v] != 4)
                     render_variant_atlas(*job.base, *job.spec, kVariantStyles[v], bindings, r.rgba[v]);
             std::lock_guard<std::mutex> lk(g_lock);
-            g_drawn.push_back(std::move(r));
+            if (set_of_locked(r)) g_drawn.push_back(std::move(r));  // else forgotten or re-uploaded meanwhile
         }
         g_worker_busy.store(false, std::memory_order_release);
     });
@@ -619,12 +630,17 @@ void apply_redraw(VkCommandBuffer cb, GpuImage& img) {
         r = std::move(*it);
         g_waiting.erase(it);
         g_any_waiting.store(!g_waiting.empty(), std::memory_order_relaxed);
-        auto set_it = std::find_if(g_sets.begin(), g_sets.end(),
-                                   [&](const VariantSet& s) { return s.src_image == img.image; });
-        if (set_it == g_sets.end()) return;
-        old = *set_it;
+        const VariantSet* current = set_of_locked(r);
+        if (!current || !current->spec) return;
+        old = *current;
     }
+    const size_t bytes = size_t(old.spec->width) * old.spec->height * 4;
+    for (const auto& rgba : r.rgba)
+        if (!rgba.empty() && rgba.size() != bytes) return;
     VariantSet set = old, retired = old;
+    // The images made so far when one fails: their uploads are already recorded in cb, so they are retired like
+    // replaced ones, never destroyed now. The atlas keeps its current variants.
+    VariantSet made;
     set.key = r.key;
     for (int v = 0; v < kVariantCount; ++v) {
         if (r.rgba[v].empty()) {
@@ -633,19 +649,18 @@ void apply_redraw(VkCommandBuffer cb, GpuImage& img) {
         }
         set.variants[v] = GpuImage{}, set.array_views[v] = VK_NULL_HANDLE;
         if (!create_rgba_image(cb, old.spec->width, old.spec->height, r.rgba[v], set.variants[v], &set.array_views[v])) {
-            for (int u = 0; u <= v; ++u) {  // drop the new images; the atlas keeps its current variants
-                if (r.rgba[u].empty()) continue;
-                if (set.array_views[u]) p_vkDestroyImageView(vk_device(), set.array_views[u], nullptr);
-                destroy_img(set.variants[u]);
-            }
+            std::lock_guard<std::mutex> lk(g_lock);
+            g_retired_sets.push_back({frame_recording_serial(), made});
             return;
         }
+        made.variants[v] = set.variants[v], made.array_views[v] = set.array_views[v];
     }
     {
         std::lock_guard<std::mutex> lk(g_lock);
-        for (auto& existing : g_sets)
-            if (existing.src_image == img.image) existing = set;
-        g_retired_sets.push_back({frame_recording_serial(), retired});
+        VariantSet* live = set_of_locked(r);
+        g_retired_sets.push_back({frame_recording_serial(), live ? retired : made});
+        if (!live) return;
+        *live = set;
     }
     for (int v = 0; v < kVariantCount; ++v) {
         img.button_views[v] = set.variants[v].view;
