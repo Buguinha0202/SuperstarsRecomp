@@ -257,6 +257,18 @@ if(NX_GAME_LIBRARY)
 endif()
 endif()  # NX_GEN_PROBE
 
+# Fonts built into the runtime: the in-game menu's (overlay_ui.cpp) and the button-label font (nvn_button_icons.cpp).
+include(cmake/embed_files.cmake)
+nx_embed_files("${CMAKE_BINARY_DIR}/generated/nx_embedded_fonts.h"
+    kNunitoSemiBold third_party/fonts/Nunito/Nunito-SemiBold.ttf
+    kNunitoExtraBold third_party/fonts/Nunito/Nunito-ExtraBold.ttf
+    kNotoMenuJP third_party/fonts/NotoFallback/NotoSansJP-menu.ttf
+    kNotoMenuKR third_party/fonts/NotoFallback/NotoSansKR-menu.ttf
+    kNotoMenuSC third_party/fonts/NotoFallback/NotoSansSC-menu.ttf
+    kNotoMenuSans third_party/fonts/NotoFallback/NotoSans-menu.ttf
+    kNotoMenuArabic third_party/fonts/NotoFallback/NotoSansArabic-menu.ttf)
+include_directories("${CMAKE_BINARY_DIR}/generated")
+
 set(NX_RUNTIME_SOURCES
     runtime/src/main.cpp
     runtime/src/crash_recovery.cpp
