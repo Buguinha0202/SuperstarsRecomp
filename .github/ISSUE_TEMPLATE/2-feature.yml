@@ -7,7 +7,7 @@ body:
     attributes:
       label: Existing issues
       options:
-        - label: I read the [README](https://github.com/vfjoo888/SuperWonders#readme) and [searched open and closed issues](https://github.com/vfjoo888/SuperWonders/issues?q=is%3Aissue) for this request.
+        - label: I read the [README](https://github.com/Buguinha0202/SuperstarsRecomp#readme) and [searched open and closed issues](https://github.com/Buguinha0202/SuperstarsRecomp/issues?q=is%3Aissue) for this request.
           required: true
   - type: textarea
     id: request

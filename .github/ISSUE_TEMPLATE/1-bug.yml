@@ -13,7 +13,7 @@ body:
     attributes:
       label: Existing issues
       options:
-        - label: I read the [README](https://github.com/vfjoo888/SuperWonders#readme) and [searched open and closed issues](https://github.com/vfjoo888/SuperWonders/issues?q=is%3Aissue) for this bug.
+        - label: I read the [README](https://github.com/Buguinha0202/SuperstarsRecomp#readme) and [searched open and closed issues](https://github.com/Buguinha0202/SuperstarsRecomp/issues?q=is%3Aissue) for this bug.
           required: true
   - type: dropdown
     id: area
@@ -33,14 +33,14 @@ body:
   - type: input
     id: version
     attributes:
-      label: Commit
-      description: The commit you built, from `git rev-parse --short HEAD`.
+      label: Version
+      description: The release version shown in the launcher. If you built from source, the commit from `git rev-parse --short HEAD`.
     validations:
       required: true
   - type: input
     id: system
     attributes:
-      label: GPU, driver, and Windows version
+      label: GPU, driver, and OS (Windows version, Linux distro, Steam Deck)
     validations:
       required: true
   - type: textarea
@@ -54,4 +54,4 @@ body:
     id: log
     attributes:
       label: Log
-      description: If the game started, attach `data/nx.log` from the folder containing `wonder.exe`.
+      description: If the game started, attach `data/nx.log` from the folder containing `mps.exe` (`mps` on Linux). For the Linux AppImage, the data folder is `$XDG_DATA_HOME/mps` (`~/.local/share/mps`).

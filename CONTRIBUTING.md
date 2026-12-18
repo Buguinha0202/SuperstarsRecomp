@@ -8,7 +8,7 @@ Nothing owned by Nintendo may be committed or attached to an issue or pull reque
 
 - no copies of the game in any form (game containers, modules, RomFS or ExeFS contents)
 - no console credentials or firmware
-- no generated code from the game (`private/wonder/gen`), no translated shaders (`private/wonder/spirv`), no
+- no generated code from the game (`private/mps/gen`), no translated shaders (`private/mps/spirv`), no
   APK or data zip built from a dump (they contain the game's code and data)
 - no game assets: textures, models, music, text, fonts
 
@@ -17,14 +17,13 @@ merged. Screenshots and short clips in bug reports are fine.
 
 ## Branches
 
-- `main` is the stable branch.
-- `dev` is where work lands first. Open pull requests against `dev`; `dev` is merged into `main` when it is tested.
+- `main` is the only branch. Open pull requests against `main`.
 
 ## Reporting bugs
 
 Please include:
 
-- platform (macOS / Windows / Android), device, CPU and GPU, driver version
+- platform (Windows / Linux / Steam Deck / macOS / Android), device, CPU and GPU, driver version
 - what you did, what happened, what you expected
 - the log (`NX_LOG=<file>`), and a screenshot or short clip for visual bugs
 - the debug switches you had set (see [docs/nvn/SWITCHES.md](docs/nvn/SWITCHES.md))

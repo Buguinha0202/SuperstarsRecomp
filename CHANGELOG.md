@@ -6,6 +6,7 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 ## [Unreleased]
 
 ### Fixed
+- **Contributor docs no longer describe SuperWonders (#30):** bug/feature templates link to this repo, ask for the release version and OS, and point to `mps.exe`; `CONTRIBUTING.md` targets `main` and uses `private/mps`.
 - **Blank button icons and missing menu fonts in the Linux release:** the fonts built into the runtime (Nunito for the in-game button labels in `runtime/src/nvn/nvn_button_icons.cpp`, Nunito and the JP / KR / SC / Arabic fallbacks for the F1 menu in `runtime/src/overlay/overlay_ui.cpp`) used `#embed`, which the Linux release's compiler (Ubuntu 24.04's Clang 18; `#embed` needs Clang 19) does not have, so `__has_embed` left them out without an error: A / B / X / Y / LB ... showed as blank discs (e.g. the board's Dice Block / Board menu, "Hold ..." minigame controls). `cmake/embed_files.cmake` now generates them as byte arrays at configure time, so every compiler builds them in.
 
 ## [0.7.0-beta.1] - 2026-12-16
