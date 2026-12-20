@@ -72,6 +72,7 @@ void set_fsr(bool on, float sharpness_stops);
 void set_upscaler(int mode, float sharpness_stops);
 bool fsr_active();
 bool fsr_temporal_active();
+bool spatial_aa_suppressed_by_temporal(const GpuImage& target);
 // Upscales `src` into swapchain image `dst` (left in TRANSFER_DST_OPTIMAL) when FSR is on and `src` is smaller than
 // `extent`; false otherwise (the caller blits).
 bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D extent, const int32_t* crop,
@@ -87,9 +88,14 @@ void temporal_release();
 void temporal_forget_image(const GpuImage& img);
 bool temporal_dlss_available();
 bool temporal_fsr3_available();
-// nvn_fxaa.cpp: Post-process anti-aliasing on the presented image (0 Off, 1 FXAA, 2 SMAA; NX_AA / NX_FXAA).
+// nvn_fxaa.cpp: Post-process anti-aliasing on the 3D scene before HUD/UI (falling back to the presented image).
+// Modes: 0 Off, 1 FXAA, 2 SMAA; NX_AA / NX_FXAA / NX_AA_POST_UI=1.
 void set_fxaa(bool on);
 void set_aa_mode(int mode);
+void fxaa_note_window_scene(VkImage image);
+bool fxaa_want_pre_ui(const GpuImage& target);
+bool fxaa_record_pre_ui(VkCommandBuffer cb, GpuImage& target);
+bool fxaa_consume_pre_ui(VkImage image);
 GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src);  // the anti-aliased image, or null (off, or not RGBA8)
 void fxaa_release();
 void fxaa_forget_image(VkImage image);

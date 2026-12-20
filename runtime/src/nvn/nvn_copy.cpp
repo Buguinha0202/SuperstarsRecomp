@@ -336,9 +336,15 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     }
     if (same) general_barrier(cb, *dst);
     dst->rendered = true;  // GPU-written from now on
-    if (Texture* dst_tex = get<Texture>(c.a[1]))
+    if (Texture* dst_tex = get<Texture>(c.a[1])) {
+        if (dst_tex->window && !same && src->rendered && (src->aspect & VK_IMAGE_ASPECT_COLOR_BIT) &&
+            src->logical_width >= 1280 && src->logical_height >= 720 &&
+            dw >= int32_t(dst->width) * 3 / 4 && dh >= int32_t(dst->height) * 3 / 4) {
+            fxaa_note_window_scene(dst->image);
+        }
         queue_linear_readback(cb, *src, *dst_tex, *dst, ds, dx, dy, info.dst[2], dw, dh,
                               uint32_t(std::max(info.dst[5], 1)), d3d);
+    }
 }
 
 namespace {

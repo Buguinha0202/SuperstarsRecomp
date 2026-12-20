@@ -526,6 +526,27 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         (targets_changed ? g_stats.breaks_targets : g_stats.breaks_textures)++;
         draw_end_rendering(cb, 1);
     }
+    if (tt.color_count == 1 && tt.colors[0] && primary_target) {
+        if (Texture* primary_tex = get<Texture>(tt.colors[0]); primary_tex && primary_tex->window) {
+            bool samples_scene = false;
+            for (const ResolvedTexture& r : g_textures.resolved) {
+                if (r.image && r.image != primary_target && r.image->rendered &&
+                    (r.image->aspect & VK_IMAGE_ASPECT_COLOR_BIT) &&
+                    r.image->logical_width >= 1280 && r.image->logical_height >= 720) {
+                    samples_scene = true;
+                    break;
+                }
+            }
+            const bool is_scene_draw = g_state.depth.depth_test || g_state.depth.depth_write || samples_scene;
+            if (is_scene_draw) {
+                fxaa_note_window_scene(primary_target->image);
+            } else if (!clears_pending_image(primary_target) && fxaa_want_pre_ui(*primary_target)) {
+                if (g_rendering) draw_end_rendering(cb, 1);
+                gpu_checkpoint(cb, "pre_ui_fxaa");
+                fxaa_record_pre_ui(cb, *primary_target);
+            }
+        }
+    }
 
     build_sets(cb, *shaders, layout, target_scale);
     // Vertex and index data before the pass begins: a range a dispatch of this submit wrote may need a GPU copy

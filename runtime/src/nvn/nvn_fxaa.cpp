@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <utility>
 
 #include "nvn_vk.h"
@@ -39,7 +40,23 @@ GpuImage g_out;
 GpuImage g_edges;
 GpuImage g_weights;
 std::map<std::pair<VkImage, VkImageView>, VkImageView> g_unorm_views;
+std::set<VkImage> g_scene_images;
+std::set<VkImage> g_applied_images;
 bool g_failed = false;
+
+bool post_ui_override() {
+    static const bool on = [] {
+        const char* e = std::getenv("NX_AA_POST_UI");
+        return e && e[0] == '1';
+    }();
+    return on;
+}
+
+bool is_rgba8_copy_compatible(VkFormat fmt) {
+    // g_out is VK_FORMAT_R8G8B8A8_UNORM; bitwise vkCmdCopyImage preserves channel order and gamma for
+    // R8G8B8A8_UNORM / R8G8B8A8_SRGB, whereas B8G8R8A8_* would swap R and B.
+    return fmt == VK_FORMAT_R8G8B8A8_UNORM || fmt == VK_FORMAT_R8G8B8A8_SRGB;
+}
 
 VkImageView aa_source_view(GpuImage& src) {
     if (src.format == VK_FORMAT_R8G8B8A8_UNORM || src.format == VK_FORMAT_B8G8R8A8_UNORM) return src.view;
@@ -259,7 +276,7 @@ void set_aa_mode(int mode) {
     g_mode.store(mode, std::memory_order_relaxed);
 }
 
-GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src) {
+GpuImage* run_aa(VkCommandBuffer cb, GpuImage& src, bool pre_ui) {
     const int mode = forced_mode() >= 0 ? forced_mode() : g_mode.load(std::memory_order_relaxed);
     if (mode == 0) return nullptr;
     // Perceptual UNORM view (also handles RGBA8_SRGB / BGRA8_SRGB window textures like MPS).
@@ -318,19 +335,68 @@ GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src) {
         p_vkCmdDispatch(cb, gx, gy, 1);
     }
 
-    // Read next by FSR (sampled) or the blit (transfer): the transition there orders it.
+    // Read next by FSR (sampled) or the blit/copy (transfer): the transition there orders it.
     g_out.logical_width = src.logical_width, g_out.logical_height = src.logical_height;
     g_out.uw = src.uw;
     static int logged_mode = 0;
-    if (logged_mode != mode) {
+    static int logged_pre_ui = -1;
+    if (logged_mode != mode || logged_pre_ui != int(pre_ui)) {
         logged_mode = mode;
-        log("nvn/vk: %s on the presented image (%ux%u)", smaa ? "SMAA" : "FXAA", src.width, src.height);
+        logged_pre_ui = int(pre_ui);
+        if (pre_ui)
+            log("nvn/vk: %s pre-UI on 3D scene (%ux%u, HUD/text untouched)", smaa ? "SMAA" : "FXAA", src.width, src.height);
+        else
+            log("nvn/vk: %s on the presented image (%ux%u)", smaa ? "SMAA" : "FXAA", src.width, src.height);
     }
     return &g_out;
 }
 
+void fxaa_note_window_scene(VkImage image) {
+    if (image && !g_applied_images.count(image)) g_scene_images.insert(image);
+}
+
+bool fxaa_want_pre_ui(const GpuImage& target) {
+    if (!target.image || post_ui_override()) return false;
+    const int mode = forced_mode() >= 0 ? forced_mode() : g_mode.load(std::memory_order_relaxed);
+    if (mode == 0) return false;
+    if (!is_rgba8_copy_compatible(target.format) || spatial_aa_suppressed_by_temporal(target)) return false;
+    return g_scene_images.count(target.image) != 0 && g_applied_images.count(target.image) == 0;
+}
+
+bool fxaa_record_pre_ui(VkCommandBuffer cb, GpuImage& target) {
+    if (!fxaa_want_pre_ui(target)) return false;
+    GpuImage* out = run_aa(cb, target, true);
+    if (!out) return false;
+    transition(cb, *out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    transition(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy r{};
+    r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.srcOffset = {0, 0, 0};
+    r.dstOffset = {0, 0, 0};
+    r.extent = {target.width, target.height, 1};
+    p_vkCmdCopyImage(cb, out->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+    g_scene_images.erase(target.image);
+    g_applied_images.insert(target.image);
+    return true;
+}
+
+bool fxaa_consume_pre_ui(VkImage image) {
+    if (!image) return false;
+    g_scene_images.erase(image);
+    return g_applied_images.erase(image) > 0;
+}
+
+GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src) {
+    return run_aa(cb, src, false);
+}
+
 void fxaa_forget_image(VkImage image) {
-    if (!image || g_unorm_views.empty()) return;
+    if (!image) return;
+    g_scene_images.erase(image);
+    g_applied_images.erase(image);
+    if (g_unorm_views.empty()) return;
     VkDevice d = vk_device();
     for (auto it = g_unorm_views.lower_bound({image, VK_NULL_HANDLE});
          it != g_unorm_views.end() && it->first.first == image;) {
@@ -340,6 +406,8 @@ void fxaa_forget_image(VkImage image) {
 }
 
 void fxaa_release() {
+    g_scene_images.clear();
+    g_applied_images.clear();
     if (!g_out.image && !g_edges.image && !g_weights.image && g_unorm_views.empty()) return;
     VkDevice d = vk_device();
     if (d) p_vkDeviceWaitIdle(d);

@@ -1610,6 +1610,12 @@ void present_framegen_mid() {
     plat::frame_presented();
 }
 
+bool spatial_aa_suppressed_by_temporal(const GpuImage& target) {
+    return fsr_temporal_active() && !g_sc_hdr.load(std::memory_order_relaxed) && !present_pass_wanted() &&
+           target.width <= g_sc_extent.width && target.height <= g_sc_extent.height &&
+           (temporal_dlss_available() || temporal_fsr3_available());
+}
+
 void gpu_present(uint64_t texture, const int32_t* crop) {
     thread_local bool prio_set = false;
     if (!prio_set) plat::set_thread_high_priority(), prio_set = true;
@@ -1697,13 +1703,11 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
             p_vkCmdClearColorImage(g_cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &rr);
         }
     }
-    // FXAA / SMAA 1x first when on (nvn_fxaa.cpp): runs before both the present pass and upscaling so anti-aliasing
-    // works consistently across Bilinear, FSR 1, NIS, CAS, and 4-tap supersampling downsampling.
-    // Skip spatial post-AA (FXAA/SMAA) when temporal upscaling/AA (FSR 3 / DLSS) will process `src`,
-    // avoiding pre-blurred edges and an unnecessary compute pass.
-    const bool skip_spatial_aa = src && fsr_temporal_active() && !hdr_dst && !present_pass_wanted() &&
-                                 src->width <= g_sc_extent.width && src->height <= g_sc_extent.height &&
-                                 (temporal_dlss_available() || temporal_fsr3_available());
+    // FXAA / SMAA 1x first when on (nvn_fxaa.cpp): normally runs pre-UI on the window target before 2D HUD/text draws.
+    // Skip present-time spatial AA if pre-UI AA already ran for this frame, or when temporal upscaling/AA (FSR 3 / DLSS)
+    // will process `src`, avoiding pre-blurred edges and an unnecessary compute pass.
+    const bool pre_ui_aa_done = src && fxaa_consume_pre_ui(src->image);
+    const bool skip_spatial_aa = pre_ui_aa_done || (src && spatial_aa_suppressed_by_temporal(*src));
     if (src && !skip_spatial_aa) gpu_checkpoint(g_cb, "present_fxaa");
     GpuImage* in = (src && !skip_spatial_aa) ? fxaa_record(g_cb, *src) : nullptr;
     if (!in) in = src;
