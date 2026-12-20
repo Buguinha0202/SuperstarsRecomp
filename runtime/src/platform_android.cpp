@@ -423,8 +423,6 @@ void crash(int sig, siginfo_t* info, void* uc) {
 void game_thread(void*) {
     try {
         nx::boot();
-    } catch (const nx::LongJmp& j) {
-        nx::fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)j.buf);
     } catch (const std::exception& e) {
         nx::fatal("host exception: %s", e.what());
     }

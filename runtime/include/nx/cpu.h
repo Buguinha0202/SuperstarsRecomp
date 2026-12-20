@@ -50,8 +50,9 @@ struct CPU {
     uint64_t tpidr, tpidrro;
     uint64_t excl_addr = ~0ull;
     uint64_t excl_val, excl_val_hi;
-    uint64_t unwind_exc = 0;
-    uint8_t unwinding = 0;
+    uint64_t unwind_exc = 0;  // C++ exception ptr (unwinding == 1) or jmp_buf (unwinding == 2)
+    uint64_t unwind_val = 0;  // normalized non-zero longjmp return value (unwinding == 2)
+    uint8_t unwinding = 0;    // 0 = normal, 1 = C++ unwind, 2 = cooperative longjmp unwind
 };
 
 using Fn = void (*)(CPU&);
@@ -65,13 +66,9 @@ void msr(CPU& c, uint32_t sysreg, uint64_t value);
 void trace_sp(CPU& c, uint64_t pc);  // debug (NX_TRACE_SP at recompile time)
 
 // ---- setjmp / longjmp -----------------------------------------------------------------------------------------
-// A guest longjmp throws LongJmp; the recompiled function that called setjmp on that buffer catches it, restores
-// the callee-saved registers it saved at setjmp time and resumes right after the setjmp call.
-
-struct LongJmp {
-    uint64_t buf;
-    uint64_t val;
-};
+// A guest longjmp sets c.unwinding = 2 (unwind_exc = jmp_buf, unwind_val = non-zero return value) and returns
+// cooperatively up the host stack without throwing a C++ exception across DLLs; the recompiled function that
+// called setjmp on that buffer restores its saved callee-saved registers and resumes right after setjmp.
 
 struct JmpState {
     uint64_t buf = 0;

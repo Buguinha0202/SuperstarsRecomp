@@ -171,6 +171,13 @@ VOID WINAPI fiber_entry_proc(PVOID param) {
     } catch (const FiberCancelException&) {
         hf->cpu.x[0] = 0;
     }
+    if (hf->cpu.unwinding == 2) {
+        fatal("longjmp to buffer %llx with no setjmp frame (fiber %llx)",
+              (unsigned long long)hf->cpu.unwind_exc, (unsigned long long)hf->guest_fiber);
+    } else if (hf->cpu.unwinding == 1) {
+        hf->cpu.unwinding = 0;
+        hf->cpu.x[0] = 0;
+    }
     hf->finished.store(true, std::memory_order_release);
     if (hf->guest_fiber) st<uint8_t>(hf->guest_fiber + 0x20, 4);  // FiberStatus_Exited
     const uint64_t next_guest = hf->cpu.x[0];
@@ -220,6 +227,13 @@ void posix_fiber_entry(uint32_t lo, uint32_t hi) {
     try {
         call(hf->cpu, hf->entry);
     } catch (const FiberCancelException&) {
+        hf->cpu.x[0] = 0;
+    }
+    if (hf->cpu.unwinding == 2) {
+        fatal("longjmp to buffer %llx with no setjmp frame (fiber %llx)",
+              (unsigned long long)hf->cpu.unwind_exc, (unsigned long long)hf->guest_fiber);
+    } else if (hf->cpu.unwinding == 1) {
+        hf->cpu.unwinding = 0;
         hf->cpu.x[0] = 0;
     }
     hf->finished.store(true, std::memory_order_release);
@@ -518,6 +532,15 @@ void dump_active_fibers(std::string (*describe)(uint64_t)) {
         log("fibers: ptr=%llx active=%d entry=%s %s", (unsigned long long)ptr, is_active ? 1 : 0,
             describe(hf->entry).c_str(), chain.c_str());
     }
+}
+
+CPU* active_fiber_cpu() {
+#if defined(_WIN32)
+    auto* st = static_cast<ThreadFiberState*>(TlsGetValue(fiber_tls_slot()));
+#else
+    auto* st = static_cast<ThreadFiberState*>(pthread_getspecific(fiber_tls_key()));
+#endif
+    return st && st->current_host ? &st->current_host->cpu : nullptr;
 }
 
 bool cancel_current_fiber() {

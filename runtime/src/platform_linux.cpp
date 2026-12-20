@@ -566,7 +566,9 @@ void crash_handler(int sig, siginfo_t* info, void* uc) {
     dladdr(reinterpret_cast<void*>(pc), &d);
     nx::log("CRASH: signal %d at %s+%llx, data address %llx", sig, d.dli_fname ? d.dli_fname : "?",
             (unsigned long long)(pc - uint64_t(d.dli_fbase)), (unsigned long long)uint64_t(info->si_addr));
-    nx::CPU& c = nx::current_cpu();
+    nx::CPU* fcpu = nx::active_fiber_cpu();
+    if (fcpu) nx::log("  (active guest fiber)");
+    nx::CPU& c = fcpu ? *fcpu : nx::current_cpu();
     nx::log("  guest lr %s  sp %llx  x17 %s", nx::describe(c.x[30]).c_str(), (unsigned long long)c.x[31],
             nx::describe(c.x[17]).c_str());
     void* host_frames[32]{};
@@ -589,8 +591,6 @@ void crash_handler(int sig, siginfo_t* info, void* uc) {
 void game_thread() {
     try {
         nx::boot();
-    } catch (const nx::LongJmp& j) {
-        nx::fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)j.buf);
     } catch (const std::exception& e) {
         nx::fatal("host exception: %s", e.what());
     }

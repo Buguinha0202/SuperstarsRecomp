@@ -2324,6 +2324,10 @@ LONG WINAPI crash_handler(EXCEPTION_POINTERS* e) {
     nx::log("CRASH: exception %08lx at %s (tools/symbolize.py for the exe), data address %llx", r->ExceptionCode,
             host_where(uint64_t(r->ExceptionAddress)).c_str(), (unsigned long long)info);
     host_backtrace(*e->ContextRecord);
+    if (nx::CPU* fcpu = nx::active_fiber_cpu()) {
+        nx::log("  (active guest fiber)");
+        dump_guest(*fcpu);
+    }
     dump_guest(nx::current_cpu());
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -2355,8 +2359,6 @@ int main() {
     }
     try {
         nx::boot();
-    } catch (const nx::LongJmp& j) {
-        nx::fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)j.buf);
     } catch (const std::exception& e) {
         nx::fatal("host exception: %s", e.what());
     }

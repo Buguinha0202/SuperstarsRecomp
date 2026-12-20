@@ -403,6 +403,8 @@ static void thread_main(void* p) {
     std::snprintf(name, sizeof name, "g%llx", (unsigned long long)t->id);
     plat::set_thread_name(name);
     call(t->ctx, t->entry);
+    if (t->ctx.unwinding == 2)
+        fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)t->ctx.unwind_exc);
     // Returning from the entry point is like svcExitThread.
     std::lock_guard lk(g_k);
     t->exited = true;

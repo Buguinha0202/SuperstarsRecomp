@@ -9,8 +9,9 @@
 // The boundary is small. The generated code calls four runtime functions (nx::call, svc, mrs, unimpl; msr and
 // trace_sp when generated with them): the library defines them as jumps through the table the program hands over in
 // nx_gamelib_bind (runtime/src/gamelib_entry.cpp), so it needs nothing exported from the program. The program gets
-// the two module tables back. Both use the same C++ runtime (a DLL on Windows, the system's on Linux), so the
-// LongJmp the runtime throws for a guest longjmp is caught by the recompiled function that called setjmp.
+// the two module tables back. Both use the same C++ runtime (a DLL on Windows, the system's on Linux). Guest
+// setjmp/longjmp and C++ unwinding propagate cooperatively through CPU state instead of throwing C++ exceptions
+// across the executable/DLL boundary.
 //
 // Built as one program instead (NX_GAME_LIBRARY=OFF, Android and macOS), none of this is used.
 #pragma once
@@ -28,7 +29,8 @@ namespace nx {
 // built for another version is refused (the program says to build the game code again) rather than run.
 // v2: force rebuild of pre-v0.6.0 game libraries that lacked the volatile nx::ld spinlock fix.
 // v3: cooperative guest C++ stack unwinding via .eh_frame LSDA.
-constexpr uint32_t kGameLibAbi = 3;
+// v4: cooperative guest setjmp/longjmp unwinding without host C++ exceptions across DLLs.
+constexpr uint32_t kGameLibAbi = 4;
 
 // Both sides check it: an older or newer cpu.h with the same kGameLibAbi still can't load.
 constexpr uint64_t gamelib_layout() {

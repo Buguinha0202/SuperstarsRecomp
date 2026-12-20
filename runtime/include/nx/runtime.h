@@ -116,6 +116,9 @@ struct FiberCancelException {};
 // Directly exit the active guest fiber back to the root fiber without C++ unwinding across guest DLLs.
 bool cancel_current_fiber();
 
+// Return the active guest fiber's CPU context on the calling thread, or nullptr when running on the root context.
+CPU* active_fiber_cpu();
+
 // Call guest code at `addr` on context c (args already in x0..).
 inline void guest_call(CPU& c, uint64_t addr) { call(c, addr); }
 

@@ -200,10 +200,14 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
         if f.start <= t < f.end:
             self.labels.add(t)
             return f"goto L_{t:X};"
+        unwind = ""
+        if self.has_setjmp:
+            self.needs_unwind_epilogue = True
+            unwind = " if (c.unwinding) [[unlikely]] goto L_UNWIND_;"
         if t in self.entries:
             self.called.add(t)
-            return f"{{ {self.fn(t)}(c); return; }}"
-        return f"{{ nx::call(c, {B} + {t:#x}ull); return; }}"
+            return f"{{ {self.fn(t)}(c);{unwind} return; }}"
+        return f"{{ nx::call(c, {B} + {t:#x}ull);{unwind} return; }}"
 
     # ---- memory addressing --------------------------------------------------------------------------------
 
@@ -241,15 +245,15 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
     # ---- function ---------------------------------------------------------------------------------------
 
     def _unwind_after_call(self, addr):
+        self.needs_unwind_epilogue = True
         if self.cur_lsda:
             for cs_start, cs_end, lp, act in self.cur_lsda:
                 if cs_start <= addr < cs_end and self.cur_fn_start <= lp < self.cur_fn_end:
                     self.labels.add(lp)
                     return (
-                        f" if (c.unwinding) [[unlikely]] {{ c.unwinding = 0; c.x[0] = c.unwind_exc; "
-                        f"c.x[1] = {1 if act else 0}; goto L_{lp:X}; }}"
+                        f" if (c.unwinding) [[unlikely]] {{ if (c.unwinding == 1) {{ c.unwinding = 0; "
+                        f"c.x[0] = c.unwind_exc; c.x[1] = {1 if act else 0}; goto L_{lp:X}; }} goto L_UNWIND_; }}"
                     )
-        self.needs_unwind_epilogue = True
         return " if (c.unwinding) [[unlikely]] goto L_UNWIND_;"
 
     def function(self, f, code=None, jt=None, lsda=None):
@@ -260,12 +264,20 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
         self.cur_fn_start = f.start
         self.cur_fn_end = f.end
         self.needs_unwind_epilogue = False
+        self.has_setjmp = False
         body = []
         if code is None:
             code = bytes(self.m.image[f.start:f.end])
         if jt is None:
             jt = self.an.jump_tables
         insns = {ins.address: ins for ins in self.cs.disasm(code, f.start) if ins.mnemonic != ".byte"}
+        if self.setjmp_addrs:
+            self.has_setjmp = any(
+                ins.mnemonic == "bl" and self.target(ins.operands[0]) in self.setjmp_addrs
+                for ins in insns.values()
+            )
+            if self.has_setjmp:
+                self.needs_unwind_epilogue = True
         last_term = False
         emit_comments = self.emit_comments
         for a in range(f.start, f.end, 4):
@@ -299,36 +311,41 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
                 out.append("    " + " ".join(saves))
         sj = self.setjmp_sites
         if sj:
-            # Functions that call setjmp run inside a try: a longjmp on one of their buffers resumes after the call.
-            out.append(f"    nx::JmpState js_[{len(sj)}]; int jr_ = -1;")
-            out.append("    for (;;) { try {")
-            cases = " ".join(f"case {k}: goto L_{a:X};" for k, a in enumerate(sj))
-            out.append(f"    switch (jr_) {{ {cases} default: break; }}")
+            # Functions that call setjmp catch cooperative longjmp unwinding (c.unwinding == 2) in L_UNWIND_.
+            self.needs_unwind_epilogue = True
+            out.append(f"    nx::JmpState js_[{len(sj)}];")
         for a, stmt in body:
             if a in self.labels:
                 out.append(f"L_{a:X}:;")
             out.append("    " + stmt)
         if not last_term:
             # Falls off the end: continue into whatever follows.
+            if sj:
+                tail_unwind = " if (c.unwinding) [[unlikely]] goto L_UNWIND_; return;"
+            elif self.needs_unwind_epilogue:
+                tail_unwind = " return;"
+            else:
+                tail_unwind = ""
             if f.end in self.entries:
                 self.called.add(f.end)
-                out.append(f"    {self.fn(f.end)}(c);" + (" return;" if self.needs_unwind_epilogue and not sj else ""))
+                out.append(f"    {self.fn(f.end)}(c);" + tail_unwind)
             else:
-                out.append(f"    nx::call(c, {B} + {f.end:#x}ull);" + (" return;" if self.needs_unwind_epilogue and not sj else ""))
-        if sj:
-            out.append("    return;")
-            out.append("    } catch (const nx::LongJmp& e_) {")
-            out.append("        jr_ = -1;")
-            out.append(f"        for (int k = 0; k < {len(sj)}; k++) if (js_[k].buf == e_.buf) {{ jr_ = k; break; }}")
-            out.append("        if (jr_ < 0) throw;")
-            out.append("        js_[jr_].restore(c); c.x[0] = e_.val ? e_.val : 1;")
-            out.append("    } }")
+                out.append(f"    nx::call(c, {B} + {f.end:#x}ull);" + tail_unwind)
         if self.needs_unwind_epilogue:
             out.append("L_UNWIND_:;")
+            if sj:
+                cases = " ".join(f"case {k}: goto L_{a:X};" for k, a in enumerate(sj))
+                out.append("    if (c.unwinding == 2) {")
+                out.append(f"        for (int k = 0; k < {len(sj)}; k++) if (js_[k].buf && js_[k].buf == c.unwind_exc) {{")
+                out.append("            c.unwinding = 0; js_[k].restore(c); c.x[0] = c.unwind_val;")
+                out.append(f"            switch (k) {{ {cases} default: break; }}")
+                out.append("        }")
+                out.append("        return;")
+                out.append("    }")
             if saved_gp or saved_fp:
                 restores = [f"c.x[{r}] = _ux{r};" for r in saved_gp]
                 restores += [f"c.v[{r}] = _uv{r};" for r in saved_fp]
-                out.append("    " + " ".join(restores))
+                out.append("    if (c.unwinding == 1) { " + " ".join(restores) + " }")
             out.append("    return;")
         out.append("}")
         return "\n".join(out)
@@ -372,16 +389,24 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
 
     def i_br(self, f, i, ops, jt):
         r = self.regop(i, ops[0])
+        unwind = ""
+        if self.has_setjmp:
+            self.needs_unwind_epilogue = True
+            unwind = " if (c.unwinding) [[unlikely]] goto L_UNWIND_;"
         if i.address in jt:
             cases = " ".join(f"case {t:#x}ull: goto L_{t:X};" for t in jt[i.address])
             for t in jt[i.address]:
                 self.labels.add(t)
-            return f"switch ({r.r()} - {B}) {{ {cases} default: nx::call(c, {r.r()}); return; }}"
-        return f"{{ nx::call(c, {r.r()}); return; }}"
+            return f"switch ({r.r()} - {B}) {{ {cases} default: nx::call(c, {r.r()});{unwind} return; }}"
+        return f"{{ nx::call(c, {r.r()});{unwind} return; }}"
 
     def i_ret(self, f, i, ops):
         if ops and self.regop(i, ops[0]).n != 30:
-            return f"{{ nx::call(c, {self.regop(i, ops[0]).r()}); return; }}"
+            unwind = ""
+            if self.has_setjmp:
+                self.needs_unwind_epilogue = True
+                unwind = " if (c.unwinding) [[unlikely]] goto L_UNWIND_;"
+            return f"{{ nx::call(c, {self.regop(i, ops[0]).r()});{unwind} return; }}"
         return "return;"
 
     def i_cbz(self, f, i, ops):

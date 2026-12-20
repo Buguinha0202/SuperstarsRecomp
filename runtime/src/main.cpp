@@ -129,8 +129,12 @@ static void nn_main(CPU& c) {
     call(c, real);
 }
 
-// longjmp(buf, val): unwinds the host stack to the recompiled function that called setjmp on buf.
-static void long_jmp(CPU& c) { throw LongJmp{c.x[0], uint32_t(c.x[1])}; }
+// longjmp(buf, val): unwinds cooperatively up the host stack to the recompiled function that called setjmp on buf.
+static void long_jmp(CPU& c) {
+    c.unwind_exc = c.x[0];
+    c.unwind_val = uint32_t(c.x[1]) ? uint32_t(c.x[1]) : 1u;
+    c.unwinding = 2;
+}
 
 static void process_return(CPU&) {
     log("nn::init::Start returned");
@@ -206,6 +210,8 @@ void boot() {
     c.x[30] = hle_address("__process_return");
     log("entering nn::init::Start at %s", describe(start).c_str());
     call(c, start);
+    if (c.unwinding == 2)
+        fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)c.unwind_exc);
     log("returned from nn::init::Start");
 }
 
