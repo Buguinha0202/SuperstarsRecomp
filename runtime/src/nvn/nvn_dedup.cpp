@@ -95,9 +95,10 @@ void static_mark_hot_page(uint64_t addr) {
 bool static_range_is_hot(const uint8_t* p, uint64_t size) {
     uint64_t p0 = uintptr_t(p) >> 12;
     uint64_t p1 = (uintptr_t(p) + size - 1) >> 12;
+    if (p1 - p0 > 64) p1 = p0 + 64;
     for (uint64_t pg = p0; pg <= p1; ++pg) {
         const HotPage& h = g_hot_pages[(pg ^ (pg >> 12)) & (kHotPageSlots - 1)];
-        if (h.page == pg && g_static_submit - h.dirty_submit <= 3) return true;
+        if (h.page == pg && g_static_submit - h.dirty_submit <= 60) return true;
     }
     return false;
 }
@@ -130,7 +131,8 @@ void static_register_pages(const uint8_t* p, uint64_t size, uint32_t idx) {
             b.generation = g_static_gen;
             b.slots.clear();
         }
-        b.slots.push_back(idx);
+        if (std::find(b.slots.begin(), b.slots.end(), idx) == b.slots.end())
+            b.slots.push_back(idx);
     }
 }
 
@@ -143,7 +145,9 @@ void static_invalidate_range_now(uintptr_t addr, uint64_t size) {
     for (uintptr_t k = 0; k <= span; ++k) {
         StaticPageBucket& b = g_static_pages[(p0 + k) & (kStaticPageBuckets - 1)];
         if (b.generation != g_static_gen) continue;
-        for (uint32_t idx : b.slots) {
+        size_t keep = 0;
+        for (size_t i = 0; i < b.slots.size(); ++i) {
+            uint32_t idx = b.slots[i];
             StaticSlot& s = g_static_table[idx];
             if (s.generation != g_static_gen || !s.valid) continue;
             uintptr_t sp = uintptr_t(s.p);
@@ -151,6 +155,39 @@ void static_invalidate_range_now(uintptr_t addr, uint64_t size) {
                 s.valid = false;
                 if (s.slab < g_slabs.size() && g_slabs[s.slab].live_bytes >= s.padded)
                     g_slabs[s.slab].live_bytes -= s.padded;
+                continue;
+            }
+            b.slots[keep++] = idx;
+        }
+        b.slots.resize(keep);
+    }
+}
+
+void static_compact_table() {
+    std::vector<StaticSlot> live;
+    live.reserve(g_static_used);
+    for (uint32_t i = 0; i < kStaticTableSize; ++i) {
+        const StaticSlot& s = g_static_table[i];
+        if (s.generation == g_static_gen && s.valid) live.push_back(s);
+    }
+    ++g_static_gen;
+    if (g_static_gen == 0) {
+        g_static_gen = 1;
+        for (uint32_t i = 0; i < kStaticTableSize; ++i) g_static_table[i].generation = 0;
+        for (uint32_t i = 0; i < kStaticPageBuckets; ++i) g_static_pages[i].generation = 0;
+    }
+    g_static_used = 0;
+    for (const StaticSlot& slot : live) {
+        const uint32_t h = static_hash(slot.p);
+        for (uint32_t probe = 0; probe < kStaticTableSize; ++probe) {
+            const uint32_t idx = (h + probe) & (kStaticTableSize - 1);
+            StaticSlot& dst = g_static_table[idx];
+            if (dst.generation != g_static_gen) {
+                dst = slot;
+                dst.generation = g_static_gen;
+                ++g_static_used;
+                static_register_pages(dst.p, dst.size, idx);
+                break;
             }
         }
     }
@@ -190,6 +227,11 @@ void static_drain_invalidations(bool also_dedup = false) {
         g_inval_pending.store(0, std::memory_order_release);
     }
     for (const auto& [addr, size] : batch) {
+        if (size <= (256ull << 10)) {
+            uintptr_t p0 = addr & ~uintptr_t(0xFFFull);
+            uintptr_t p1 = (addr + size - 1) & ~uintptr_t(0xFFFull);
+            for (uintptr_t pa = p0; pa <= p1; pa += 4096) static_mark_hot_page(pa);
+        }
         static_invalidate_range_now(addr, size);
         if (also_dedup) dedup_invalidate_only(reinterpret_cast<const uint8_t*>(addr), size);
         // If an entire watched pool was finalized/freed, drop it from hardware write-watch polling.
@@ -209,6 +251,7 @@ void static_evict_slab(uint32_t slab_idx) {
     }
     g_slabs[slab_idx].used = 0;
     g_slabs[slab_idx].live_bytes = 0;
+    if (g_static_used >= kStaticTableSize / 4) static_compact_table();
 }
 
 bool static_alloc_slab(uint64_t padded, uint64_t align, uint32_t& out_slab, uint64_t& out_offset) {
@@ -488,6 +531,8 @@ void static_buf_begin_submit() {
             ++g_static_gen;
             g_static_used = 0;
             for (StaticSlab& sl : g_slabs) sl.used = sl.live_bytes = 0;
+        } else {
+            static_compact_table();
         }
     }
 }
@@ -515,6 +560,7 @@ bool static_buf_upload(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint
         if (wp->broken || g_static_submit <= wp->added_submit) return false;
     }
     static_drain_invalidations();
+    if (g_static_used >= kStaticTableSize * 3 / 4) static_compact_table();
     const uint32_t h = static_hash(p);
     uint32_t target_idx = UINT32_MAX;
     for (uint32_t probe = 0; probe < kStaticTableSize; ++probe) {
@@ -545,8 +591,8 @@ bool static_buf_upload(VkCommandBuffer cb, const uint8_t* p, uint64_t size, uint
             break;
         }
     }
-    // Dynamic per-frame buffers live on recently dirtied pages: skip VRAM slab promotion and use dedup_upload.
-    if (hw_watched && static_range_is_hot(p, size)) return false;
+    // Dynamic per-frame / semi-dynamic buffers live on recently dirtied pages: skip VRAM slab promotion and use dedup_upload.
+    if (slice.size != 0 && static_range_is_hot(p, size)) return false;
     if (target_idx == UINT32_MAX || g_static_used >= kStaticTableSize - 64) return false;
     uint32_t slab_idx = 0;
     uint64_t slab_off = 0;
