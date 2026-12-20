@@ -52,6 +52,7 @@ struct PcMenuState {
     int controller_preset = 0;  // Xbox / DualSense, Nintendo
     int button_icons = 0;       // 0 Auto, then a style from gamepad_style.h (1..6)
     int online_mode = 0;        // 0 Public (default server), 1 Private (custom / VPN IP)
+    char lobby_server[96] = "";
     char private_ip[64] = "127.0.0.1";
     bool muted = false;
     bool mute_in_background = false;

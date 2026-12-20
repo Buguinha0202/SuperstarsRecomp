@@ -2180,10 +2180,10 @@ void online_tab(MenuContext& c) {
     const nx::lobby::LobbyStatus lob = nx::lobby::status();
 
     rows::section("Online Mode");
-    const char* mode_names[] = {"Public (Default Server)", "Private (Custom / VPN IP)"};
+    const char* mode_names[] = {"Online (Relay Server)", "Local / Direct IP (LAN / VPN)"};
     if (rows::choice("Connection mode", &s.online_mode, mode_names, 2, 0,
-                     "Public: connects to the default server and shows all public rooms in-game automatically.\n"
-                     "Private: connects only to the IP below (defaults to 127.0.0.1 for local/VPN play).")) {
+                     "Online (Relay Server): uses the Relay Server below (default 77.113.253.141:49153, or your self-hosted lobby_server.py IP[:port]). Used by in-game Online Play.\n"
+                     "Local / Direct IP (LAN / VPN): direct LAN/VPN peer-to-peer without a relay server (defaults to 127.0.0.1). Used by in-game Local Play.")) {
         if (s.online_mode == 1) {
             if (s.private_ip[0] == '\0') std::snprintf(s.private_ip, sizeof s.private_ip, "127.0.0.1");
             nx::lobby::leave_room();
@@ -2195,15 +2195,57 @@ void online_tab(MenuContext& c) {
     }
 
     if (s.online_mode == 0) {
-        rows::section("Public Server");
+        rows::section("Relay Server");
+        static char lobby_buf[96] = "";
+        static bool lobby_init = false;
+        if (!lobby_init) {
+            std::snprintf(lobby_buf, sizeof lobby_buf, "%s", s.lobby_server);
+            lobby_init = true;
+        }
+        auto trim_buf = [](const char* in) {
+            std::string str(in ? in : "");
+            auto is_ws = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
+            size_t start = 0;
+            while (start < str.size() && is_ws(str[start])) ++start;
+            size_t end = str.size();
+            while (end > start && is_ws(str[end - 1])) --end;
+            return str.substr(start, end - start);
+        };
+        ImGui::Spacing();
+        ImGui::Text("Server IP[:port]");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(220.0f * c.scale);
+        const bool enter = ImGui::InputTextWithHint("##lobby_server", "77.113.253.141:49153", lobby_buf,
+                                                    sizeof lobby_buf, ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        bool server_updated = false;
+        if (ImGui::Button("Apply##lobby_server") || enter) {
+            const std::string trimmed = trim_buf(lobby_buf);
+            std::snprintf(s.lobby_server, sizeof s.lobby_server, "%s", trimmed.c_str());
+            std::snprintf(lobby_buf, sizeof lobby_buf, "%s", trimmed.c_str());
+            nx::lobby::set_server_address(s.lobby_server);
+            settings_changed(true);
+            server_updated = true;
+            ui::notify(trimmed.empty() ? "Relay server reset to default." : "Relay server updated.");
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reset##lobby_server")) {
+            lobby_buf[0] = '\0';
+            s.lobby_server[0] = '\0';
+            nx::lobby::set_server_address("");
+            settings_changed(true);
+            server_updated = true;
+            ui::notify("Relay server reset to default.");
+        }
+        const nx::lobby::LobbyStatus cur_lob = server_updated ? nx::lobby::status() : lob;
         char srv_info[128];
-        std::snprintf(srv_info, sizeof srv_info, "%s:%u", lob.server_host.c_str(), unsigned(lob.server_port));
-        rows::action("Default server", srv_info,
-                     "In-game Online Play automatically connects here; Local Play uses LAN / Private IP.", true);
-        if (lob.in_room) {
+        std::snprintf(srv_info, sizeof srv_info, "%s:%u", cur_lob.server_host.c_str(), unsigned(cur_lob.server_port));
+        rows::action("Active server", srv_info,
+                     "In-game Online Play connects here; leave empty or press Reset for the default server.", true);
+        if (cur_lob.in_room) {
             char rstat[96];
-            std::snprintf(rstat, sizeof rstat, "%s (%s, %d/%d)", lob.room_code.c_str(),
-                          lob.is_host ? "Host" : "Guest", lob.players, lob.max_players);
+            std::snprintf(rstat, sizeof rstat, "%s (%s, %d/%d)", cur_lob.room_code.c_str(),
+                          cur_lob.is_host ? "Host" : "Guest", cur_lob.players, cur_lob.max_players);
             rows::action("Active session", rstat, "Automatically managed while hosting or joined in-game.", true);
         }
     } else {

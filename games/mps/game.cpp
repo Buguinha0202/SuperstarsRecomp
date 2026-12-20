@@ -302,7 +302,8 @@ void mps_hsmn00_push_state(CPU& c) {
     if (st == 4u) {
         overlay::set_online_mode(0);
         c.x[1] = 3u;
-        log("mps: Online Play selected -> redirecting to Local lobby UI (Public Server)");
+        log("mps: Online Play selected -> redirecting to Local lobby UI (Relay Server %s:%u)",
+            lobby::server_host().c_str(), unsigned(lobby::server_port()));
     } else if (st == 3u) {
         overlay::set_online_mode(1);
         log("mps: Local Play selected -> using Local / Private LAN mode");

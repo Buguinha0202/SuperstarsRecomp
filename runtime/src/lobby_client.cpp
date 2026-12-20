@@ -625,6 +625,48 @@ void set_server(const std::string& host, uint16_t port) {
     g_st.last_error.clear();
 }
 
+void set_server_address(const std::string& addr) {
+    auto trim = [](std::string s) {
+        auto is_ws = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
+        size_t start = 0;
+        while (start < s.size() && is_ws(s[start])) ++start;
+        size_t end = s.size();
+        while (end > start && is_ws(s[end - 1])) --end;
+        return s.substr(start, end - start);
+    };
+    std::string s = trim(addr);
+    if (s.empty()) {
+        if (const char* e = std::getenv("NX_LOBBY_SERVER"); e && *e) {
+            s = trim(e);
+        }
+    }
+    if (s.empty()) {
+        set_server("77.113.253.141", kDefaultPort);
+        return;
+    }
+    std::string host = s;
+    uint16_t port = kDefaultPort;
+    const size_t colon = s.rfind(':');
+    if (colon != std::string::npos && colon > 0 && colon + 1 < s.size()) {
+        const std::string suffix = s.substr(colon + 1);
+        bool all_digits = true;
+        for (char ch : suffix) {
+            if (ch < '0' || ch > '9') {
+                all_digits = false;
+                break;
+            }
+        }
+        if (all_digits && suffix.size() <= 5) {
+            const int p = std::atoi(suffix.c_str());
+            if (p >= 1 && p <= 65535) {
+                host = trim(s.substr(0, colon));
+                port = uint16_t(p);
+            }
+        }
+    }
+    set_server(host, port);
+}
+
 std::string server_host() {
     std::lock_guard lk(g_st.mu);
     g_st.init_env_locked();

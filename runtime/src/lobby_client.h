@@ -30,6 +30,7 @@ struct LobbyStatus {
 
 // Configure Lobby/Relay server address (also initialized from NX_LOBBY_SERVER=host[:port]).
 void set_server(const std::string& host, uint16_t port);
+void set_server_address(const std::string& addr);
 std::string server_host();
 uint16_t server_port();
 

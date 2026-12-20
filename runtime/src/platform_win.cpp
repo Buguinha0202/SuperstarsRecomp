@@ -620,6 +620,7 @@ static overlay::Settings to_overlay(const PcMenuState& s) {
         o.muted = s.muted,
         o.mute_in_background = s.mute_in_background, o.pause_in_background = s.pause_in_background,
         o.ignore_pad_in_background = s.ignore_pad_in_background, o.fullscreen = s.fullscreen;
+    std::snprintf(o.lobby_server, sizeof o.lobby_server, "%s", s.lobby_server);
     std::snprintf(o.private_ip, sizeof o.private_ip, "%s", s.private_ip[0] ? s.private_ip : "127.0.0.1");
     o.always_on_top = s.always_on_top, o.metrics_enabled = s.metrics_enabled, o.low_vram_profile = s.low_vram_profile, o.shader_precompile = s.shader_precompile, o.discord_rpc = s.discord_rpc;
     o.metric_fps = s.metric_fps, o.metric_one_percent_low = s.metric_one_percent_low;
@@ -653,6 +654,7 @@ static PcMenuState from_overlay(const overlay::Settings& o) {
         s.muted = o.muted,
         s.mute_in_background = o.mute_in_background, s.pause_in_background = o.pause_in_background,
         s.ignore_pad_in_background = o.ignore_pad_in_background, s.fullscreen = o.fullscreen;
+    std::snprintf(s.lobby_server, sizeof s.lobby_server, "%s", o.lobby_server);
     std::snprintf(s.private_ip, sizeof s.private_ip, "%s", o.private_ip[0] ? o.private_ip : "127.0.0.1");
     s.always_on_top = o.always_on_top, s.metrics_enabled = o.metrics_enabled, s.low_vram_profile = o.low_vram_profile, s.shader_precompile = o.shader_precompile, s.discord_rpc = o.discord_rpc;
     s.metric_fps = o.metric_fps, s.metric_one_percent_low = o.metric_one_percent_low;
@@ -785,6 +787,7 @@ static void save_pc_settings() {
          << "\ncontroller_preset=" << g_pc_settings.controller_preset
          << "\nbutton_icons=" << g_pc_settings.button_icons
          << "\nonline_mode=" << g_pc_settings.online_mode
+         << "\nlobby_server=" << g_pc_settings.lobby_server
          << "\nprivate_ip=" << (g_pc_settings.private_ip[0] ? g_pc_settings.private_ip : "127.0.0.1")
          << "\nmetrics_enabled=" << g_pc_settings.metrics_enabled << "\nmetric_fps=" << g_pc_settings.metric_fps
          << "\nmetric_one_percent_low=" << g_pc_settings.metric_one_percent_low
@@ -964,6 +967,12 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
             state.shader_precompile = value != 0;
         else if (std::sscanf(line.c_str(), "online_mode=%d", &value) == 1)
             state.online_mode = std::clamp(value, 0, 1);
+        else if (std::strncmp(line.c_str(), "lobby_server=", 13) == 0) {
+            std::string srv = line.substr(13);
+            while (!srv.empty() && (srv.back() == '\r' || srv.back() == '\n' || srv.back() == ' ' || srv.back() == '\t'))
+                srv.pop_back();
+            std::snprintf(state.lobby_server, sizeof state.lobby_server, "%s", srv.c_str());
+        }
         else if (std::strncmp(line.c_str(), "private_ip=", 11) == 0) {
             std::string ip = line.substr(11);
             while (!ip.empty() && (ip.back() == '\r' || ip.back() == '\n' || ip.back() == ' ')) ip.pop_back();
@@ -1027,6 +1036,7 @@ static void apply_loaded_pc_settings(const PcMenuState& state) {
     nx::set_game_language(state.game_language);
     nx::lobby::set_private_mode(state.online_mode == 1);
     nx::lobby::set_direct_peer(state.online_mode == 1 ? (state.private_ip[0] ? state.private_ip : "127.0.0.1") : "");
+    if (state.lobby_server[0] != '\0') nx::lobby::set_server_address(state.lobby_server);
     apply_input_bindings(state);
     g_pause_in_background.store(state.pause_in_background, std::memory_order_relaxed);
     g_ignore_pad_in_background.store(state.ignore_pad_in_background, std::memory_order_relaxed);
