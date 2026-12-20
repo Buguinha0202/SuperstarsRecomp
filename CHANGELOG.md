@@ -5,6 +5,10 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
+> *Includes everything from v0.7.0-beta.1 (Local Play save-data entropy #28, Steam Deck / Steam Controller prompts & physical binding labels #33, SteamOS/Arch/Fedora button font regeneration #34, Wi-Fi Local Play unicast #35, and Online Lobby stats telemetry). Note: `kGameLibAbi` bumped to `4`, so the launcher will automatically rebuild the game library on first launch.*
+
 ### Added
 - **Online Lobby polish (1-click room code copy & live relay latency):** added live keepalive RTT tracking and async on-demand UDP ping probing (`nx::lobby::probe_relay_ping()` in `runtime/src/lobby_client.h` / `.cpp`, exposed as `relay_ping_ms` / `relay_ping_testing` in `LobbyStatus`) plus a clickable **Relay latency** row (`Good`/`Fair`/`High`/`Unreachable`) and a 1-click **Room code (click to copy)** row in `F1 → Online` (`runtime/src/overlay/overlay_menu.cpp`).
 - **Mods Workshop & local `.zip` installer:** added curated GitHub catalog support (`mods-catalog.json`, populated with 7 verified GameBanana `romfs/` `.zip` mods with preview thumbnails, `runtime/src/launcher/workshop.h`, `runtime/src/launcher/workshop.cpp`) integrated as an **Installed / Workshop** tab switcher inside the launcher's **Profiles & Mods** page (`runtime/src/launcher/launcher.cpp`), with a Steam-style 2-column thumbnail card grid (cached async downloads + center-crop cover images + category/version/size pills + hover tooltip), horizontal underlined category tabs, search, async HTTPS download + optional SHA-256 verification (`uc_sha256_update`), automatic single-folder unwrapping and depth-3 `romfs/` validation, disabled-state (`-`) preservation on updates, `.staging` hiding in `list_mods()` and `hle_fs.cpp`, one-click **Install mod (.zip)...** picker, and unit tests in `tests/workshop_test.cpp`.
