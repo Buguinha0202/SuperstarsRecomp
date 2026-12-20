@@ -116,7 +116,8 @@ const std::vector<fs::path>& mod_roots() {
         for (auto& e : fs::directory_iterator(data_root() / "mods", ec)) {
             if (!e.is_directory()) continue;
             std::string name = utf8(e.path().filename());
-            const bool disabled = !name.empty() && name[0] == '-';
+            if (name.empty() || name[0] == '.') continue;  // skip hidden dirs (e.g. .staging)
+            const bool disabled = name[0] == '-';
             const std::string clean = disabled ? name.substr(1) : name;
             const bool map32 = clean == "00-uw-map-hud-32-9";
             const bool screen32 = clean == "00-uw-screen-test";

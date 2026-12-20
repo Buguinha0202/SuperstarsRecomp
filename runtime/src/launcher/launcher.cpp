@@ -35,6 +35,7 @@
 #include "launcher/game_version.h"
 #include "launcher/test_pad.h"
 #include "launcher/updates.h"
+#include "launcher/workshop.h"
 #include "nvn/nvn_shader_prepare.h"
 #include "nvn/nvn_vk.h"
 #include "overlay/option_rows.h"
@@ -387,6 +388,7 @@ std::vector<Mod> list_mods() {
     for (auto& e : fs::directory_iterator(u8(plat::data_root()) / "mods", ec)) {
         if (!e.is_directory()) continue;
         std::string n = str(e.path().filename());
+        if (n.empty() || n[0] == '.') continue;  // skip hidden dirs (e.g. .staging)
         bool on = n.rfind('-', 0) != 0;
         out.push_back({on ? n : n.substr(1), on});
     }
@@ -1969,6 +1971,32 @@ void page_settings() {
 
 void page_mods() {
     rows::begin("##mods", ImGui::GetContentRegionAvail().y);
+    bool mods_dirty = workshop::consume_mods_dirty();
+    static int mods_tab = 0;  // 0: Installed, 1: Workshop
+    const bool pt = (overlay::menu_language() == 13);
+    const ui::Theme& th = ui::theme();
+    const float k = ImGui::GetIO().FontGlobalScale > 0.0f ? ImGui::GetIO().FontGlobalScale : 1.0f;
+
+    auto draw_tab_btn = [&](const char* label, int idx) {
+        const bool active = (mods_tab == idx);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(active ? th.accent : th.panel));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(active ? th.accent2 : th.card));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.accent));
+        if (ImGui::Button(label, {140.0f * k, 32.0f * k})) mods_tab = idx;
+        ImGui::PopStyleColor(3);
+    };
+    draw_tab_btn(pt ? "Instalados" : "Installed", 0);
+    ImGui::SameLine(0, 8.0f * k);
+    draw_tab_btn("Workshop", 1);
+    ImGui::Spacing();
+
+    if (mods_tab == 1) {
+        workshop::draw_workshop_tab(mods_dirty);
+        if (mods_dirty) g->mods = list_mods();
+        rows::end();
+        return;
+    }
+
     if (is_mps()) {
         rows::section("Profiles & Saves");
         const std::string prof_val = g->mps_active_profile.empty() ? "Player 1" : g->mps_active_profile;
@@ -1980,8 +2008,9 @@ void page_mods() {
     }
     rows::section(lt(LtMods));
     if (g->mods.empty())
-        rows::action("No mods yet", "", "Put each mod in a folder of its own in the mods folder. A mod holds a romfs "
-                                        "folder (romfs/, or contents/<title id>/romfs/ as Switch mods come).",
+        rows::action("No mods yet", "", "Put each mod in a folder of its own in the mods folder, or install a .zip "
+                                        "archive below (or browse the Workshop tab). A mod holds a romfs folder "
+                                        "(romfs/, or contents/<title id>/romfs/ as Switch mods come).",
                      true);
     for (Mod& m : g->mods) {
         bool on = m.on;
@@ -1991,10 +2020,27 @@ void page_mods() {
             set_mod(m, on))
             m.on = on;
     }
+    const std::string ws_status = workshop::status_banner();
+    if (!ws_status.empty()) {
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.accent2));
+        ImGui::TextWrapped("%s", ws_status.c_str());
+        ImGui::PopStyleColor();
+    }
     rows::section(lt(LtFolder));
+    if (rows::action(pt ? "Instalar mod (.zip)..." : "Install mod (.zip)...", "",
+                     pt ? "Escolhe um arquivo .zip local contendo uma pasta romfs/ e instala automaticamente."
+                        : "Pick a local .zip archive containing a romfs/ folder and install it automatically.",
+                     true)) {
+        plat::pick_file("Select Mod Archive (.zip)", "Zip Archive (*.zip)", "*.zip", "",
+                        [](const std::string& p) {
+                            if (!p.empty()) workshop::trigger_local_zip_install(p);
+                        });
+    }
     if (rows::action(lt(LtOpenModsFolder), "", "Add, remove or rename mods there.", true))
         plat::open_folder(plat::data_root() + "/mods");
     if (rows::action(lt(LtRefresh), "", "Read the mods folder again.", true)) g->mods = list_mods();
+    if (mods_dirty) g->mods = list_mods();
     rows::end();
 }
 
