@@ -17,6 +17,7 @@ struct CatalogMod {
     std::string category;
     std::string description;
     std::string download_url;
+    std::string image_url;
     std::string homepage;
     std::string sha256;
     uint64_t size_bytes = 0;
@@ -47,6 +48,7 @@ void trigger_local_zip_install(const std::string& zip_path);
 bool consume_mods_dirty();
 bool remove_installed_mod(const std::string& name);
 std::string status_banner();
+void release_textures();
 void draw_workshop_tab(bool& mods_dirty);
 #endif
 

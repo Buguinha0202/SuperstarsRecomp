@@ -3774,6 +3774,7 @@ void run() {
     }
     log("launcher: play (%llu frames shown)", (unsigned long long)frames);
     g_mps_art.release();
+    workshop::release_textures();
     if (overlay::is_open()) overlay::toggle();
     overlay::set_screen(nullptr);
 }

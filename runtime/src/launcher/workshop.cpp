@@ -13,6 +13,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #if defined(_WIN32)
@@ -33,8 +34,10 @@
 #include "imgui.h"
 #include "launcher/update_crypto.h"
 #include "overlay/overlay.h"
+#include "overlay/overlay_internal.h"
 #include "overlay/overlay_ui.h"
 #include "platform.h"
+#include "profile_image.h"
 #endif
 
 namespace fs = std::filesystem;
@@ -250,6 +253,7 @@ struct JsonParser {
             else if (key == "category") { if (!parse_string(m.category)) return false; }
             else if (key == "description") { if (!parse_string(m.description)) return false; }
             else if (key == "download_url") { if (!parse_string(m.download_url)) return false; }
+            else if (key == "image_url") { if (!parse_string(m.image_url)) return false; }
             else if (key == "homepage") { if (!parse_string(m.homepage)) return false; }
             else if (key == "sha256") { if (!parse_string(m.sha256)) return false; }
             else if (key == "size_bytes") {
@@ -824,6 +828,13 @@ std::string format_size(uint64_t bytes) {
     return buf;
 }
 
+struct ThumbTex {
+    uint64_t tex_id = 0;
+    int w = 0;
+    int h = 0;
+    bool failed = false;
+};
+
 struct WorkshopState {
     std::mutex lock;
     std::vector<CatalogMod> catalog;
@@ -834,6 +845,9 @@ struct WorkshopState {
     std::string active_mod_id;
     std::atomic<float> progress{0.0f};
     std::atomic<bool> mods_dirty{false};
+    std::atomic<bool> thumbs_busy{false};
+    std::unordered_map<std::string, ThumbTex> thumbs;  // UI-thread only
+    std::unordered_map<std::string, bool> thumb_ready; // guarded by lock: downloaded or failed
     char search[128] = "";
     int category_idx = 0;
 };
@@ -844,6 +858,135 @@ WorkshopState& state() {
 }
 
 fs::path mods_dir_path() { return u8(plat::data_root()) / "mods"; }
+fs::path thumb_cache_dir() { return mods_dir_path() / ".cache"; }
+
+fs::path thumb_file_for(const std::string& id) {
+    return thumb_cache_dir() / u8(id + ".img");
+}
+
+void start_thumb_downloads(std::vector<CatalogMod> mods) {
+    auto& st = state();
+    bool expected = false;
+    if (!st.thumbs_busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+    std::thread([mods = std::move(mods)] {
+        auto& s = state();
+        std::error_code ec;
+        fs::create_directories(thumb_cache_dir(), ec);
+        for (const CatalogMod& m : mods) {
+            if (m.id.empty() || m.image_url.empty()) continue;
+            if (!allowed_download_url(m.image_url)) {
+                std::lock_guard lk(s.lock);
+                s.thumb_ready[m.id] = false;
+                continue;
+            }
+            const fs::path dst = thumb_file_for(m.id);
+            if (fs::is_regular_file(dst, ec) && fs::file_size(dst, ec) > 0) {
+                std::lock_guard lk(s.lock);
+                s.thumb_ready[m.id] = true;
+                continue;
+            }
+            const fs::path tmp = thumb_cache_dir() / u8(m.id + ".tmp");
+            std::string err;
+            const bool ok = http_get(m.image_url, nullptr, &tmp, nullptr, 0, err);
+            if (ok && fs::is_regular_file(tmp, ec) && fs::file_size(tmp, ec) > 0) {
+                fs::remove(dst, ec);
+                ec.clear();
+                fs::rename(tmp, dst, ec);
+                const bool moved = !ec;
+                if (!moved) fs::remove(tmp, ec);
+                std::lock_guard lk(s.lock);
+                s.thumb_ready[m.id] = moved;
+            } else {
+                fs::remove(tmp, ec);
+                std::lock_guard lk(s.lock);
+                s.thumb_ready[m.id] = false;
+            }
+        }
+        s.thumbs_busy.store(false, std::memory_order_release);
+    }).detach();
+}
+
+void pump_thumb_uploads(const std::vector<CatalogMod>& mods) {
+    auto& st = state();
+    int uploaded_this_frame = 0;
+    for (const CatalogMod& m : mods) {
+        if (m.image_url.empty() || uploaded_this_frame >= 2) continue;
+        if (st.thumbs.count(m.id)) continue;
+        bool ready = false;
+        bool has_status = false;
+        {
+            std::lock_guard lk(st.lock);
+            auto it = st.thumb_ready.find(m.id);
+            if (it != st.thumb_ready.end()) {
+                has_status = true;
+                ready = it->second;
+            }
+        }
+        if (!has_status) {
+            std::error_code ec;
+            const fs::path cached = thumb_file_for(m.id);
+            if (fs::is_regular_file(cached, ec) && fs::file_size(cached, ec) > 0) {
+                has_status = true;
+                ready = true;
+            } else {
+                continue;
+            }
+        }
+        ThumbTex tex;
+        if (ready) {
+            int w = 0, h = 0;
+            const auto rgba = profiles::decode_image_rgba(thumb_file_for(m.id), w, h);
+            if (!rgba.empty() && w > 0 && h > 0) {
+                tex.tex_id = overlay::vk_upload_rgba_texture(rgba.data(), w, h);
+                tex.w = w;
+                tex.h = h;
+            } else {
+                tex.failed = true;
+            }
+        } else {
+            tex.failed = true;
+        }
+        st.thumbs[m.id] = tex;
+        ++uploaded_this_frame;
+    }
+}
+
+void draw_thumb_cover(ImDrawList* dl, const ThumbTex* tex, ImVec2 p0, ImVec2 p1, float rounding,
+                      const overlay::ui::Theme& th) {
+    const float fw = p1.x - p0.x;
+    const float fh = p1.y - p0.y;
+    dl->AddRectFilled(p0, p1, overlay::ui::fade(th.panel, 0.95f), rounding);
+    if (tex && tex->tex_id && tex->w > 0 && tex->h > 0) {
+        const float img_aspect = float(tex->w) / float(tex->h);
+        const float box_aspect = fw / std::max(1.0f, fh);
+        ImVec2 uv0{0.0f, 0.0f}, uv1{1.0f, 1.0f};
+        if (img_aspect > box_aspect) {
+            const float keep = box_aspect / img_aspect;
+            uv0.x = (1.0f - keep) * 0.5f;
+            uv1.x = 1.0f - uv0.x;
+        } else {
+            const float keep = img_aspect / box_aspect;
+            uv0.y = (1.0f - keep) * 0.5f;
+            uv1.y = 1.0f - uv0.y;
+        }
+        dl->AddImageRounded((ImTextureID)(uintptr_t)tex->tex_id, p0, p1, uv0, uv1, IM_COL32_WHITE, rounding);
+    } else {
+        const ImVec2 c{(p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f};
+        dl->AddCircle(c, fw * 0.16f, overlay::ui::fade(th.text_off, 0.45f), 20, 2.0f);
+        dl->AddCircleFilled(c, fw * 0.05f, overlay::ui::fade(th.accent, 0.35f), 12);
+    }
+    dl->AddRect(p0, p1, overlay::ui::fade(th.text_off, 0.35f), rounding, 0, 1.0f);
+}
+
+void draw_tag_pill(ImDrawList* dl, ImFont* font, float fs, ImVec2 pos, const char* text, ImU32 bg, ImU32 fg,
+                   float pad_x, float pad_y, float rounding, float& out_w) {
+    const ImVec2 tsz = font->CalcTextSizeA(fs, 1000.0f, 0.0f, text);
+    const float w = tsz.x + pad_x * 2.0f;
+    const float h = tsz.y + pad_y * 2.0f;
+    dl->AddRectFilled(pos, {pos.x + w, pos.y + h}, bg, rounding);
+    dl->AddText(font, fs, {pos.x + pad_x, pos.y + pad_y}, fg, text);
+    out_w = w;
+}
 
 void install_catalog_mod_async(CatalogMod mod) {
     auto& st = state();
@@ -922,6 +1065,7 @@ void refresh_catalog() {
             if (ok) {
                 s.catalog = std::move(parsed);
                 s.status = s.catalog.empty() ? "" : ("Catalog updated (" + std::to_string(s.catalog.size()) + " mods).");
+                start_thumb_downloads(s.catalog);
             } else {
                 if (err.find("HTTP 404") != std::string::npos) {
                     const bool pt = (overlay::menu_language() == 13);
@@ -984,6 +1128,14 @@ std::string status_banner() {
     return st.status;
 }
 
+void release_textures() {
+    auto& st = state();
+    for (auto& [id, tex] : st.thumbs) {
+        if (tex.tex_id) overlay::vk_free_rgba_texture(tex.tex_id);
+    }
+    st.thumbs.clear();
+}
+
 void draw_workshop_tab(bool& mods_dirty) {
     namespace ui = overlay::ui;
     auto& st = state();
@@ -995,7 +1147,6 @@ void draw_workshop_tab(bool& mods_dirty) {
     bool busy = false;
     bool is_error = false;
     std::string status;
-    std::string active_id;
     std::vector<CatalogMod> catalog_copy;
     {
         std::lock_guard lk(st.lock);
@@ -1003,52 +1154,81 @@ void draw_workshop_tab(bool& mods_dirty) {
         busy = st.busy;
         is_error = st.is_error;
         status = st.status;
-        active_id = st.active_mod_id;
         catalog_copy = st.catalog;
     }
     if (should_auto_load) refresh_catalog();
+    if (!catalog_copy.empty()) {
+        pump_thumb_uploads(catalog_copy);
+    }
 
-    // Controls bar: search + category + refresh
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImFont* body_font = ImGui::GetFont();
     const float avail_w = ImGui::GetContentRegionAvail().x;
-    const float refresh_w = 100.0f * k;
-    const float cat_w = 145.0f * k;
-    const float search_w = std::max(140.0f * k, avail_w - refresh_w - cat_w - 16.0f * k);
 
-    ImGui::SetNextItemWidth(search_w);
+    // ---- Steam Workshop-style horizontal category tabs with accent underline ----
+    const char* categories_en[] = {"All", "Textures", "Gameplay / UI", "Audio", "Translations"};
+    const char* categories_pt[] = {"Todos", "Texturas", "Gameplay / UI", "Áudio", "Traduções"};
+    const char* cat_keys[] = {"", "texture", "gameplay", "audio", "translation"};
+    const char** cats = pt ? categories_pt : categories_en;
+
+    const float bar_start_x = ImGui::GetCursorScreenPos().x;
+    const float bar_y = ImGui::GetCursorScreenPos().y;
+    for (int i = 0; i < 5; ++i) {
+        if (i > 0) ImGui::SameLine(0, 18.0f * k);
+        const bool active = (st.category_idx == i);
+        const char* label = cats[i];
+        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(255, 255, 255, 18));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(255, 255, 255, 28));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(active ? th.text : th.text_dim));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {4.0f * k, 6.0f * k});
+        if (ImGui::Button(label)) st.category_idx = i;
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(4);
+        if (active) {
+            const ImVec2 r0 = ImGui::GetItemRectMin();
+            const ImVec2 r1 = ImGui::GetItemRectMax();
+            dl->AddRectFilled({r0.x, r1.y - 2.0f * k}, {r1.x, r1.y + 1.0f * k}, ui::fade(th.accent), 1.5f * k);
+        }
+    }
+
+    // Right-aligned search + refresh on a sleek row below or inline when wide enough
+    const float right_w = 240.0f * k + 96.0f * k + 8.0f * k;
+    if (avail_w >= 860.0f * k) {
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 16.0f * k, ImGui::GetWindowContentRegionMax().x - right_w));
+    } else {
+        ImGui::Spacing();
+    }
+    ImGui::SetNextItemWidth(240.0f * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * k);
     ImGui::InputTextWithHint("##ws_search", pt ? "Buscar mods..." : "Search mods...", st.search, sizeof st.search);
     ImGui::SameLine(0, 8.0f * k);
-
-    const char* categories_en[] = {"All", "Translations", "Textures", "Audio", "Gameplay / UI"};
-    const char* categories_pt[] = {"Todos", "Traduções", "Texturas", "Áudio", "Gameplay / UI"};
-    const char* cat_keys[] = {"", "translation", "texture", "audio", "gameplay"};
-    ImGui::SetNextItemWidth(cat_w);
-    ImGui::Combo("##ws_cat", &st.category_idx, pt ? categories_pt : categories_en, 5);
-    ImGui::SameLine(0, 8.0f * k);
-
     if (busy) ImGui::BeginDisabled();
-    if (ImGui::Button(pt ? "Atualizar" : "Refresh", {refresh_w, 0})) refresh_catalog();
+    if (ImGui::Button(pt ? "Atualizar" : "Refresh", {96.0f * k, 0})) refresh_catalog();
     if (busy) ImGui::EndDisabled();
+    ImGui::PopStyleVar();
+
+    dl->AddLine({bar_start_x, ImGui::GetCursorScreenPos().y + 2.0f * k},
+                {bar_start_x + avail_w, ImGui::GetCursorScreenPos().y + 2.0f * k},
+                ui::fade(th.text_off, 0.35f), 1.0f);
+    ImGui::Dummy({0, 8.0f * k});
 
     // Status / progress feedback
     if (busy) {
-        ImGui::Spacing();
         const float prog = st.progress.load(std::memory_order_relaxed);
         ImGui::ProgressBar(prog > 0.0f ? prog : -1.0f * float(ImGui::GetTime()), {-1.0f, 18.0f * k},
                            status.empty() ? nullptr : status.c_str());
-    } else if (!status.empty()) {
-        ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(is_error ? th.warn : th.accent2));
+        ImGui::Dummy({0, 6.0f * k});
+    } else if (!status.empty() && is_error) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.warn));
         ImGui::TextWrapped("%s", status.c_str());
         ImGui::PopStyleColor();
+        ImGui::Dummy({0, 6.0f * k});
     }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
 
     if (catalog_copy.empty()) {
         if (!busy) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text_dim));
             ImGui::TextWrapped("%s", pt
                 ? "O catálogo do Workshop ainda não tem mods listados.\n"
                   "Você já pode instalar qualquer mod local em formato .zip pela aba \"Instalados\" "
@@ -1064,76 +1244,167 @@ void draw_workshop_tab(bool& mods_dirty) {
     const std::string q = to_lower(st.search);
     const std::string cat_filter = cat_keys[std::clamp(st.category_idx, 0, 4)];
     const fs::path mdir = mods_dir_path();
-    int shown = 0;
 
+    std::vector<const CatalogMod*> filtered;
+    filtered.reserve(catalog_copy.size());
     for (const CatalogMod& mod : catalog_copy) {
         if (!cat_filter.empty() && to_lower(mod.category).find(cat_filter) == std::string::npos) continue;
         if (!q.empty()) {
             const std::string hay = to_lower(mod.name + " " + mod.author + " " + mod.description + " " + mod.id);
             if (hay.find(q) == std::string::npos) continue;
         }
-        ++shown;
+        filtered.push_back(&mod);
+    }
+
+    if (filtered.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text_dim));
+        ImGui::TextUnformatted(pt ? "Nenhum mod encontrado para esse filtro." : "No mods match your filter.");
+        ImGui::PopStyleColor();
+        return;
+    }
+
+    // ---- Steam Workshop-style 2-column card grid ----
+    const int cols = avail_w >= 760.0f * k ? 2 : 1;
+    const float col_gap = 12.0f * k;
+    const float row_gap = 12.0f * k;
+    const float card_w = (cols == 2) ? (avail_w - col_gap) * 0.5f : avail_w;
+    const float card_h = 124.0f * k;
+    const float pad = 11.0f * k;
+    const float thumb_sz = card_h - pad * 2.0f;  // square 102x102 * k
+    const float base_fs = ImGui::GetFontSize();
+
+    for (size_t idx = 0; idx < filtered.size(); ++idx) {
+        const CatalogMod& mod = *filtered[idx];
+        const int col = int(idx % size_t(cols));
+        if (col > 0) ImGui::SameLine(0, col_gap);
+
         const bool installed = is_mod_installed(mdir, mod.id);
         const InstalledMeta meta = installed ? read_installed_meta(mdir, mod.id) : InstalledMeta{};
         const bool has_update = installed && !mod.version.empty() && meta.valid && !meta.version.empty() &&
                                 meta.version != mod.version;
 
+        auto tit = st.thumbs.find(mod.id);
+        const ThumbTex* tex = (tit != st.thumbs.end()) ? &tit->second : nullptr;
+
         ImGui::PushID(mod.id.c_str());
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(th.card));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(ui::fade(th.text_off, 0.25f)));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f * k);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12.0f * k, 10.0f * k});
-        if (ImGui::BeginChild("card", {0, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Border)) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text));
-            ImGui::TextUnformatted(mod.name.c_str());
-            ImGui::PopStyleColor();
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, pad});
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
 
-            std::string subtitle;
-            if (!mod.author.empty()) subtitle += mod.author;
-            if (!mod.version.empty()) subtitle += (subtitle.empty() ? "v" : "  •  v") + mod.version;
-            if (!mod.category.empty()) subtitle += (subtitle.empty() ? "" : "  •  ") + mod.category;
-            const std::string sz_str = format_size(mod.size_bytes);
-            if (!sz_str.empty()) subtitle += (subtitle.empty() ? "" : "  •  ") + sz_str;
-            if (!subtitle.empty()) {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text_dim));
-                ImGui::TextUnformatted(subtitle.c_str());
-                ImGui::PopStyleColor();
-            }
-            if (!mod.description.empty()) {
-                ImGui::Spacing();
-                ImGui::TextWrapped("%s", mod.description.c_str());
-            }
-            ImGui::Spacing();
+        if (ImGui::BeginChild("card", {card_w, card_h}, ImGuiChildFlags_Border,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            ImDrawList* cdl = ImGui::GetWindowDrawList();
+            const ImVec2 win_pos = ImGui::GetWindowPos();
+            const ImVec2 tp0{win_pos.x + pad, win_pos.y + pad};
+            const ImVec2 tp1{tp0.x + thumb_sz, tp0.y + thumb_sz};
+            draw_thumb_cover(cdl, tex, tp0, tp1, 6.0f * k, th);
+
+            const float text_x = tp1.x + 12.0f * k;
+            const float right_edge = win_pos.x + card_w - pad;
+            const float content_w = std::max(80.0f * k, right_edge - text_x);
+
+            // Title (clipped cleanly if long) + author + pills on left side of card content
+            const float btn_h = 28.0f * k;
+            const float main_btn_w = 88.0f * k;
+            const float rm_btn_w = installed ? 76.0f * k : 0.0f;
+            const float btns_total_w = installed ? (main_btn_w + rm_btn_w + 6.0f * k) : main_btn_w;
+
+            // Title
+            const float title_max_w = std::max(60.0f * k, content_w - btns_total_w - 8.0f * k);
+            ImVec2 title_pos{text_x, tp0.y + 1.0f * k};
+            cdl->PushClipRect(title_pos, {title_pos.x + title_max_w, title_pos.y + base_fs * 1.15f}, true);
+            cdl->AddText(body_font, base_fs * 0.96f, title_pos, ui::fade(th.text), mod.name.c_str());
+            cdl->PopClipRect();
+
+            // Action buttons aligned top-right
+            ImGui::SetCursorScreenPos({right_edge - btns_total_w, tp0.y - 1.0f * k});
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f * k);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {6.0f * k, 3.0f * k});
             if (busy) ImGui::BeginDisabled();
             if (!installed) {
-                if (ImGui::Button(pt ? "Instalar" : "Install")) install_catalog_mod_async(mod);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
+                if (ImGui::Button(pt ? "Instalar" : "Install", {main_btn_w, btn_h})) install_catalog_mod_async(mod);
+                ImGui::PopStyleColor(2);
             } else if (has_update) {
-                if (ImGui::Button(pt ? "Atualizar" : "Update")) install_catalog_mod_async(mod);
-                ImGui::SameLine();
-                if (ImGui::Button(pt ? "Remover" : "Remove")) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
+                if (ImGui::Button(pt ? "Atualizar" : "Update", {main_btn_w, btn_h})) install_catalog_mod_async(mod);
+                ImGui::PopStyleColor(2);
+                ImGui::SameLine(0, 6.0f * k);
+                if (ImGui::Button(pt ? "Remover" : "Remove", {rm_btn_w, btn_h})) {
                     if (remove_installed_mod(mod.id)) mods_dirty = true;
                 }
             } else {
                 ImGui::BeginDisabled();
-                ImGui::Button(pt ? "Instalado" : "Installed");
+                ImGui::Button(pt ? "Instalado" : "Installed", {main_btn_w, btn_h});
                 ImGui::EndDisabled();
-                ImGui::SameLine();
-                if (ImGui::Button(pt ? "Remover" : "Remove")) {
+                ImGui::SameLine(0, 6.0f * k);
+                if (ImGui::Button(pt ? "Remover" : "Remove", {rm_btn_w, btn_h})) {
                     if (remove_installed_mod(mod.id)) mods_dirty = true;
                 }
             }
             if (busy) ImGui::EndDisabled();
-        }
-        ImGui::EndChild();
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor();
-        ImGui::Spacing();
-        ImGui::PopID();
-    }
+            ImGui::PopStyleVar(2);
 
-    if (shown == 0) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text_dim));
-        ImGui::TextUnformatted(pt ? "Nenhum mod encontrado para esse filtro." : "No mods match your filter.");
-        ImGui::PopStyleColor();
+            // Author line
+            const float author_y = tp0.y + base_fs * 1.18f + 2.0f * k;
+            const std::string author_line = mod.author.empty()
+                                                ? std::string(pt ? "Comunidade" : "Community")
+                                                : ((pt ? "Por " : "By ") + mod.author);
+            cdl->AddText(body_font, base_fs * 0.72f, {text_x, author_y}, ui::fade(th.text_dim), author_line.c_str());
+
+            // Steam-style tag pills row
+            const float pill_y = author_y + base_fs * 0.88f + 6.0f * k;
+            const float pill_fs = base_fs * 0.66f;
+            const ImU32 pill_bg = IM_COL32(55, 66, 84, 210);
+            const ImU32 pill_fg = IM_COL32(205, 218, 235, 255);
+            float px = text_x;
+            float pw = 0.0f;
+            auto add_pill = [&](const std::string& t) {
+                if (t.empty()) return;
+                const ImVec2 tsz = body_font->CalcTextSizeA(pill_fs, 1000.0f, 0.0f, t.c_str());
+                if (px + tsz.x + 12.0f * k > right_edge) return;
+                draw_tag_pill(cdl, body_font, pill_fs, {px, pill_y}, t.c_str(), pill_bg, pill_fg,
+                              6.0f * k, 3.0f * k, 4.0f * k, pw);
+                px += pw + 5.0f * k;
+            };
+            add_pill(mod.category);
+            if (!mod.version.empty()) add_pill("v" + mod.version);
+            add_pill(format_size(mod.size_bytes));
+
+            // Compact description clipped to remaining card space
+            const float desc_y = pill_y + pill_fs + 12.0f * k;
+            if (!mod.description.empty() && desc_y < tp1.y - 4.0f * k) {
+                cdl->PushClipRect({text_x, desc_y}, {right_edge, tp1.y}, true);
+                cdl->AddText(body_font, base_fs * 0.70f, {text_x, desc_y}, ui::fade(th.text_dim, 0.90f),
+                             mod.description.c_str(), nullptr, content_w);
+                cdl->PopClipRect();
+            }
+        }
+        const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+        ImGui::EndChild();
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
+        if (hovered && !mod.description.empty()) {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted(mod.name.c_str());
+            if (!mod.author.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text_dim));
+                ImGui::Text("%s%s  •  v%s", pt ? "Por " : "By ", mod.author.c_str(), mod.version.c_str());
+                ImGui::PopStyleColor();
+            }
+            ImGui::Spacing();
+            ImGui::PushTextWrapPos(360.0f * k);
+            ImGui::TextWrapped("%s", mod.description.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+        ImGui::PopID();
+
+        if (col == cols - 1 || idx + 1 == filtered.size()) ImGui::Dummy({0, row_gap - 4.0f * k});
     }
 }
 

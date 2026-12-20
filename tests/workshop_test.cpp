@@ -52,6 +52,7 @@ int main() {
           "category": "Translations",
           "description": "Texto \"teste\"\nLinha 2",
           "download_url": "https://example.com/pt-br.zip",
+          "image_url": "https://example.com/pt-br.jpg",
           "size_bytes": 2048576
         }
       ]
@@ -60,6 +61,7 @@ int main() {
     assert(mods.size() == 1);
     assert(mods[0].id == "pt-br");
     assert(mods[0].version == "1.2.0");
+    assert(mods[0].image_url == "https://example.com/pt-br.jpg");
     assert(mods[0].size_bytes == 2048576);
     assert(mods[0].description.find('\n') != std::string::npos);
 
