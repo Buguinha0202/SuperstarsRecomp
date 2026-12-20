@@ -138,6 +138,33 @@ def harness_command():
     return None
 
 
+def harness_fingerprint(harness):
+    """Content-based identity for the shader translator so moving/symlinking the install does not invalidate shaders."""
+    if not harness:
+        return ""
+    mode = "dotnet" if harness[0] == "dotnet" else "native"
+    bin_path = harness[-1]
+    if not os.path.isfile(bin_path):
+        return ""
+    h = hashlib.sha256(mode.encode() + b"\0")
+    if bin_path.lower().endswith(".dll"):
+        paths = sorted(glob.glob(os.path.join(glob.escape(os.path.dirname(bin_path)), "*.dll")))
+    else:
+        paths = [bin_path]
+    for p in paths:
+        try:
+            h.update(os.path.basename(p).encode() + b"\0")
+            with open(p, "rb") as f:
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+        except OSError:
+            return ""
+    return f"{mode}:{h.hexdigest()[:32]}"
+
+
 def pkg_signature(path, keys_path):
     st = os.stat(path)
     kst = os.stat(keys_path) if keys_path and os.path.isfile(keys_path) else None
@@ -400,7 +427,7 @@ class Setup:
             maxwell = sorted(glob.glob(os.path.join(glob.escape(TOOLS), "maxwell", "*.py")))
             harness = harness_command()
             font = system_font() or ""
-            shaders_id = h_files(maxwell, (exe_id + rom_id + " ".join(harness or [])).encode())
+            shaders_id = h_files(maxwell, (exe_id + rom_id + harness_fingerprint(harness)).encode())
             self._ids = {
                 "analysis": h_files([os.path.join(TOOLS, "nso2bin.py")], exe_id.encode()),
                 "romfs": rom_id,
