@@ -160,6 +160,8 @@ bool vk_depth_clip_control();
 bool vk_fragment_interlock();
 // VK_EXT_graphics_pipeline_library is enabled and used (nvn_pipeline.cpp; NX_GPL, nvn_vk.cpp).
 bool vk_gpl();
+// True when Vulkan 1.3 dynamicRendering and its device entrypoints (vkCmdBeginRendering/EndRendering) are active.
+bool vk_dynamic_rendering();
 // VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT works (Vulkan 1.3 pipelineCreationCacheControl).
 bool vk_pipeline_cache_control();
 // VK_EXT_robustness2 (robustBufferAccess2): out-of-bounds UBO/SSBO reads return 0 in hardware (avoids 4KB/64KB zero-padding).

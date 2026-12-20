@@ -69,6 +69,7 @@ bool dump_presented() {
 VkSemaphore g_acquired = VK_NULL_HANDLE;
 VkBool32 g_depth_clip_control = VK_FALSE;
 bool g_gpl = false, g_cache_control = false, g_fragment_interlock = false;  // vk_gpl(), vk_pipeline_cache_control(), vk_fragment_interlock()
+bool g_dynamic_rendering = false;  // vk_dynamic_rendering(): Vulkan 1.3 dynamicRendering active
 bool g_robust_buf2 = false;
 uint64_t g_robust_ubo_align = 256, g_robust_ssbo_align = 256;
 bool g_bda = false;
@@ -410,9 +411,19 @@ bool init() {
     } fport;
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
-    features.pNext = &f13;
-    f13.pNext = &f12;
-    f12.pNext = &f11;
+    const bool no_dyn_render = std::getenv("NX_NO_DYNAMIC_RENDERING") != nullptr;
+    const bool has_vk13 = props.apiVersion >= VK_API_VERSION_1_3;
+    const bool has_vk12 = props.apiVersion >= VK_API_VERSION_1_2;
+    void** feat_next = &features.pNext;
+    if (has_vk13) {
+        *feat_next = &f13;
+        feat_next = &f13.pNext;
+    }
+    if (has_vk12) {
+        *feat_next = &f12;
+        feat_next = &f12.pNext;
+    }
+    *feat_next = &f11;
     void** tail = &f11.pNext;
     if (has_extension(dext, "VK_EXT_index_type_uint8")) {
         dexts.push_back("VK_EXT_index_type_uint8");
@@ -460,6 +471,8 @@ bool init() {
     void** gpl_link = tail;
     if (gpl_ext) *tail = &fgpl, tail = &fgpl.pNext;
     p_vkGetPhysicalDeviceFeatures2(g_physical, &features);
+    const bool want_dynamic_rendering = has_vk13 && !no_dyn_render && (f13.dynamicRendering != VK_FALSE);
+    if (has_vk13 && !want_dynamic_rendering) f13.dynamicRendering = VK_FALSE;
     if (il_ext && fil.fragmentShaderPixelInterlock) {
         g_fragment_interlock = true;
         fil.fragmentShaderSampleInterlock = VK_FALSE;
@@ -534,7 +547,7 @@ bool init() {
         const bool amd = p2.properties.vendorID == 0x1002;
         const bool wanted = e ? e[0] != '0' : !amd;
         const bool forced = e && e[0] == '1';
-        g_gpl = wanted && gpl_ext && fgpl.graphicsPipelineLibrary && f13.dynamicRendering &&
+        g_gpl = wanted && gpl_ext && fgpl.graphicsPipelineLibrary && want_dynamic_rendering &&
                 (pgpl.graphicsPipelineLibraryFastLinking || forced);
         {
             char extra[64];
@@ -543,7 +556,7 @@ bool init() {
                           g_gpl ? 1 : 0, pipelined() ? 1 : 0);
             driver_desc += extra;
         }
-        g_cache_control = f13.pipelineCreationCacheControl;
+        g_cache_control = has_vk13 && f13.pipelineCreationCacheControl;
         log("nvn/vk: graphics pipeline library: extension %u, feature %u, fast linking %u, independent "
             "interpolation %u: %s; pipelineCreationCacheControl %u",
             gpl_ext ? 1u : 0u, fgpl.graphicsPipelineLibrary, pgpl.graphicsPipelineLibraryFastLinking,
@@ -656,6 +669,15 @@ bool init() {
     p_vkGetDeviceQueue(g_device, g_family, 0, &g_queue);
     {
         auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_gdpa);
+        const bool has_dyn_procs =
+            gdpa && gdpa(g_device, "vkCmdBeginRendering") != nullptr && gdpa(g_device, "vkCmdEndRendering") != nullptr;
+        g_dynamic_rendering = want_dynamic_rendering && has_dyn_procs;
+        if (!g_dynamic_rendering) {
+            g_gpl = false;
+            log("nvn/vk: dynamicRendering unavailable (Vulkan %u.%u%s): using VkRenderPass fallback",
+                VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
+                no_dyn_render ? ", NX_NO_DYNAMIC_RENDERING" : "");
+        }
 #ifdef VK_EXT_DEVICE_FAULT_EXTENSION_NAME
         p_vkGetDeviceFaultInfoEXT =
             (fault_enabled && gdpa) ? reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(gdpa(g_device, "vkGetDeviceFaultInfoEXT")) : nullptr;
@@ -934,6 +956,7 @@ uint32_t vk_queue_family() { return g_family; }
 bool vk_depth_clip_control() { return g_depth_clip_control; }
 bool vk_fragment_interlock() { return g_fragment_interlock; }
 bool vk_gpl() { return g_gpl; }
+bool vk_dynamic_rendering() { return g_dynamic_rendering; }
 bool vk_pipeline_cache_control() { return g_cache_control; }
 bool vk_robust_buffer_access2() { return g_robust_buf2; }
 uint64_t vk_robust_ubo_align() { return g_robust_ubo_align; }

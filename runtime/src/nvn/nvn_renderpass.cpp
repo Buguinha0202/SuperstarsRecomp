@@ -8,9 +8,11 @@
 // A colour slot with no image is VK_ATTACHMENT_UNUSED, so its pipeline format is UNDEFINED (unused_slot_format).
 // NX_RENDER_PASS_OBJECTS=1: on (off by default until measured).
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <vector>
 
 #include "nvn_vk.h"
@@ -23,6 +25,7 @@ namespace {
 
 // Formats, then the load operations of the colours, the depth and the stencil (0 for the compatible variant).
 using PassKey = std::array<uint32_t, 8 + 1 + 1 + 8 + 2>;
+std::mutex g_passes_lock;
 std::map<PassKey, VkRenderPass> g_passes;
 
 struct FramebufferKey {
@@ -93,6 +96,7 @@ VkRenderPass pass_for(uint32_t count, const VkFormat* colors, VkFormat depth, co
     k[8] = uint32_t(depth), k[9] = count;
     if (loads)
         for (uint32_t c = 0; c < 10; c++) k[10 + c] = loads[c];
+    std::lock_guard lk(g_passes_lock);
     auto it = g_passes.find(k);
     if (it != g_passes.end()) return it->second;
     return g_passes[k] = make_pass(k, count);
@@ -101,12 +105,15 @@ VkRenderPass pass_for(uint32_t count, const VkFormat* colors, VkFormat depth, co
 }  // namespace
 
 bool render_pass_objects() {
-    static const bool on = [] {
+    static const bool env_on = [] {
         const char* e = std::getenv("NX_RENDER_PASS_OBJECTS");
-        bool v = e && e[0] == '1';
-        if (v) log("nvn/vk: render pass and framebuffer objects instead of dynamic rendering (NX_RENDER_PASS_OBJECTS)");
-        return v;
+        return e && e[0] == '1';
     }();
+    const bool on = env_on || !vk_dynamic_rendering();
+    static std::atomic<bool> logged{false};
+    if (on && !logged.exchange(true, std::memory_order_relaxed))
+        log("nvn/vk: render pass and framebuffer objects instead of dynamic rendering (%s)",
+            env_on ? "NX_RENDER_PASS_OBJECTS" : "Vulkan 1.2 / no dynamicRendering fallback");
     return on;
 }
 

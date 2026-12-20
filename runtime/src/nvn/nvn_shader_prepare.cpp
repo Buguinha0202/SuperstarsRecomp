@@ -283,7 +283,11 @@ bool warm_graphics(const ShaderInfo* vs, const ShaderInfo* fs, const ProgramLayo
     rendering.pColorAttachmentFormats = formats.data();
 
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    ci.pNext = &rendering;
+    if (render_pass_objects()) {
+        ci.renderPass = compatible_render_pass(uint32_t(formats.size()), formats.data(), VK_FORMAT_UNDEFINED);
+    } else {
+        ci.pNext = &rendering;
+    }
     ci.stageCount = stage_count;
     ci.pStages = stages;
     ci.pVertexInputState = &vi;
