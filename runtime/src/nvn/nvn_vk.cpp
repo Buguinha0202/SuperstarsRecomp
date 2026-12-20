@@ -1288,7 +1288,7 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
         // nvnQueueFinish, pool invalidate/finalize, gpu_present) flushes and applies write-backs.
         // Set NX_FLUSH_COMPUTE=1 to restore the old per-dispatch synchronous flush for bisecting.
         static const bool flush_compute = std::getenv("NX_FLUSH_COMPUTE") != nullptr;
-        if ((flush_compute && draw_has_write_backs()) || debug_snapshots_pending() || dump_req) {
+        if ((flush_compute && draw_has_write_backs()) || debug_snapshots_pending() || dump_req || copy_has_readbacks()) {
             gpu_flush_locked(false, false);
             if (dump_req) debug_dump_requested(dump_req);
         }

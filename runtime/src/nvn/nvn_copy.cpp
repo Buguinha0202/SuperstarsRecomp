@@ -148,7 +148,7 @@ std::vector<CopyReadback> g_copy_readbacks;
 
 // Copies a pitch-linear GPU destination texture region into a host-visible readback buffer so CPU
 // readers (e.g. Eatsa Pizza's NdRender::TextureCopyRequest -> NdTexture::TgaEncode) see GPU output.
-void queue_linear_readback(VkCommandBuffer cb, const Texture& dst_tex, GpuImage& dst,
+void queue_linear_readback(VkCommandBuffer cb, const GpuImage& src, const Texture& dst_tex, GpuImage& dst,
                            const VkImageSubresourceLayers& ds, int32_t dx, int32_t dy, int32_t dz,
                            int32_t dw, int32_t dh, uint32_t dd, bool d3d) {
     if (!dst_tex.stride || !dst_tex.memory || !dst_tex.storage_size || compressed(dst.format) ||
@@ -209,9 +209,10 @@ void queue_linear_readback(VkCommandBuffer cb, const Texture& dst_tex, GpuImage&
     transition(cb, dst, VK_IMAGE_LAYOUT_GENERAL);
 
     static int logged = 0;
-    if (logged++ < 5)
-        log("nvn: copy_tex linear readback %dx%d stride %u fmt %#x -> guest %llx", dw, dh, dst_tex.stride,
-            dst_tex.format, (unsigned long long)dst_tex.memory);
+    if (logged++ < 3)
+        log("nvn: copy_tex linear readback %dx%d stride %u fmt %#x (vk %d) <- src %ux%u (vk %d rendered=%d) -> guest %llx",
+            dw, dh, dst_tex.stride, dst_tex.format, int(dst.format), src.width, src.height, int(src.format),
+            int(src.rendered), (unsigned long long)dst_tex.memory);
     g_copy_readbacks.push_back(rb);
 }
 
@@ -336,7 +337,7 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     if (same) general_barrier(cb, *dst);
     dst->rendered = true;  // GPU-written from now on
     if (Texture* dst_tex = get<Texture>(c.a[1]))
-        queue_linear_readback(cb, *dst_tex, *dst, ds, dx, dy, info.dst[2], dw, dh,
+        queue_linear_readback(cb, *src, *dst_tex, *dst, ds, dx, dy, info.dst[2], dw, dh,
                               uint32_t(std::max(info.dst[5], 1)), d3d);
 }
 
