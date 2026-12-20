@@ -41,6 +41,7 @@ int aspect_ratio();
 void set_aspect_ratio(int ratio);
 bool low_vram_profile();
 void set_low_vram_profile(bool on);
+void apply_low_performance_preset();
 bool shader_precompile();
 void set_shader_precompile(bool on);
 bool progress_cancel_requested();

@@ -48,7 +48,7 @@ struct Labels {
 
 constexpr Labels kLabels[] = {
     {"Quick Settings", "F1, Esc or Minus + Plus to close", "Video", "Audio", "Controls", "Overlay",
-     "Window / output size", "Internal resolution", "Fullscreen", "Always on top", "Game volume", "Mute audio",
+     "Window / output size", "Internal resolution", "Borderless fullscreen", "Always on top", "Game volume", "Mute audio",
      "Game language", "Restart the game to apply the language.", "Button layout",
      "A: bottom (A / Cross)     B: right (B / Circle)", "A: right (B / Circle)     B: bottom (A / Cross)",
      "Internal resolution applies after restarting the game.", "Frame rate cap", "System", "Memory cleanup threshold", "Low VRAM profile",
@@ -118,7 +118,7 @@ constexpr Labels kLabels[] = {
      "重新啟動遊戲後套用內部解析度。", "影格率上限", "系統", "記憶體清理閾值", "低顯示記憶體設定",
      "重新啟動遊戲以套用材質設定。"},
     {"Configurações Rápidas", "F1, Esc ou Menos + Mais para fechar", "Vídeo", "Áudio", "Controles", "Sobreposição",
-     "Tamanho da janela / saída", "Resolução interna", "Tela cheia", "Sempre no topo", "Volume do jogo", "Silenciar áudio",
+     "Tamanho da janela / saída", "Resolução interna", "Tela cheia sem bordas", "Sempre no topo", "Volume do jogo", "Silenciar áudio",
      "Idioma do jogo", "Reinicie o jogo para aplicar o idioma.", "Layout dos botões",
      "A: baixo (A / Cruz)     B: direita (B / Círculo)", "A: direita (B / Círculo)     B: baixo (A / Cruz)",
      "A resolução interna aplica após reiniciar o jogo.", "Limite de FPS", "Sistema", "Limite de limpeza de memória", "Perfil pouca VRAM",
@@ -223,7 +223,7 @@ constexpr const char* vsync = "How frames reach the screen. On: waits for the di
                               "waits unless a frame is late. Off: at once (can tear).";
 constexpr const char* frame_cap = "Maximum frame rate. 30, 60, 90, 120, 144 and 240 FPS are available. Higher caps need a "
                                   "display and PC that can sustain them; the game simulation remains at normal speed.";
-constexpr const char* fullscreen = "Fill the whole screen. F11 also switches it.";
+constexpr const char* fullscreen = "Fill the whole screen using borderless fullscreen (instant Alt+Tab). F11 also switches it.";
 constexpr const char* topmost = "Keep the game window above other windows. Not available on Wayland.";
 constexpr const char* volume = "The game's volume.";
 constexpr const char* mute = "Silence the game without changing its volume.";
@@ -264,7 +264,7 @@ const char* translated_desc(const char* text, int lang) {
         if (text == desc::internal) return "Resolução interna de renderização. Valores maiores ficam mais nítidos, mas exigem mais GPU. Aplica ao reiniciar.";
         if (text == desc::vsync) return "Controla como os quadros chegam à tela. Ligado: espera o monitor (sem tearing). Rápido: quadro mais novo por atualização.";
         if (text == desc::frame_cap) return "Taxa máxima de quadros. Taxas altas exigem monitor e PC capazes de sustentá-las.";
-        if (text == desc::fullscreen) return "Alterna tela cheia. F11 também alterna.";
+        if (text == desc::fullscreen) return "Alterna tela cheia sem bordas (Alt+Tab instantâneo). F11 também alterna.";
         if (text == desc::topmost) return "Mantém a janela do jogo acima de outras janelas. Indisponível no Wayland.";
         if (text == desc::volume) return "Volume geral do áudio do jogo.";
         if (text == desc::mute) return "Silencia o som sem alterar o volume configurado.";

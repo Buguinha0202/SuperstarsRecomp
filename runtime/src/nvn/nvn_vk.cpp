@@ -1505,6 +1505,13 @@ uint64_t gpu_vram_bytes() {
     return total;
 }
 
+bool gpu_is_integrated() {
+    if (!g_physical) return false;
+    VkPhysicalDeviceProperties props{};
+    p_vkGetPhysicalDeviceProperties(g_physical, &props);
+    return props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+}
+
 bool g_fg_has_crop = false;
 int32_t g_fg_crop[4] = {};
 

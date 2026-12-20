@@ -482,6 +482,18 @@ void set_low_vram_profile(bool on) {
     settings_changed(true);
 }
 
+void apply_low_performance_preset() {
+    g_settings.internal_resolution = 1;  // 720p
+    g_settings.upscaler = 1;             // FSR 1
+    g_settings.fsr_sharpness = 75;       // 125%
+    g_settings.antialiasing = 0;         // Off
+    g_settings.anisotropy = 4;           // 4x
+    g_settings.texture_lod_bias = 0;     // Default
+    g_settings.shadow_scale = 1;         // 1x
+    g_settings.low_vram_profile = true;
+    settings_changed(true);
+}
+
 bool shader_precompile() { return g_settings.shader_precompile; }
 
 void set_shader_precompile(bool on) {

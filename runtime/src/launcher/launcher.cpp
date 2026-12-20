@@ -2070,13 +2070,16 @@ void low_vram_warning_dialog(float w, float h, float k) {
 
     static bool checked = false;
     static bool should_open = false;
+    static bool is_igpu = false;
     const fs::path marker = u8(plat::data_root()) / "low_vram_prompt_seen";
     if (!checked) {
         const uint64_t vram = nvn::gpu_vram_bytes();
-        if (vram > 0) {
+        const bool igpu = nvn::gpu_is_integrated();
+        if (vram > 0 || igpu) {
             checked = true;
+            is_igpu = igpu;
             constexpr uint64_t kSixGiB = 6ull * 1024ull * 1024ull * 1024ull;
-            if (vram < kSixGiB && !overlay::low_vram_profile() && !file(marker)) should_open = true;
+            if ((igpu || vram < kSixGiB) && !overlay::low_vram_profile() && !file(marker)) should_open = true;
         }
     }
     if (should_open) {
@@ -2086,6 +2089,15 @@ void low_vram_warning_dialog(float w, float h, float k) {
 
     const int lang = std::clamp(overlay::menu_language(), 0, 13);
     const LowVramText& t = kLowVramText[lang];
+    const bool pt = (lang == 13);
+    const char* title = is_igpu ? (pt ? "GPU integrada detectada" : "Integrated GPU Detected") : t.title;
+    const char* body = is_igpu
+        ? (pt ? "Detectamos uma GPU integrada. Opções pesadas como FSR 3 ou AF 16x podem causar lentidão severa. "
+                "Recomendamos aplicar o preset Low (Performance) — 720p, FSR 1, AF 4x e modo Pouca VRAM."
+              : "An integrated GPU was detected. Heavy options like FSR 3 or 16x AF can cause severe slowdowns. "
+                "Applying the Low (Performance) preset (720p, FSR 1, 4x AF, and Low VRAM) is recommended.")
+        : t.body;
+    const char* activate = is_igpu ? (pt ? "Aplicar Low (Performance)" : "Apply Low (Performance)") : t.activate;
     const ui::Theme& th = ui::theme();
     ImGui::SetNextWindowPos({w * 0.5f, h * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
     ImGui::SetNextWindowSize({std::min(w * 0.85f, 660 * k), 0}, ImGuiCond_Always);
@@ -2107,14 +2119,14 @@ void low_vram_warning_dialog(float w, float h, float k) {
         ImGui::PushFont(ui::title());
         ImGui::SetWindowFontScale(0.62f);
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.warn));
-        ImGui::TextUnformatted(t.title);
+        ImGui::TextUnformatted(title);
         ImGui::PopStyleColor();
         ImGui::SetWindowFontScale(1.0f);
         ImGui::PopFont();
         ImGui::Dummy({0, 8 * k});
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text));
         ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - 28 * k);
-        ImGui::TextUnformatted(t.body);
+        ImGui::TextUnformatted(body);
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
         ImGui::Dummy({0, 18 * k});
@@ -2122,8 +2134,9 @@ void low_vram_warning_dialog(float w, float h, float k) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.accent));
-        if (ImGui::Button(t.activate, {0, 44 * k})) {
-            overlay::set_low_vram_profile(true);
+        if (ImGui::Button(activate, {0, 44 * k})) {
+            if (is_igpu) overlay::apply_low_performance_preset();
+            else overlay::set_low_vram_profile(true);
             mark_seen();
             ImGui::CloseCurrentPopup();
         }
