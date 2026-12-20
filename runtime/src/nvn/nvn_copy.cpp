@@ -129,6 +129,92 @@ void widen_r11g11b10_copy(const uint8_t* src, uint8_t* dst, uint64_t texels) {
 
 uint64_t g_same_image = 0, g_same_overlap = 0;
 
+struct CopyReadback {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    uint8_t* mapped = nullptr;
+    uint8_t* dst_base = nullptr;
+    uint64_t dst_storage_size = 0;
+    uint64_t dst_stride = 0;
+    uint64_t dst_slice_stride = 0;
+    uint64_t dx_bytes = 0;
+    uint64_t tight_row = 0;
+    uint32_t dy = 0;
+    uint32_t rows = 0;
+    uint32_t base_layer = 0;
+    uint32_t layers = 0;
+};
+std::vector<CopyReadback> g_copy_readbacks;
+
+// Copies a pitch-linear GPU destination texture region into a host-visible readback buffer so CPU
+// readers (e.g. Eatsa Pizza's NdRender::TextureCopyRequest -> NdTexture::TgaEncode) see GPU output.
+void queue_linear_readback(VkCommandBuffer cb, const Texture& dst_tex, GpuImage& dst,
+                           const VkImageSubresourceLayers& ds, int32_t dx, int32_t dy, int32_t dz,
+                           int32_t dw, int32_t dh, uint32_t dd, bool d3d) {
+    if (!dst_tex.stride || !dst_tex.memory || !dst_tex.storage_size || compressed(dst.format) ||
+        dst.aspect != VK_IMAGE_ASPECT_COLOR_BIT || dst.render_scale != 1.0f || dst.uw || ds.mipLevel != 0 ||
+        dx < 0 || dy < 0 || dz < 0 || dw <= 0 || dh <= 0)
+        return;
+    uint32_t bw = 1, bh = 1, nvn_bpb = 0;
+    format_block(dst_tex.format, bw, bh, nvn_bpb);
+    const uint32_t bpp = vk_block_bytes(dst.format);
+    if (!bpp || bw != 1 || bh != 1 || bpp != nvn_bpb) return;
+    const uint32_t slices = d3d ? std::max(1u, dd) : ds.layerCount;
+    const uint64_t tight_row = uint64_t(dw) * bpp;
+    const uint64_t total_bytes = tight_row * uint64_t(dh) * slices;
+    if (!total_bytes || total_bytes > (64ull << 20) || dst_tex.stride < tight_row) return;
+
+    VkDevice d = vk_device();
+    CopyReadback rb;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = total_bytes;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (p_vkCreateBuffer(d, &bi, nullptr, &rb.buffer) != VK_SUCCESS) return;
+    VkMemoryRequirements req{};
+    p_vkGetBufferMemoryRequirements(d, rb.buffer, &req);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex =
+        memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    void* ptr = nullptr;
+    if (p_vkAllocateMemory(d, &ai, nullptr, &rb.memory) != VK_SUCCESS ||
+        p_vkBindBufferMemory(d, rb.buffer, rb.memory, 0) != VK_SUCCESS ||
+        p_vkMapMemory(d, rb.memory, 0, VK_WHOLE_SIZE, 0, &ptr) != VK_SUCCESS || !ptr) {
+        if (rb.buffer) p_vkDestroyBuffer(d, rb.buffer, nullptr);
+        if (rb.memory) p_vkFreeMemory(d, rb.memory, nullptr);
+        return;
+    }
+
+    rb.mapped = static_cast<uint8_t*>(ptr);
+    rb.dst_base = reinterpret_cast<uint8_t*>(dst_tex.memory);
+    rb.dst_storage_size = dst_tex.storage_size;
+    rb.dst_stride = dst_tex.stride;
+    rb.dst_slice_stride = uint64_t(dst_tex.stride) * dst.height;
+    rb.dx_bytes = uint64_t(dx) * bpp;
+    rb.tight_row = tight_row;
+    rb.dy = uint32_t(dy);
+    rb.rows = uint32_t(dh);
+    rb.base_layer = d3d ? uint32_t(dz) : ds.baseArrayLayer;
+    rb.layers = slices;
+
+    transition(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy bic{};
+    bic.bufferOffset = 0;
+    bic.bufferRowLength = 0;
+    bic.bufferImageHeight = 0;
+    bic.imageSubresource = ds;
+    bic.imageOffset = {dx, dy, d3d ? dz : 0};
+    bic.imageExtent = {uint32_t(dw), uint32_t(dh), d3d ? slices : 1u};
+    p_vkCmdCopyImageToBuffer(cb, dst.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rb.buffer, 1, &bic);
+    transition(cb, dst, VK_IMAGE_LAYOUT_GENERAL);
+
+    static int logged = 0;
+    if (logged++ < 5)
+        log("nvn: copy_tex linear readback %dx%d stride %u fmt %#x -> guest %llx", dw, dh, dst_tex.stride,
+            dst_tex.format, (unsigned long long)dst_tex.memory);
+    g_copy_readbacks.push_back(rb);
+}
+
 }  // namespace
 
 void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
@@ -249,6 +335,9 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     }
     if (same) general_barrier(cb, *dst);
     dst->rendered = true;  // GPU-written from now on
+    if (Texture* dst_tex = get<Texture>(c.a[1]))
+        queue_linear_readback(cb, *dst_tex, *dst, ds, dx, dy, info.dst[2], dw, dh,
+                              uint32_t(std::max(info.dst[5], 1)), d3d);
 }
 
 namespace {
@@ -317,6 +406,28 @@ uint64_t g_copy_image_stride = 0;
 
 void copy_set_row_stride(uint64_t stride) { g_copy_row_stride = stride; }
 void copy_set_image_stride(uint64_t stride) { g_copy_image_stride = stride; }
+bool copy_has_readbacks() { return !g_copy_readbacks.empty(); }
+
+void copy_apply_readbacks() {
+    if (g_copy_readbacks.empty()) return;
+    VkDevice d = vk_device();
+    for (CopyReadback& rb : g_copy_readbacks) {
+        for (uint32_t s = 0; s < rb.layers; ++s) {
+            for (uint32_t r = 0; r < rb.rows; ++r) {
+                const uint64_t dst_off = uint64_t(rb.base_layer + s) * rb.dst_slice_stride +
+                                         uint64_t(rb.dy + r) * rb.dst_stride + rb.dx_bytes;
+                if (dst_off <= rb.dst_storage_size && rb.tight_row <= rb.dst_storage_size - dst_off) {
+                    const uint64_t src_off = (uint64_t(s) * rb.rows + r) * rb.tight_row;
+                    std::memcpy(rb.dst_base + dst_off, rb.mapped + src_off, size_t(rb.tight_row));
+                }
+            }
+        }
+        p_vkUnmapMemory(d, rb.memory);
+        p_vkDestroyBuffer(d, rb.buffer, nullptr);
+        p_vkFreeMemory(d, rb.memory, nullptr);
+    }
+    g_copy_readbacks.clear();
+}
 
 void replay_clear_texture(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     if (c.blob >= list.blobs.size() || list.blobs[c.blob].size() != sizeof(ClearTexInfo)) return;

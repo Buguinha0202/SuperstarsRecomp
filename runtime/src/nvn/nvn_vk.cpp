@@ -1199,7 +1199,10 @@ void gpu_flush_locked(bool wait, bool account_timing = true) {
     draw_end_rendering(g_cb);
     g_timing.submits++;
     g_timing.upload_bytes += frame_upload_used();
-    frame_submit(VK_NULL_HANDLE, VK_NULL_HANDLE, draw_take_write_backs(), debug_snapshots_pending() || wait);
+    const bool has_copy_readbacks = copy_has_readbacks();
+    frame_submit(VK_NULL_HANDLE, VK_NULL_HANDLE, draw_take_write_backs(),
+                 debug_snapshots_pending() || wait || has_copy_readbacks);
+    if (has_copy_readbacks) copy_apply_readbacks();
     draw_end_submit();
     if (account_timing) {
         const FrameTimes f2 = frame_times();
@@ -1325,11 +1328,13 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
     g_timing.replay_ns += plat::monotonic_ns() - t0 - (f1.encode_ns - f0.encode_ns) - (f1.fence_ns - f0.fence_ns);
     g_timing.upload_bytes += async ? frame_upload_used() : g_upload_used;
     gpu_profile_mark(g_cb, "end");
+    const bool has_copy_readbacks = copy_has_readbacks();
     if (async)  // the profile, zero-draw queries and snapshots read this submit's results right below: waited for
         frame_submit(VK_NULL_HANDLE, VK_NULL_HANDLE, draw_take_write_backs(),
-                     gpu_profile_on() || zero_draws_on() || debug_snapshots_pending());
+                     gpu_profile_on() || zero_draws_on() || debug_snapshots_pending() || has_copy_readbacks);
     else
         end_and_wait(VK_NULL_HANDLE, VK_NULL_HANDLE);
+    if (has_copy_readbacks) copy_apply_readbacks();
     draw_end_submit();  // not waited for: snapshots only (the write-backs went with the submit)
     gpu_profile_collect(), zero_draws_collect();
     debug_dump_requested(draw_take_dump_request());  // reads back in a submit of its own, which it waits for

@@ -405,6 +405,8 @@ void replay_clear_texture(VkCommandBuffer cb, const Cmd& c, const CmdList& list)
 void replay_copy_buf_to_tex(VkCommandBuffer cb, const Cmd& c, const CmdList& list);
 void copy_set_row_stride(uint64_t stride);
 void copy_set_image_stride(uint64_t stride);
+bool copy_has_readbacks();
+void copy_apply_readbacks();
 void forget_image_views(const GpuImage& img);
 // nvn_debug.cpp: NX_SNAP_DRAWS mid-frame snapshots of colour target 0.
 bool debug_snap_wanted(uint64_t draw);
