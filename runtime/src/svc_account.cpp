@@ -6,6 +6,8 @@
 #include "hle_net.h"
 #include "nextendo_client.h"
 
+#include <nx/runtime.h>
+
 #include <algorithm>
 #include <fstream>
 #include <filesystem>
@@ -185,6 +187,48 @@ void account(Service& s) {
 ServiceRegistrar r_acc_u0("acc:u0", [] { auto s = std::make_shared<Service>("acc:u0"); account(*s); return s; });
 ServiceRegistrar r_acc_u1("acc:u1", [] { auto s = std::make_shared<Service>("acc:u1"); account(*s); return s; });
 
+void hle_show_user_selector(CPU& c) {
+    const uint64_t out_ptr = c.x[0];
+    const uint64_t settings_ptr = c.x[1];
+    const auto& u = user();
+    bool excluded = false;
+    bool additional_select = false;
+    if (settings_ptr != 0) {
+        for (int i = 0; i < 8; ++i) {
+            if (ld<uint64_t>(settings_ptr + uint64_t(i) * 16) == u.lo &&
+                ld<uint64_t>(settings_ptr + uint64_t(i) * 16 + 8) == u.hi) {
+                excluded = true;
+                break;
+            }
+        }
+        additional_select = ld<uint8_t>(settings_ptr + 0x83) != 0;
+    }
+    if (excluded || additional_select) {
+        if (out_ptr != 0) {
+            st<uint64_t>(out_ptr, 0);
+            st<uint64_t>(out_ptr + 8, 0);
+        }
+        log("acc: ShowUserSelector -> ResultCancelledByUser (excluded=%d additional=%d)",
+            int(excluded), int(additional_select));
+        c.x[0] = 0x27Cu;  // nn::account::ResultCancelledByUser
+        return;
+    }
+    if (out_ptr != 0) {
+        st<uint64_t>(out_ptr, u.lo);
+        st<uint64_t>(out_ptr + 8, u.hi);
+    }
+    log("acc: ShowUserSelector -> selected active profile");
+    c.x[0] = 0u;  // ResultSuccess
+}
+
+void hle_show_user_creator(CPU& c) {
+    log("acc: ShowUserCreator -> ResultCancelledByUser");
+    c.x[0] = 0x27Cu;  // nn::account::ResultCancelledByUser
+}
+
 }  // namespace
+
+NX_HLE("_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE", hle_show_user_selector);
+NX_HLE("_ZN2nn7account15ShowUserCreatorEv", hle_show_user_creator);
 
 }  // namespace nx
