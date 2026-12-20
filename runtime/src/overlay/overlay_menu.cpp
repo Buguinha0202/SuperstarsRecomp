@@ -1354,8 +1354,12 @@ void video(MenuContext& c, const Labels& l) {
     if (rows::integer(kCommon[lang][4], &sharp, 0, 200, 5, 200 - kDefaults.fsr_sharpness, "%d%%", translated_desc(desc::sharpness, lang)))
         s.fsr_sharpness = 200 - sharp, settings_changed(true);
     rows::indent(-1);
+    const bool aa_bypassed = (s.upscaler == 4 || s.upscaler == 5);
+    if (aa_bypassed) rows::disable_next();
+    std::string aa_desc = translated_desc(desc::antialiasing, lang);
+    if (aa_bypassed) aa_desc += "\n\nBypassed automatically while FSR 3 / DLSS is active.";
     const char* aa[] = {"Off", "FXAA", "SMAA"};
-    if (rows::choice(kCommon[lang][5], &s.antialiasing, aa, 3, kDefaults.antialiasing, translated_desc(desc::antialiasing, lang)))
+    if (rows::choice(kCommon[lang][5], &s.antialiasing, aa, 3, kDefaults.antialiasing, aa_desc.c_str()))
         settings_changed(true);
     const char* af_names[] = {"Game default", "2x", "4x", "8x", "16x"};
     const int af_levels[] = {0, 2, 4, 8, 16};

@@ -71,6 +71,7 @@ VkQueue vk_queue();
 void set_fsr(bool on, float sharpness_stops);
 void set_upscaler(int mode, float sharpness_stops);
 bool fsr_active();
+bool fsr_temporal_active();
 // Upscales `src` into swapchain image `dst` (left in TRANSFER_DST_OPTIMAL) when FSR is on and `src` is smaller than
 // `extent`; false otherwise (the caller blits).
 bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D extent, const int32_t* crop,

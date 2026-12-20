@@ -1692,8 +1692,13 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     }
     // FXAA / SMAA 1x first when on (nvn_fxaa.cpp): runs before both the present pass and upscaling so anti-aliasing
     // works consistently across Bilinear, FSR 1, NIS, CAS, and 4-tap supersampling downsampling.
-    if (src) gpu_checkpoint(g_cb, "present_fxaa");
-    GpuImage* in = src ? fxaa_record(g_cb, *src) : nullptr;
+    // Skip spatial post-AA (FXAA/SMAA) when temporal upscaling/AA (FSR 3 / DLSS) will process `src`,
+    // avoiding pre-blurred edges and an unnecessary compute pass.
+    const bool skip_spatial_aa = src && fsr_temporal_active() && !hdr_dst && !present_pass_wanted() &&
+                                 src->width <= g_sc_extent.width && src->height <= g_sc_extent.height &&
+                                 (temporal_dlss_available() || temporal_fsr3_available());
+    if (src && !skip_spatial_aa) gpu_checkpoint(g_cb, "present_fxaa");
+    GpuImage* in = (src && !skip_spatial_aa) ? fxaa_record(g_cb, *src) : nullptr;
     if (!in) in = src;
     // 2x Async GPU Optical-Flow Frame Generation (Lossless-Scaling style 1-frame ring):
     // Capture real frame N into the 3-slot ring and present real frame N-1 immediately with zero sleep on the game

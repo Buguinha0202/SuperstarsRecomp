@@ -888,9 +888,15 @@ bool temporal_upscale_record(VkCommandBuffer cb, int mode, float sharpness_stops
     p_vkCmdBlitImage(cb, out_img->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
 
-    static int last_logged = -1;
-    if (last_logged != mode) {
-        last_logged = mode;
+    static int last_logged_mode = -1;
+    static uint32_t last_logged_sw = 0, last_logged_sh = 0, last_logged_ew = 0, last_logged_eh = 0;
+    if (last_logged_mode != mode || last_logged_sw != src.width || last_logged_sh != src.height ||
+        last_logged_ew != extent.width || last_logged_eh != extent.height) {
+        last_logged_mode = mode;
+        last_logged_sw = src.width;
+        last_logged_sh = src.height;
+        last_logged_ew = extent.width;
+        last_logged_eh = extent.height;
         const bool is_1to1 = (src.width == fit.width && src.height == fit.height);
         log("nvn/temporal: %s (%s) %ux%u -> %ux%u",
             used_dlss ? "NVIDIA DLSS/DLAA" : "FSR 3 / Temporal AA",

@@ -249,6 +249,11 @@ static int active_mode() { return forced() >= 0 ? forced() : g_mode.load(); }
 
 bool fsr_active() { return active_mode() != 0; }
 
+bool fsr_temporal_active() {
+    const int m = active_mode();
+    return m == 4 || m == 5;
+}
+
 bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D extent, const int32_t* crop,
                 bool allow_temporal) {
     int mode = active_mode();
