@@ -1977,17 +1977,25 @@ void page_mods() {
     const ui::Theme& th = ui::theme();
     const float k = ImGui::GetIO().FontGlobalScale > 0.0f ? ImGui::GetIO().FontGlobalScale : 1.0f;
 
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    const float tab_w = std::max(140.0f * k, avail_w * 0.5f - 6.0f * k);
     auto draw_tab_btn = [&](const char* label, int idx) {
         const bool active = (mods_tab == idx);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * k);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, active ? 0.0f : 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(th.text_off));
         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(active ? th.accent : th.panel));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(active ? th.accent2 : th.card));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.accent));
-        if (ImGui::Button(label, {140.0f * k, 32.0f * k})) mods_tab = idx;
-        ImGui::PopStyleColor(3);
+        if (ImGui::Button(label, {tab_w, 42.0f * k})) mods_tab = idx;
+        ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar(2);
     };
     draw_tab_btn(pt ? "Instalados" : "Installed", 0);
-    ImGui::SameLine(0, 8.0f * k);
+    ImGui::SameLine(0, 12.0f * k);
     draw_tab_btn("Workshop", 1);
+    ImGui::Spacing();
+    ImGui::Separator();
     ImGui::Spacing();
 
     if (mods_tab == 1) {
@@ -2028,6 +2036,12 @@ void page_mods() {
         ImGui::PopStyleColor();
     }
     rows::section(lt(LtFolder));
+    if (rows::action(pt ? "Explorar Workshop" : "Browse Workshop", "",
+                     pt ? "Abrir o catálogo online de mods (Workshop)."
+                        : "Open the online curated mods catalog (Workshop).",
+                     true)) {
+        mods_tab = 1;
+    }
     if (rows::action(pt ? "Instalar mod (.zip)..." : "Install mod (.zip)...", "",
                      pt ? "Escolhe um arquivo .zip local contendo uma pasta romfs/ e instala automaticamente."
                         : "Pick a local .zip archive containing a romfs/ folder and install it automatically.",
@@ -3073,8 +3087,9 @@ void mps_screen(float w, float h) {
         }
         if (foc) g->mps_home_focus_idx = 2;
 
-        const char* prof_badge = g->mps_active_profile.empty() ? "Player 1" : g->mps_active_profile.c_str();
-        if (mps_hero_button("mods", "Profiles & Mods", prof_badge, IconProfiles, btn_w, 54 * k, k, false,
+        const std::string prof_badge =
+            (g->mps_active_profile.empty() ? std::string("Player 1") : g->mps_active_profile) + " · Workshop";
+        if (mps_hero_button("mods", "Profiles & Mods", prof_badge.c_str(), IconProfiles, btn_w, 54 * k, k, false,
                             want_focus && g->mps_home_focus_idx == 3, foc)) {
             g->mps_home_focus_idx = 3;
             g->mps_view = 2;

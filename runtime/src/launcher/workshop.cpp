@@ -923,7 +923,15 @@ void refresh_catalog() {
                 s.catalog = std::move(parsed);
                 s.status = s.catalog.empty() ? "" : ("Catalog updated (" + std::to_string(s.catalog.size()) + " mods).");
             } else {
-                s.status = err;
+                if (err.find("HTTP 404") != std::string::npos) {
+                    const bool pt = (overlay::menu_language() == 13);
+                    s.status = pt ? "O catálogo online (mods-catalog.json) ainda não foi publicado no GitHub. "
+                                    "Você já pode instalar mods locais (.zip) pela aba \"Instalados\"."
+                                  : "The online catalog (mods-catalog.json) is not published on GitHub yet. "
+                                    "You can install local .zip mods from the \"Installed\" tab right now.";
+                } else {
+                    s.status = err;
+                }
             }
             s.progress.store(0.0f, std::memory_order_relaxed);
         }
