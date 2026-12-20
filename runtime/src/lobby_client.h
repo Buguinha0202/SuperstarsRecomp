@@ -25,6 +25,8 @@ struct LobbyStatus {
     std::string room_code;
     std::string server_host;
     uint16_t server_port = 49153;
+    int relay_ping_ms = -1;  // -1 unknown, -2 unreachable, >= 0 RTT in ms
+    bool relay_ping_testing = false;
     std::string last_error;
 };
 
@@ -51,6 +53,7 @@ bool scan_public_ldn(std::vector<std::pair<std::string, std::vector<uint8_t>>>& 
 
 LobbyStatus status();
 bool active();
+void probe_relay_ping(bool force = false);
 
 // Virtual 10.114.0.x subnet helpers (network byte order).
 uint32_t slot_to_virtual_ip_be(int slot);

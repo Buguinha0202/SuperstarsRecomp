@@ -163,6 +163,12 @@ struct State {
     std::atomic<bool> worker_run{false};
     std::thread worker;
     uint16_t next_seq = 1;
+    uint16_t ka_ping_seq = 0;
+    std::chrono::steady_clock::time_point ka_ping_sent{};
+    int relay_ping_ms = -1;
+    std::atomic<bool> ping_probe_busy{false};
+    std::atomic<uint64_t> ping_generation{0};
+    std::chrono::steady_clock::time_point last_ping_probe{};
 
     // Pending RPC reply
     uint16_t rpc_expect_seq = 0;
@@ -341,6 +347,8 @@ void worker_loop() {
                 send_ka = true;
                 code_copy = g_st.room_code;
                 ka_seq = g_st.next_seq++;
+                g_st.ka_ping_seq = ka_seq;
+                g_st.ka_ping_sent = now;
             }
             if (g_st.in_room && now - last_p2p >= std::chrono::seconds(2)) {
                 last_p2p = now;
@@ -488,6 +496,11 @@ void worker_loop() {
             } else {
                 g_st.players = body[0];
                 g_st.max_players = body[1];
+                if (h.seq == g_st.ka_ping_seq && g_st.ka_ping_sent.time_since_epoch().count() != 0) {
+                    const int rtt = int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - g_st.ka_ping_sent).count());
+                    g_st.relay_ping_ms = std::clamp(rtt, 1, 9999);
+                }
             }
         } else if (h.type == kRoomJoined || h.type == kRoomList) {
             std::lock_guard lk(g_st.mu);
@@ -622,6 +635,9 @@ void set_server(const std::string& host, uint16_t port) {
     g_st.srv_env_loaded = true;
     g_st.srv_host = host.empty() ? "77.113.253.141" : host;
     g_st.srv_port = port ? port : kDefaultPort;
+    g_st.ping_generation.fetch_add(1, std::memory_order_relaxed);
+    g_st.relay_ping_ms = -1;
+    g_st.last_ping_probe = {};
     g_st.last_error.clear();
 }
 
@@ -870,8 +886,78 @@ LobbyStatus status() {
     st.room_code = g_st.room_code;
     st.server_host = g_st.srv_host;
     st.server_port = g_st.srv_port;
+    st.relay_ping_ms = g_st.relay_ping_ms;
+    st.relay_ping_testing = g_st.ping_probe_busy.load(std::memory_order_relaxed);
     st.last_error = g_st.last_error;
     return st;
+}
+
+void probe_relay_ping(bool force) {
+    std::string host;
+    uint16_t port = kDefaultPort;
+    uint64_t gen = 0;
+    uint16_t seq = 0;
+    {
+        std::lock_guard lk(g_st.mu);
+        g_st.init_env_locked();
+        const auto now = std::chrono::steady_clock::now();
+        if (!force && g_st.relay_ping_ms >= 0 && now - g_st.last_ping_probe < std::chrono::seconds(5)) return;
+        bool expected = false;
+        if (!g_st.ping_probe_busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+        host = g_st.srv_host;
+        port = g_st.srv_port;
+        gen = g_st.ping_generation.load(std::memory_order_relaxed);
+        seq = g_st.next_seq++;
+        g_st.last_ping_probe = now;
+    }
+
+    std::thread([host, port, gen, seq]() {
+        int rtt = -2;
+        sockaddr_in srv{};
+        if (resolve_server(host, port, srv)) {
+            SockFd s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            if (s != kBadSock) {
+#if defined(_WIN32)
+                DWORD tv = 1200;
+                ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+#else
+                timeval tv{1, 200000};
+                ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+                uint8_t pkt[sizeof(Header) + 8]{};
+                Header h{kMagic, kKeepalive, 0, seq};
+                std::memcpy(pkt, &h, sizeof(h));
+                const auto t0 = std::chrono::steady_clock::now();
+                if (::sendto(s, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                             reinterpret_cast<const sockaddr*>(&srv), sizeof(srv)) == int(sizeof(pkt))) {
+                    uint8_t resp[256];
+                    for (int attempt = 0; attempt < 4; ++attempt) {
+                        sockaddr_in from{};
+                        socklen_t flen = sizeof(from);
+                        const int n = ::recvfrom(s, reinterpret_cast<char*>(resp), sizeof(resp), 0,
+                                                 reinterpret_cast<sockaddr*>(&from), &flen);
+                        if (n < int(sizeof(Header))) break;
+                        Header rh{};
+                        std::memcpy(&rh, resp, sizeof(rh));
+                        if (rh.magic == kMagic && rh.type == kKeepaliveAck && rh.seq == seq) {
+                            const int ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0).count());
+                            rtt = std::clamp(ms, 1, 9999);
+                            break;
+                        }
+                    }
+                }
+                close_sock(s);
+            }
+        }
+        {
+            std::lock_guard lk(g_st.mu);
+            if (g_st.ping_generation.load(std::memory_order_relaxed) == gen) {
+                g_st.relay_ping_ms = rtt;
+            }
+        }
+        g_st.ping_probe_busy.store(false, std::memory_order_release);
+    }).detach();
 }
 
 bool active() {

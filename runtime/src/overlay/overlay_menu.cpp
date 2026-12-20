@@ -2242,15 +2242,43 @@ void online_tab(MenuContext& c) {
             ui::notify("Relay server reset to default.");
         }
         const nx::lobby::LobbyStatus cur_lob = server_updated ? nx::lobby::status() : lob;
+        if (server_updated) {
+            nx::lobby::probe_relay_ping(true);
+        } else if (cur_lob.relay_ping_ms == -1 && !cur_lob.relay_ping_testing) {
+            nx::lobby::probe_relay_ping(false);
+        }
         char srv_info[128];
         std::snprintf(srv_info, sizeof srv_info, "%s:%u", cur_lob.server_host.c_str(), unsigned(cur_lob.server_port));
         rows::action("Active server", srv_info,
                      "In-game Online Play connects here; leave empty or press Reset for the default server.", true);
+        char ping_val[96];
+        if (cur_lob.relay_ping_testing && cur_lob.relay_ping_ms < 0) {
+            std::snprintf(ping_val, sizeof ping_val, "Testing...");
+        } else if (cur_lob.relay_ping_ms >= 0) {
+            const char* quality = cur_lob.relay_ping_ms < 80 ? "Good" : cur_lob.relay_ping_ms < 160 ? "Fair" : "High";
+            std::snprintf(ping_val, sizeof ping_val, "%d ms (%s)%s", cur_lob.relay_ping_ms, quality,
+                          cur_lob.relay_ping_testing ? "..." : "");
+        } else if (cur_lob.relay_ping_ms == -2) {
+            std::snprintf(ping_val, sizeof ping_val, "Unreachable (click to retry)");
+        } else {
+            std::snprintf(ping_val, sizeof ping_val, "Click to test");
+        }
+        if (rows::action("Relay latency", ping_val,
+                         "Round-trip ping to the active Relay Server (auto-updated in-room). Click to retest.", true)) {
+            nx::lobby::probe_relay_ping(true);
+            ui::notify("Testing relay latency...");
+        }
         if (cur_lob.in_room) {
             char rstat[96];
             std::snprintf(rstat, sizeof rstat, "%s (%s, %d/%d)", cur_lob.room_code.c_str(),
                           cur_lob.is_host ? "Host" : "Guest", cur_lob.players, cur_lob.max_players);
-            rows::action("Active session", rstat, "Automatically managed while hosting or joined in-game.", true);
+            if (rows::action("Room code (click to copy)", rstat,
+                             "Share this code with friends so they can join your room. Click to copy.", true)) {
+                if (!cur_lob.room_code.empty()) {
+                    ImGui::SetClipboardText(cur_lob.room_code.c_str());
+                    ui::notify("Room code copied to clipboard!");
+                }
+            }
         }
     } else {
         rows::section("Private IP / VPN");
