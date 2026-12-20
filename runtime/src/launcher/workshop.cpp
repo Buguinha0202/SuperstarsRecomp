@@ -861,7 +861,7 @@ fs::path mods_dir_path() { return u8(plat::data_root()) / "mods"; }
 fs::path thumb_cache_dir() { return mods_dir_path() / ".cache"; }
 
 fs::path thumb_file_for(const std::string& id) {
-    return thumb_cache_dir() / u8(id + ".img");
+    return thumb_cache_dir() / u8(id + "_530.img");
 }
 
 void start_thumb_downloads(std::vector<CatalogMod> mods) {
@@ -952,10 +952,11 @@ void pump_thumb_uploads(const std::vector<CatalogMod>& mods) {
 }
 
 void draw_thumb_cover(ImDrawList* dl, const ThumbTex* tex, ImVec2 p0, ImVec2 p1, float rounding,
-                      const overlay::ui::Theme& th) {
+                      const overlay::ui::Theme& th, ImDrawFlags corners = ImDrawFlags_RoundCornersAll,
+                      bool draw_border = true) {
     const float fw = p1.x - p0.x;
     const float fh = p1.y - p0.y;
-    dl->AddRectFilled(p0, p1, overlay::ui::fade(th.panel, 0.95f), rounding);
+    dl->AddRectFilled(p0, p1, overlay::ui::fade(th.panel, 0.95f), rounding, corners);
     if (tex && tex->tex_id && tex->w > 0 && tex->h > 0) {
         const float img_aspect = float(tex->w) / float(tex->h);
         const float box_aspect = fw / std::max(1.0f, fh);
@@ -969,13 +970,14 @@ void draw_thumb_cover(ImDrawList* dl, const ThumbTex* tex, ImVec2 p0, ImVec2 p1,
             uv0.y = (1.0f - keep) * 0.5f;
             uv1.y = 1.0f - uv0.y;
         }
-        dl->AddImageRounded((ImTextureID)(uintptr_t)tex->tex_id, p0, p1, uv0, uv1, IM_COL32_WHITE, rounding);
+        dl->AddImageRounded((ImTextureID)(uintptr_t)tex->tex_id, p0, p1, uv0, uv1, IM_COL32_WHITE, rounding, corners);
     } else {
         const ImVec2 c{(p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f};
-        dl->AddCircle(c, fw * 0.16f, overlay::ui::fade(th.text_off, 0.45f), 20, 2.0f);
-        dl->AddCircleFilled(c, fw * 0.05f, overlay::ui::fade(th.accent, 0.35f), 12);
+        dl->AddCircle(c, std::min(fw, fh) * 0.16f, overlay::ui::fade(th.text_off, 0.45f), 20, 2.0f);
+        dl->AddCircleFilled(c, std::min(fw, fh) * 0.05f, overlay::ui::fade(th.accent, 0.35f), 12);
     }
-    dl->AddRect(p0, p1, overlay::ui::fade(th.text_off, 0.35f), rounding, 0, 1.0f);
+    if (draw_border)
+        dl->AddRect(p0, p1, overlay::ui::fade(th.text_off, 0.35f), rounding, corners, 1.0f);
 }
 
 void draw_tag_pill(ImDrawList* dl, ImFont* font, float fs, ImVec2 pos, const char* text, ImU32 bg, ImU32 fg,
@@ -1263,14 +1265,16 @@ void draw_workshop_tab(bool& mods_dirty) {
         return;
     }
 
-    // ---- Steam Workshop-style 2-column card grid ----
-    const int cols = avail_w >= 760.0f * k ? 2 : 1;
-    const float col_gap = 12.0f * k;
-    const float row_gap = 12.0f * k;
-    const float card_w = (cols == 2) ? (avail_w - col_gap) * 0.5f : avail_w;
-    const float card_h = 124.0f * k;
-    const float pad = 11.0f * k;
-    const float thumb_sz = card_h - pad * 2.0f;  // square 102x102 * k
+    // ---- Steam Workshop-style vertical card grid (large 16:9 banner on top, text & actions below) ----
+    const int cols = avail_w >= 960.0f * k ? 3 : (avail_w >= 600.0f * k ? 2 : 1);
+    const float col_gap = 14.0f * k;
+    const float row_gap = 14.0f * k;
+    const float card_w = (avail_w - col_gap * float(cols - 1)) / float(cols);
+    const float thumb_h = std::clamp(card_w * 0.56f, 150.0f * k, 235.0f * k);
+    const float info_h = 132.0f * k;
+    const float card_h = thumb_h + info_h;
+    const float pad = 12.0f * k;
+    const float rounding = 8.0f * k;
     const float base_fs = ImGui::GetFontSize();
 
     for (size_t idx = 0; idx < filtered.size(); ++idx) {
@@ -1288,77 +1292,40 @@ void draw_workshop_tab(bool& mods_dirty) {
 
         ImGui::PushID(mod.id.c_str());
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(th.card));
-        ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(ui::fade(th.text_off, 0.25f)));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f * k);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, pad});
+        ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(ui::fade(th.text_off, 0.28f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, rounding);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
 
         if (ImGui::BeginChild("card", {card_w, card_h}, ImGuiChildFlags_Border,
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImDrawList* cdl = ImGui::GetWindowDrawList();
             const ImVec2 win_pos = ImGui::GetWindowPos();
-            const ImVec2 tp0{win_pos.x + pad, win_pos.y + pad};
-            const ImVec2 tp1{tp0.x + thumb_sz, tp0.y + thumb_sz};
-            draw_thumb_cover(cdl, tex, tp0, tp1, 6.0f * k, th);
+            const ImVec2 tp0{win_pos.x, win_pos.y};
+            const ImVec2 tp1{win_pos.x + card_w, win_pos.y + thumb_h};
+            draw_thumb_cover(cdl, tex, tp0, tp1, rounding, th, ImDrawFlags_RoundCornersTop, false);
+            cdl->AddLine({tp0.x, tp1.y}, {tp1.x, tp1.y}, ui::fade(th.text_off, 0.25f), 1.0f);
 
-            const float text_x = tp1.x + 12.0f * k;
+            const float text_x = win_pos.x + pad;
             const float right_edge = win_pos.x + card_w - pad;
             const float content_w = std::max(80.0f * k, right_edge - text_x);
 
-            // Title (clipped cleanly if long) + author + pills on left side of card content
-            const float btn_h = 28.0f * k;
-            const float main_btn_w = 88.0f * k;
-            const float rm_btn_w = installed ? 76.0f * k : 0.0f;
-            const float btns_total_w = installed ? (main_btn_w + rm_btn_w + 6.0f * k) : main_btn_w;
-
-            // Title
-            const float title_max_w = std::max(60.0f * k, content_w - btns_total_w - 8.0f * k);
-            ImVec2 title_pos{text_x, tp0.y + 1.0f * k};
-            cdl->PushClipRect(title_pos, {title_pos.x + title_max_w, title_pos.y + base_fs * 1.15f}, true);
-            cdl->AddText(body_font, base_fs * 0.96f, title_pos, ui::fade(th.text), mod.name.c_str());
+            // Title (clipped cleanly to card width)
+            const float title_y = tp1.y + 9.0f * k;
+            cdl->PushClipRect({text_x, title_y}, {right_edge, title_y + base_fs * 1.2f}, true);
+            cdl->AddText(body_font, base_fs * 0.96f, {text_x, title_y}, ui::fade(th.text), mod.name.c_str());
             cdl->PopClipRect();
 
-            // Action buttons aligned top-right
-            ImGui::SetCursorScreenPos({right_edge - btns_total_w, tp0.y - 1.0f * k});
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f * k);
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {6.0f * k, 3.0f * k});
-            if (busy) ImGui::BeginDisabled();
-            if (!installed) {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
-                if (ImGui::Button(pt ? "Instalar" : "Install", {main_btn_w, btn_h})) install_catalog_mod_async(mod);
-                ImGui::PopStyleColor(2);
-            } else if (has_update) {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
-                if (ImGui::Button(pt ? "Atualizar" : "Update", {main_btn_w, btn_h})) install_catalog_mod_async(mod);
-                ImGui::PopStyleColor(2);
-                ImGui::SameLine(0, 6.0f * k);
-                if (ImGui::Button(pt ? "Remover" : "Remove", {rm_btn_w, btn_h})) {
-                    if (remove_installed_mod(mod.id)) mods_dirty = true;
-                }
-            } else {
-                ImGui::BeginDisabled();
-                ImGui::Button(pt ? "Instalado" : "Installed", {main_btn_w, btn_h});
-                ImGui::EndDisabled();
-                ImGui::SameLine(0, 6.0f * k);
-                if (ImGui::Button(pt ? "Remover" : "Remove", {rm_btn_w, btn_h})) {
-                    if (remove_installed_mod(mod.id)) mods_dirty = true;
-                }
-            }
-            if (busy) ImGui::EndDisabled();
-            ImGui::PopStyleVar(2);
-
             // Author line
-            const float author_y = tp0.y + base_fs * 1.18f + 2.0f * k;
+            const float author_y = title_y + base_fs * 1.12f + 2.0f * k;
             const std::string author_line = mod.author.empty()
                                                 ? std::string(pt ? "Comunidade" : "Community")
                                                 : ((pt ? "Por " : "By ") + mod.author);
             cdl->AddText(body_font, base_fs * 0.72f, {text_x, author_y}, ui::fade(th.text_dim), author_line.c_str());
 
             // Steam-style tag pills row
-            const float pill_y = author_y + base_fs * 0.88f + 6.0f * k;
-            const float pill_fs = base_fs * 0.66f;
+            const float pill_y = author_y + base_fs * 0.86f + 7.0f * k;
+            const float pill_fs = base_fs * 0.65f;
             const ImU32 pill_bg = IM_COL32(55, 66, 84, 210);
             const ImU32 pill_fg = IM_COL32(205, 218, 235, 255);
             float px = text_x;
@@ -1375,14 +1342,37 @@ void draw_workshop_tab(bool& mods_dirty) {
             if (!mod.version.empty()) add_pill("v" + mod.version);
             add_pill(format_size(mod.size_bytes));
 
-            // Compact description clipped to remaining card space
-            const float desc_y = pill_y + pill_fs + 12.0f * k;
-            if (!mod.description.empty() && desc_y < tp1.y - 4.0f * k) {
-                cdl->PushClipRect({text_x, desc_y}, {right_edge, tp1.y}, true);
-                cdl->AddText(body_font, base_fs * 0.70f, {text_x, desc_y}, ui::fade(th.text_dim, 0.90f),
-                             mod.description.c_str(), nullptr, content_w);
-                cdl->PopClipRect();
+            // Full-width bottom action buttons
+            const float btn_h = 30.0f * k;
+            const float btn_y = win_pos.y + card_h - pad - btn_h;
+            ImGui::SetCursorScreenPos({text_x, btn_y});
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * k);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8.0f * k, 4.0f * k});
+            if (busy) ImGui::BeginDisabled();
+            if (!installed) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
+                if (ImGui::Button(pt ? "Instalar" : "Install", {content_w, btn_h})) install_catalog_mod_async(mod);
+                ImGui::PopStyleColor(2);
+            } else {
+                const float half_w = (content_w - 8.0f * k) * 0.5f;
+                if (has_update) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
+                    if (ImGui::Button(pt ? "Atualizar" : "Update", {half_w, btn_h})) install_catalog_mod_async(mod);
+                    ImGui::PopStyleColor(2);
+                } else {
+                    ImGui::BeginDisabled();
+                    ImGui::Button(pt ? "Instalado" : "Installed", {half_w, btn_h});
+                    ImGui::EndDisabled();
+                }
+                ImGui::SameLine(0, 8.0f * k);
+                if (ImGui::Button(pt ? "Remover" : "Remove", {half_w, btn_h})) {
+                    if (remove_installed_mod(mod.id)) mods_dirty = true;
+                }
             }
+            if (busy) ImGui::EndDisabled();
+            ImGui::PopStyleVar(2);
         }
         const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
         ImGui::EndChild();
