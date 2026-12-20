@@ -80,6 +80,208 @@ bool commit(uint64_t addr, uint64_t size) {
 
 void decommit(uint64_t addr, uint64_t size) { VirtualFree(reinterpret_cast<void*>(addr), size, MEM_DECOMMIT); }
 
+namespace {
+
+constexpr uint64_t kHeapDemandChunk = 64ull * 1024;
+constexpr size_t kHeapDemandChunks = size_t(nx::kHeapMax / kHeapDemandChunk);
+constexpr size_t kHeapBitmapWords = (kHeapDemandChunks + 63) / 64;
+
+std::atomic<uint64_t> g_heap_bitmap[kHeapBitmapWords]{};
+std::atomic<uint64_t> g_heap_demand_base{nx::kHeapBase};
+std::atomic<uint64_t> g_heap_demand_limit{0};
+std::atomic<uint64_t> g_heap_committed_bytes{0};
+SRWLOCK g_heap_commit_lock = SRWLOCK_INIT;
+
+inline bool eager_heap_commit_mode() {
+    static const bool eager = [] {
+        const char* e = std::getenv("NX_EAGER_HEAP_COMMIT");
+        return e && e[0] == '1';
+    }();
+    return eager;
+}
+
+inline bool heap_chunk_committed(size_t chunk) {
+    return (g_heap_bitmap[chunk >> 6].load(std::memory_order_acquire) & (1ull << (chunk & 63))) != 0;
+}
+
+inline void heap_chunk_set(size_t chunk) {
+    g_heap_bitmap[chunk >> 6].fetch_or(1ull << (chunk & 63), std::memory_order_release);
+}
+
+inline void heap_chunk_clear(size_t chunk) {
+    g_heap_bitmap[chunk >> 6].fetch_and(~(1ull << (chunk & 63)), std::memory_order_release);
+}
+
+void sub_committed_bytes(uint64_t bytes) {
+    uint64_t cur = g_heap_committed_bytes.load(std::memory_order_relaxed);
+    while (cur > 0) {
+        const uint64_t next = (bytes >= cur) ? 0 : (cur - bytes);
+        if (g_heap_committed_bytes.compare_exchange_weak(cur, next, std::memory_order_relaxed)) break;
+    }
+}
+
+LONG WINAPI heap_demand_commit_handler(EXCEPTION_POINTERS* e) {
+    auto* r = e->ExceptionRecord;
+    if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    const uint64_t fault = uint64_t(r->ExceptionInformation[1]);
+    const uint64_t base = g_heap_demand_base.load(std::memory_order_acquire);
+    const uint64_t limit = g_heap_demand_limit.load(std::memory_order_acquire);
+    if (limit == 0 || fault < base) return EXCEPTION_CONTINUE_SEARCH;
+    const uint64_t off = fault - base;
+    if (off >= limit || off >= nx::kHeapMax) return EXCEPTION_CONTINUE_SEARCH;
+    const size_t chunk = size_t(off / kHeapDemandChunk);
+
+    bool oom = false;
+    DWORD last_err = 0;
+    AcquireSRWLockExclusive(&g_heap_commit_lock);
+    const uint64_t cur_limit = g_heap_demand_limit.load(std::memory_order_acquire);
+    if (off >= cur_limit || off >= nx::kHeapMax) {
+        ReleaseSRWLockExclusive(&g_heap_commit_lock);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (heap_chunk_committed(chunk)) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        const bool ok = VirtualQuery(reinterpret_cast<void*>(fault), &mbi, sizeof mbi) != 0 &&
+                        mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) != 0;
+        ReleaseSRWLockExclusive(&g_heap_commit_lock);
+        return ok ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+    }
+    const uint64_t c_start = uint64_t(chunk) * kHeapDemandChunk;
+    const uint64_t c_end = std::min<uint64_t>(c_start + kHeapDemandChunk, cur_limit);
+    const uint64_t c_size = (c_end - c_start + 0xFFFull) & ~0xFFFull;
+    if (VirtualAlloc(reinterpret_cast<void*>(base + c_start), SIZE_T(c_size), MEM_COMMIT, PAGE_READWRITE) != nullptr) {
+        heap_chunk_set(chunk);
+        g_heap_committed_bytes.fetch_add(c_size, std::memory_order_relaxed);
+        ReleaseSRWLockExclusive(&g_heap_commit_lock);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    // Extreme commit-pressure fallback: try committing only the single faulting 4 KiB page.
+    const uint64_t page_addr = fault & ~0xFFFull;
+    if (VirtualAlloc(reinterpret_cast<void*>(page_addr), 0x1000, MEM_COMMIT, PAGE_READWRITE) != nullptr) {
+        g_heap_committed_bytes.fetch_add(0x1000, std::memory_order_relaxed);
+        ReleaseSRWLockExclusive(&g_heap_commit_lock);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    last_err = GetLastError();
+    oom = true;
+    ReleaseSRWLockExclusive(&g_heap_commit_lock);
+
+    if (oom) {
+        static std::atomic<bool> logged_oom{false};
+        if (!logged_oom.exchange(true, std::memory_order_relaxed)) {
+            nx::log("memory: demand-commit failed at %llx (Win32 error %lu) — system commit limit reached",
+                    (unsigned long long)fault, (unsigned long)last_err);
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+}  // namespace
+
+bool set_heap_size(uint64_t base, uint64_t old_size, uint64_t new_size) {
+    if (eager_heap_commit_mode()) {
+        if (new_size > old_size) {
+            if (!commit(base + old_size, new_size - old_size)) return false;
+            g_heap_committed_bytes.store(new_size, std::memory_order_relaxed);
+        } else if (new_size < old_size) {
+            decommit(base + new_size, old_size - new_size);
+            g_heap_committed_bytes.store(new_size, std::memory_order_relaxed);
+        }
+        return true;
+    }
+    if (new_size > nx::kHeapMax) return false;
+    AcquireSRWLockExclusive(&g_heap_commit_lock);
+    g_heap_demand_base.store(base, std::memory_order_release);
+    g_heap_demand_limit.store(new_size, std::memory_order_release);
+    if (new_size < old_size) {
+        const uint64_t decommit_from = (new_size + 0xFFFull) & ~0xFFFull;
+        if (decommit_from < old_size) {
+            VirtualFree(reinterpret_cast<void*>(base + decommit_from), SIZE_T(old_size - decommit_from), MEM_DECOMMIT);
+        }
+        const size_t first_chunk = size_t(new_size / kHeapDemandChunk);
+        const size_t end_chunk = std::min<size_t>(kHeapDemandChunks, size_t((old_size + kHeapDemandChunk - 1) / kHeapDemandChunk));
+        uint64_t released = 0;
+        for (size_t ch = first_chunk; ch < end_chunk; ++ch) {
+            if (heap_chunk_committed(ch)) {
+                const uint64_t c_start = uint64_t(ch) * kHeapDemandChunk;
+                const uint64_t c_end = std::min<uint64_t>(c_start + kHeapDemandChunk, old_size);
+                const uint64_t c_size = (c_end - c_start + 0xFFFull) & ~0xFFFull;
+                if (c_start >= decommit_from) released += c_size;
+                else if (c_end > decommit_from) released += (c_end - decommit_from);
+                heap_chunk_clear(ch);
+            }
+        }
+        sub_committed_bytes(released);
+        uint64_t cur = g_heap_committed_bytes.load(std::memory_order_relaxed);
+        if (cur > decommit_from) g_heap_committed_bytes.store(decommit_from, std::memory_order_relaxed);
+    }
+    ReleaseSRWLockExclusive(&g_heap_commit_lock);
+    return true;
+}
+
+bool ensure_heap_committed(uint64_t addr, uint64_t size) {
+    if (size == 0 || eager_heap_commit_mode()) return true;
+    const uint64_t base = g_heap_demand_base.load(std::memory_order_acquire);
+    const uint64_t limit = g_heap_demand_limit.load(std::memory_order_acquire);
+    if (limit == 0) return true;
+    const uint64_t end = (UINT64_MAX - addr < size) ? UINT64_MAX : (addr + size);
+    const uint64_t heap_end = base + limit;
+    if (end <= base || addr >= heap_end) return true;
+    const uint64_t lo = (addr > base ? addr : base) - base;
+    const uint64_t hi = (end < heap_end ? end : heap_end) - base;
+    if (lo >= hi) return true;
+    const size_t first_chunk = size_t(lo / kHeapDemandChunk);
+    const size_t last_chunk = size_t((hi - 1) / kHeapDemandChunk);
+
+    bool all_set = true;
+    for (size_t ch = first_chunk; ch <= last_chunk; ++ch) {
+        if (!heap_chunk_committed(ch)) {
+            all_set = false;
+            break;
+        }
+    }
+    if (all_set) return true;
+
+    AcquireSRWLockExclusive(&g_heap_commit_lock);
+    const uint64_t cur_limit = g_heap_demand_limit.load(std::memory_order_acquire);
+    if (lo >= cur_limit) {
+        ReleaseSRWLockExclusive(&g_heap_commit_lock);
+        return true;
+    }
+    const uint64_t clamped_hi = std::min<uint64_t>(hi, cur_limit);
+    const size_t clamped_last = size_t((clamped_hi - 1) / kHeapDemandChunk);
+    size_t ch = first_chunk;
+    while (ch <= clamped_last) {
+        if (heap_chunk_committed(ch)) {
+            ++ch;
+            continue;
+        }
+        const size_t run_first = ch;
+        while (ch <= clamped_last && !heap_chunk_committed(ch)) ++ch;
+        const size_t run_last = ch - 1;
+        const uint64_t run_start = uint64_t(run_first) * kHeapDemandChunk;
+        const uint64_t run_end = std::min<uint64_t>(uint64_t(run_last + 1) * kHeapDemandChunk, cur_limit);
+        const uint64_t run_size = (run_end - run_start + 0xFFFull) & ~0xFFFull;
+        if (VirtualAlloc(reinterpret_cast<void*>(base + run_start), SIZE_T(run_size), MEM_COMMIT, PAGE_READWRITE) ==
+            nullptr) {
+            const DWORD err = GetLastError();
+            ReleaseSRWLockExclusive(&g_heap_commit_lock);
+            static std::atomic<bool> logged_ensure_oom{false};
+            if (!logged_ensure_oom.exchange(true, std::memory_order_relaxed)) {
+                nx::log("memory: ensure_heap_committed failed at %llx+%llx (Win32 error %lu)",
+                        (unsigned long long)(base + run_start), (unsigned long long)run_size, (unsigned long)err);
+            }
+            return false;
+        }
+        for (size_t k = run_first; k <= run_last; ++k) heap_chunk_set(k);
+        g_heap_committed_bytes.fetch_add(run_size, std::memory_order_relaxed);
+    }
+    ReleaseSRWLockExclusive(&g_heap_commit_lock);
+    return true;
+}
+
+uint64_t heap_committed_bytes() { return g_heap_committed_bytes.load(std::memory_order_relaxed); }
+
 // ---- threads and time -----------------------------------------------------------------------------------------
 
 struct ThreadStart {
@@ -241,6 +443,7 @@ FILE* fopen_utf8(const std::string& path, const char* mode) {
 int64_t ftell64(FILE* f) { return _ftelli64(f); }
 int fseek64(FILE* f, int64_t off, int origin) { return _fseeki64(f, off, origin); }
 uint64_t read_at(FILE* f, int64_t off, void* buf, uint64_t size) {
+    ensure_heap_committed(reinterpret_cast<uint64_t>(buf), size);
     _lock_file(f);  // seek + read as one step for this FILE
     _fseeki64_nolock(f, off, SEEK_SET);
     uint64_t n = _fread_nolock(buf, 1, size, f);
@@ -2350,6 +2553,7 @@ int main() {
     nx::plat::load_pc_settings();
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine (memguard_win.cpp)
     SetUnhandledExceptionFilter(crash_handler);
+    AddVectoredExceptionHandler(1, nx::plat::heap_demand_commit_handler);
     if (const char* t = std::getenv("NX_THROW_TRACE"); t && *t == '1') AddVectoredExceptionHandler(1, throw_tracer);
     if (const char* w = std::getenv("NX_WATCH")) {
         g_watch = std::strtoull(w, nullptr, 16);

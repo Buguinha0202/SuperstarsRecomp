@@ -86,6 +86,15 @@ void decommit(uint64_t addr, uint64_t size) {
     mprotect(reinterpret_cast<void*>(addr), size, PROT_NONE);
 }
 
+bool set_heap_size(uint64_t base, uint64_t old_size, uint64_t new_size) {
+    if (new_size > old_size) return commit(base + old_size, new_size - old_size);
+    if (new_size < old_size) decommit(base + new_size, old_size - new_size);
+    return true;
+}
+
+bool ensure_heap_committed(uint64_t, uint64_t) { return true; }
+uint64_t heap_committed_bytes() { return 0; }
+
 // ---- threads and time -----------------------------------------------------------------------------------------
 
 struct ThreadStart {

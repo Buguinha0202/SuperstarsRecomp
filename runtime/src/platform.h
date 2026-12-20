@@ -16,6 +16,9 @@ namespace nx::plat {
 bool reserve(uint64_t addr, uint64_t size);  // exactly at addr, no access
 bool commit(uint64_t addr, uint64_t size);   // read/write
 void decommit(uint64_t addr, uint64_t size);
+bool set_heap_size(uint64_t base, uint64_t old_size, uint64_t new_size);
+bool ensure_heap_committed(uint64_t addr, uint64_t size);
+uint64_t heap_committed_bytes();
 
 // ---- threads and time ----
 using ThreadFn = void (*)(void*);

@@ -125,7 +125,8 @@ bool write_watch_hw_reset(uint64_t addr, uint64_t size) {
     if (!win_enabled() || !addr || !size) return false;
     uint64_t b = addr & ~0xFFFull;
     uint64_t e = (addr + size + 0xFFF) & ~0xFFFull;
-    return ResetWriteWatch(reinterpret_cast<void*>(b), SIZE_T(e - b)) == 0;
+    if (ResetWriteWatch(reinterpret_cast<void*>(b), SIZE_T(e - b)) == 0) return true;
+    return ensure_heap_committed(b, e - b) && ResetWriteWatch(reinterpret_cast<void*>(b), SIZE_T(e - b)) == 0;
 }
 
 int write_watch_hw_poll(uint64_t addr, uint64_t size, void** out_pages, size_t max_pages, uint64_t* out_granularity) {
@@ -134,8 +135,13 @@ int write_watch_hw_poll(uint64_t addr, uint64_t size, void** out_pages, size_t m
     uint64_t e = (addr + size + 0xFFF) & ~0xFFFull;
     ULONG_PTR count = ULONG_PTR(max_pages);
     DWORD gran = 4096;
-    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(b), SIZE_T(e - b), out_pages, &count, &gran) != 0)
-        return -1;
+    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(b), SIZE_T(e - b), out_pages, &count, &gran) != 0) {
+        count = ULONG_PTR(max_pages);
+        gran = 4096;
+        if (!ensure_heap_committed(b, e - b) ||
+            GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(b), SIZE_T(e - b), out_pages, &count, &gran) != 0)
+            return -1;
+    }
     if (out_granularity) *out_granularity = gran;
     // Forward any dirty page overlapping a texture write_watch_add() range so polling a pool never drops texture writes.
     for (ULONG_PTR i = 0; i < count; ++i) {
@@ -151,7 +157,10 @@ int write_watch_hw_poll(uint64_t addr, uint64_t size, void** out_pages, size_t m
 bool write_watch_add(uint64_t addr, uint64_t size) {
     if (!win_enabled() || !addr || !size) return false;
     uint64_t b = addr & ~0xFFFull, e = (addr + size + 0xFFF) & ~0xFFFull;
-    if (ResetWriteWatch(reinterpret_cast<void*>(b), SIZE_T(e - b)) != 0) return false;
+    if (ResetWriteWatch(reinterpret_cast<void*>(b), SIZE_T(e - b)) != 0) {
+        if (!ensure_heap_committed(b, e - b) || ResetWriteWatch(reinterpret_cast<void*>(b), SIZE_T(e - b)) != 0)
+            return false;
+    }
     for (WinWatch& w : g_win_watches) {
         uint64_t expected = 0;
         if (!w.addr.compare_exchange_strong(expected, addr)) continue;
@@ -177,14 +186,24 @@ bool write_watch_take(uint64_t addr) {
         DWORD gran = 4096;
         uint64_t b = w.begin.load(), e = w.end.load();
         bool dirty = w.written.exchange(false);
-        if (b < e && GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(b), SIZE_T(e - b), pages, &count,
-                                   &gran) == 0) {
-            if (count > 0) dirty = true;
-            while (count == 64) {
+        if (b < e) {
+            UINT status = GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(b), SIZE_T(e - b), pages, &count,
+                                        &gran);
+            if (status != 0 && ensure_heap_committed(b, e - b)) {
                 count = 64;
-                if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(b), SIZE_T(e - b), pages, &count,
-                                  &gran) != 0)
-                    break;
+                status = GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(b), SIZE_T(e - b), pages, &count,
+                                       &gran);
+            }
+            if (status == 0) {
+                if (count > 0) dirty = true;
+                while (count == 64) {
+                    count = 64;
+                    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(b), SIZE_T(e - b), pages, &count,
+                                      &gran) != 0)
+                        break;
+                }
+            } else {
+                dirty = true;
             }
         } else {
             dirty = true;

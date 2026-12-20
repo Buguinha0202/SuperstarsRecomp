@@ -2,6 +2,7 @@
 #include "hle_net.h"
 #include "lan_unicast.h"
 #include "lobby_client.h"
+#include "platform.h"
 
 #include <nx/runtime.h>
 
@@ -661,6 +662,7 @@ bool lan_sendto(int fd, net::HostSocket s, const sockaddr_in& dst, const void* b
     // any copy (or the broadcast) went out, else the last host error, as a failed broadcast would have reported.
     bool any_ok = false;
     int last = -1;
+    plat::ensure_heap_committed(reinterpret_cast<uint64_t>(buf), len);
     for (const uint32_t ip_be : plan.unicast_be) {
         sockaddr_in to = dst;
         to.sin_addr.s_addr = ip_be;
@@ -902,6 +904,7 @@ void sock_sendmsg(CPU& c) {
         const uint64_t base = ld<uint64_t>(iov_ptr + size_t(i) * 16 + 0);
         const size_t len = size_t(ld<uint64_t>(iov_ptr + size_t(i) * 16 + 8));
         if (!len) continue;
+        plat::ensure_heap_committed(base, len);
         const int sent = ::send(s, reinterpret_cast<const char*>(base), int(len), flags & ~net::kNxMsgDontWait);
         if (sent < 0) {
             c.x[0] = total > 0 ? uint64_t(total) : uint64_t(int64_t(net::capture_host_error()));
@@ -960,6 +963,7 @@ void sock_recvmsg(CPU& c) {
 #else
         const int recv_flags = (flags & ~net::kNxMsgDontWait) | ((flags & net::kNxMsgDontWait) ? MSG_DONTWAIT : 0);
 #endif
+        plat::ensure_heap_committed(base, len);
         const int recvd = ::recv(s, reinterpret_cast<char*>(base), int(len), recv_flags);
         if (recvd < 0) {
             c.x[0] = total > 0 ? uint64_t(total) : uint64_t(int64_t(net::capture_host_error()));
@@ -994,6 +998,7 @@ void sock_send(CPU& c) {
         }
         s = it->second.sock;
     }
+    plat::ensure_heap_committed(reinterpret_cast<uint64_t>(buf), len);
     const int sent = ::send(s, reinterpret_cast<const char*>(buf), int(len), flags & ~net::kNxMsgDontWait);
     if (sent < 0) {
         c.x[0] = uint64_t(int64_t(net::capture_host_error()));
@@ -1037,6 +1042,7 @@ void sock_recv(CPU& c) {
     // During a Local Play session the source is taken too, for lan_note_heard (a TCP socket leaves it empty).
     sockaddr_in from{};
     socklen_t from_len = sizeof(from);
+    plat::ensure_heap_committed(reinterpret_cast<uint64_t>(buf), len);
     const int recvd = g_lan_listening.load(std::memory_order_relaxed)
                           ? ::recvfrom(s, reinterpret_cast<char*>(buf), int(len), recv_flags,
                                        reinterpret_cast<sockaddr*>(&from), &from_len)
@@ -1230,6 +1236,7 @@ void sock_sendto(CPU& c) {
     }
     const int host_flags = (flags & ~net::kNxMsgDontWait);
     int sent = 0;
+    plat::ensure_heap_committed(reinterpret_cast<uint64_t>(buf), len);
     if (!sa || !lan_sendto(fd, s, sin, buf, len, host_flags, sent))
         sent = ::sendto(s, reinterpret_cast<const char*>(buf), int(len), host_flags, sa, salen);
     static int st_logs = 0;
@@ -1302,6 +1309,7 @@ void sock_recvfrom(CPU& c) {
     const int host_flags = (flags & ~net::kNxMsgDontWait) | ((flags & net::kNxMsgDontWait) ? MSG_DONTWAIT : 0);
 #endif
     // The source is always taken (even when the game passes no address) so lan_note_heard sees every player.
+    plat::ensure_heap_committed(reinterpret_cast<uint64_t>(buf), len);
     const int recvd = ::recvfrom(s, reinterpret_cast<char*>(buf), int(len), host_flags,
                                  reinterpret_cast<sockaddr*>(&sin), &salen);
     const int werr = recvd < 0 ? net::host_last_sock_error() : 0;

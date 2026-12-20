@@ -434,6 +434,7 @@ void WriteFile(CPU& c) {  // (FileHandle, s64 off, const void* buf, size_t size,
         return;
     }
     std::lock_guard lk(g_fs);
+    plat::ensure_heap_committed(c.x[2], c.x[3]);
     plat::fseek64(file->f, int64_t(c.x[1]), SEEK_SET);
     fwrite(reinterpret_cast<const void*>(c.x[2]), 1, c.x[3], file->f);
     fflush(file->f);  // positional reads bypass the FILE buffer (saves only: rare and small)

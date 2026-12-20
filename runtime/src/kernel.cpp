@@ -469,22 +469,21 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
                 break;
             }
             const uint64_t old_size = g_heap_size.load(std::memory_order_relaxed);
-            if (size > old_size) {
-                if (!commit(kHeapBase + old_size, size - old_size)) {
-                    rc = 0x10801;  // Horizon: memory resource limit reached
-                    break;
-                }
-            } else if (size < old_size) {
-                // svcSetHeapSize releases the tail when the guest shrinks its heap. Leaving it committed made
-                // Windows PrivateUsage retain the old high-water mark even after the game returned heap memory.
-                decommit(kHeapBase + size, old_size - size);
+            if (!plat::set_heap_size(kHeapBase, old_size, size)) {
+                rc = 0x10801;  // Horizon: memory resource limit reached
+                break;
             }
             vm_set(kHeapBase, kHeapMax, kMemInaccessible, 0);
             if (size) vm_set(kHeapBase, size, kMemHeap, 3);
             g_heap_size.store(size, std::memory_order_relaxed);
             if (size != old_size)
+#if defined(_WIN32)
+                log("memory: guest heap changed %.2f -> %.2f GiB (demand-commit)", double(old_size) / (1ull << 30),
+                    double(size) / (1ull << 30));
+#else
                 log("memory: guest heap changed %.2f -> %.2f GiB", double(old_size) / (1ull << 30),
                     double(size) / (1ull << 30));
+#endif
             c.x[1] = kHeapBase;
             break;
         }
