@@ -26,8 +26,38 @@ int main() {
     { std::ofstream f(root / "input.jpg", std::ios::binary); f.write((const char*)generated.data(), generated.size()); }
     assert(p::valid_icon(p::import_icon(root / "input.jpg")));
     assert(p::import_icon(root / "missing.png").empty());
+    // Fresh install (no user/save, no profiles.txt): random non-legacy UID + machine/OS name, persisted.
+    auto fresh_a = root / "fresh_a";
+    auto fresh_b = root / "fresh_b";
+    fs::create_directories(fresh_a);
+    fs::create_directories(fresh_b);
+    auto fa = p::load(fresh_a);
+    assert(fa.valid && fa.users.size() == 1);
+    assert(!fa.users[0].name.empty() && fa.users[0].name.size() <= 31);
+    assert(!(fa.users[0].lo == 1 && fa.users[0].hi == 0x4E58485553455231ull));
+    assert(fs::exists(fresh_a / "user" / "profiles.txt"));
+    assert(p::save_path(fresh_a, fa.users[0]) != fresh_a / "user" / "save");
+    auto fa_reload = p::load(fresh_a);
+    assert(fa_reload.valid && fa_reload.users[0].lo == fa.users[0].lo &&
+           fa_reload.users[0].hi == fa.users[0].hi && fa_reload.users[0].name == fa.users[0].name);
+    auto fb = p::load(fresh_b);
+    assert(fb.valid && (fb.users[0].lo != fa.users[0].lo || fb.users[0].hi != fa.users[0].hi));
+
+    // Legacy install (existing user/save, no profiles.txt): preserve legacy UID and save path.
+    auto legacy_root = root / "legacy";
+    fs::create_directories(legacy_root / "user" / "save");
+    auto leg = p::load(legacy_root);
+    assert(leg.valid && leg.users.size() == 1);
+    assert(!leg.users[0].name.empty() && leg.users[0].name.size() <= 31);
+    assert(leg.users[0].lo == 1 && leg.users[0].hi == 0x4E58485553455231ull);
+    assert(p::save_path(legacy_root, leg.users[0]) == legacy_root / "user" / "save");
+    assert(fs::exists(legacy_root / "user" / "profiles.txt"));
+
+    // Existing copy/backup/rename/corrupt tests use a fresh root with explicit legacy user fixture.
     auto original = p::load(root);
-    assert(original.users.size() == 1 && original.users[0].name == "Zagreus");
+    assert(original.valid && original.users.size() == 1);
+    original.users[0].lo = 1;
+    original.users[0].hi = 0x4E58485553455231ull;
     assert(p::save_path(root, original.users[0]) == root / "user" / "save");
     auto user = p::make_user(original, "New user");
     user.icon = "/some path/image.jpg";

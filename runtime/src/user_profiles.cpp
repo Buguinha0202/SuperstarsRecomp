@@ -13,11 +13,49 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include <random>
 #include <sstream>
 #include <system_error>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace nx::profiles {
 namespace {
 constexpr uint64_t legacy_hi = 0x4E58485553455231ull;
 std::filesystem::path path(const std::filesystem::path& root) { return root / "user" / "profiles.txt"; }
+
+std::string sanitize_profile_name(const char* raw) {
+    if (!raw || !*raw) return {};
+    std::string out;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(raw); *p; ++p) {
+        if (*p >= 0x20 && *p != 0x7F) out.push_back(static_cast<char>(*p));
+    }
+    while (!out.empty() && out.front() == ' ') out.erase(out.begin());
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (out.size() > 31) {
+        size_t len = 31;
+        while (len > 0 && (static_cast<unsigned char>(out[len]) & 0xC0u) == 0x80u) --len;
+        out.resize(len);
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+    }
+    return out;
+}
+
+std::string default_profile_name() {
+#if defined(_WIN32)
+    for (const char* env : {"COMPUTERNAME", "USERNAME"}) {
+        if (std::string name = sanitize_profile_name(std::getenv(env)); !name.empty()) return name;
+    }
+#else
+    char host[256] = {};
+    if (gethostname(host, sizeof(host) - 1) == 0) {
+        host[sizeof(host) - 1] = '\0';
+        if (std::string name = sanitize_profile_name(host); !name.empty()) return name;
+    }
+    for (const char* env : {"USER", "LOGNAME"}) {
+        if (std::string name = sanitize_profile_name(std::getenv(env)); !name.empty()) return name;
+    }
+#endif
+    return "Player";
+}
 }
 const User& current() {
     static User selected = [] {
@@ -41,6 +79,17 @@ Database load(const std::filesystem::path& root) {
     if (!f) {
         std::error_code ec;
         db.valid = !std::filesystem::exists(path(root), ec) && !ec;
+        if (db.valid) {
+            std::error_code sec;
+            const bool has_legacy_save = !root.empty() && std::filesystem::exists(root / "user" / "save", sec) && !sec;
+            const std::string name = default_profile_name();
+            if (has_legacy_save) {
+                db.users[0].name = name;
+            } else {
+                db.users[0] = make_user(Database{{}, 0, true}, name);
+            }
+            if (!root.empty()) save(root, db);
+        }
         return db;
     }
     auto invalid = [&] { db.valid = false; return db; };
@@ -124,7 +173,8 @@ User make_user(const Database& db, const std::string& name) {
     do {
         u.lo = (uint64_t(rng()) << 32) | rng();
         u.hi = (uint64_t(rng()) << 32) | rng();
-    } while ((!u.lo && !u.hi) || std::any_of(db.users.begin(), db.users.end(), [&](const User& old) {
+    } while ((!u.lo && !u.hi) || (u.lo == 1 && u.hi == legacy_hi) ||
+             std::any_of(db.users.begin(), db.users.end(), [&](const User& old) {
         return old.lo == u.lo && old.hi == u.hi;
     }));
     return u;
