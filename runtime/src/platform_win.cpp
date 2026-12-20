@@ -2453,7 +2453,44 @@ void arm_watch(HANDLE thread) {
     SetThreadContext(thread, &ctx);
 }
 
-void dump_guest(nx::CPU& c) {
+void dump_guest_heap_peek(const nx::CPU& c) {
+    const uint64_t hsz = nx::heap_size();
+    if (!hsz) return;
+    constexpr int kRegs[] = {1, 0, 2, 23, 19, 20, 21};
+    uint64_t seen[4]{};
+    int dumped = 0;
+    for (int reg : kRegs) {
+        if (dumped == 4) break;
+        const uint64_t p = c.x[reg];
+        if (p < nx::kHeapBase || (p - nx::kHeapBase) + 64 > hsz) continue;
+        bool dup = false;
+        for (int i = 0; i < dumped; ++i) {
+            if (seen[i] == p) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(p), &mbi, sizeof mbi) == 0) continue;
+        if (mbi.State != MEM_COMMIT) continue;
+        if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) continue;
+        constexpr DWORD kReadable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                    PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if ((mbi.Protect & kReadable) == 0) continue;
+        const uint64_t region_end = reinterpret_cast<uint64_t>(mbi.BaseAddress) + uint64_t(mbi.RegionSize);
+        if (p + 64 > region_end) continue;
+        uint64_t q[8];
+        std::memcpy(q, reinterpret_cast<const void*>(p), sizeof q);
+        seen[dumped++] = p;
+        nx::log("  heap x%-2d %016llx: %016llx %016llx %016llx %016llx | %016llx %016llx %016llx %016llx",
+                reg, (unsigned long long)p,
+                (unsigned long long)q[0], (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3],
+                (unsigned long long)q[4], (unsigned long long)q[5], (unsigned long long)q[6], (unsigned long long)q[7]);
+    }
+}
+
+void dump_guest(nx::CPU& c, bool heap_peek = false) {
     using namespace nx;
     log("  guest lr %s  sp %llx  tpidr %llx  tpidrro %llx", describe(c.x[30]).c_str(), (unsigned long long)c.x[31],
         (unsigned long long)c.tpidr, (unsigned long long)c.tpidrro);
@@ -2461,6 +2498,7 @@ void dump_guest(nx::CPU& c) {
         log("  x%-2d %016llx %016llx %016llx %016llx", k, (unsigned long long)c.x[k], (unsigned long long)c.x[k + 1],
             (unsigned long long)c.x[k + 2], (unsigned long long)c.x[k + 3]);
     backtrace(c);
+    if (heap_peek) dump_guest_heap_peek(c);
 }
 
 uint64_t exe_va(void* p) { return uint64_t(p) - uint64_t(GetModuleHandleW(nullptr)) + 0x140000000ull; }
@@ -2529,9 +2567,9 @@ LONG WINAPI crash_handler(EXCEPTION_POINTERS* e) {
     host_backtrace(*e->ContextRecord);
     if (nx::CPU* fcpu = nx::active_fiber_cpu()) {
         nx::log("  (active guest fiber)");
-        dump_guest(*fcpu);
+        dump_guest(*fcpu, true);
     }
-    dump_guest(nx::current_cpu());
+    dump_guest(nx::current_cpu(), true);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 

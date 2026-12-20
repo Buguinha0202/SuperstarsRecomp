@@ -45,6 +45,13 @@ std::condition_variable g_sub_cv;
 uint64_t g_sub_called = 0, g_sub_done = 0;
 std::atomic<uint64_t> g_sub_blocked{0};
 std::atomic<uint64_t> g_flushed_seq{0};
+
+void advance_flushed_seq(uint64_t target) {
+    uint64_t cur = g_flushed_seq.load(std::memory_order_relaxed);
+    while (cur < target &&
+           !g_flushed_seq.compare_exchange_weak(cur, target, std::memory_order_release, std::memory_order_relaxed)) {
+    }
+}
 std::atomic<bool> g_ff_skip_frame{false};
 
 bool sync_loose() {
@@ -136,7 +143,7 @@ void SyncWait(CPU& c) {
     if (s) worker_wait(s->job);
     if (seq > g_flushed_seq.load(std::memory_order_acquire)) {
         gpu_flush(false);
-        g_flushed_seq.store(submits_called(), std::memory_order_release);
+        advance_flushed_seq(seq);
     }
     if (uint64_t serial = s ? s->serial.load() : 0) gpu_wait(serial);
     c.x[0] = 0;
@@ -190,7 +197,7 @@ void QueueFinish(CPU&) {
     wait_submits(seq, kWaitFinish);
     worker_finish();
     gpu_flush(true);
-    g_flushed_seq.store(seq, std::memory_order_release);
+    advance_flushed_seq(seq);
     gpu_wait(gpu_serial());
 }
 // (NVNqueue*, NVNsync*, NVNsyncCondition, int flags): every condition taken as "all previous work complete".
@@ -497,7 +504,7 @@ void QueuePresentTexture(CPU& c) {
         bool submitted_present = false;
         if (skipped_this_frame) {
             // Fast-forward frame skip: gpu_submit was skipped for this frame too, so let SyncWait pass cleanly.
-            g_flushed_seq.store(submits_called(), std::memory_order_release);
+            advance_flushed_seq(submits_called());
         } else if (int(c.x[2]) >= 0 && size_t(c.x[2]) < w->textures.size()) {
             const uint64_t t_wait = plat::monotonic_ns();
             worker_wait(queued[next_slot]);
@@ -507,7 +514,7 @@ void QueuePresentTexture(CPU& c) {
             const uint64_t present_seq = submits_called();
             queued[next_slot] = worker_run([texture, crop, present_seq] {
                 gpu_present(texture, crop.data());
-                g_flushed_seq.store(present_seq, std::memory_order_release);
+                advance_flushed_seq(present_seq);
             });
             next_slot ^= 1;
             submitted_present = true;

@@ -283,8 +283,12 @@ static uint32_t svc_wait_for_address(uint64_t addr, uint32_t type, int32_t value
             if (!(cur < value)) return 0xFA01;
             break;
         case 1:  // DecrementAndWaitIfLessThan
-            if (!(cur < value)) return 0xFA01;
-            store32(addr, uint32_t(cur - 1));
+            for (;;) {
+                if (!(cur < value)) return 0xFA01;
+                if (timeout == 0) return 0xEA01;
+                if (cas32(addr, uint32_t(cur), uint32_t(cur - 1))) break;
+                cur = int32_t(load32(addr));
+            }
             break;
         case 2:  // WaitIfEqual
             if (cur != value) return 0xFA01;
@@ -395,8 +399,13 @@ static uint32_t svc_wait_synchronization(CPU& c, uint64_t handles, int32_t count
 
 // ---- threads --------------------------------------------------------------------------------------------------
 
+static thread_local std::shared_ptr<KThread> t_self_owner;
+
 static void thread_main(void* p) {
-    KThread* t = static_cast<KThread*>(p);
+    auto* holder = static_cast<std::shared_ptr<KThread>*>(p);
+    t_self_owner = std::move(*holder);
+    delete holder;
+    KThread* t = t_self_owner.get();
     t_self = t;
     t->host_tid = plat::current_thread_id();
     char name[16];
@@ -406,9 +415,13 @@ static void thread_main(void* p) {
     if (t->ctx.unwinding == 2)
         fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)t->ctx.unwind_exc);
     // Returning from the entry point is like svcExitThread.
-    std::lock_guard lk(g_k);
-    t->exited = true;
-    notify_all();
+    {
+        std::lock_guard lk(g_k);
+        t->exited = true;
+        notify_all();
+    }
+    t_self = nullptr;
+    t_self_owner.reset();
 }
 
 static std::shared_ptr<KThread> new_thread(uint64_t entry, uint64_t arg, uint64_t sp, int prio, int core) {
@@ -525,7 +538,8 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
                 break;
             }
             t->started = true;
-            plat::start_thread(thread_main, t.get(), 64ull << 20);  // host stack: recompiled calls nest deeply
+            auto* holder = new std::shared_ptr<KThread>(t);
+            plat::start_thread(thread_main, holder, 64ull << 20);  // host stack: recompiled calls nest deeply
             break;
         }
         case 0x0A: {  // ExitThread
@@ -536,6 +550,8 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
                 t_self->exited = true;
                 notify_all();
             }
+            t_self = nullptr;
+            t_self_owner.reset();
             plat::exit_thread();
         }
         case 0x0B: {  // SleepThread(ns)

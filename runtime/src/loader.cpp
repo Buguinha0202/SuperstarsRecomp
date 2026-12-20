@@ -337,9 +337,22 @@ const char* hle_current_name() { return t_missing_name; }
 
 // ---- dispatch -------------------------------------------------------------------------------------------------
 
+// Indirect calls (every blr of the game) and module_at() look modules up here via immutable slots published atomically.
+struct FastSlot {
+    LoadedModule lm;
+    uint64_t text_size;
+};
+constexpr size_t kMaxFastModules = 64;
+std::atomic<const FastSlot*> g_fast[kMaxFastModules]{};
+std::atomic<size_t> g_fast_count{0};
+std::mutex g_mod_lock;
+
 const LoadedModule* module_at(uint64_t addr) {
-    for (auto& m : g_modules)
-        if (addr - m.base < m.size) return &m;
+    const size_t n = g_fast_count.load(std::memory_order_acquire);
+    for (size_t k = 0; k < n; k++) {
+        const FastSlot* s = g_fast[k].load(std::memory_order_acquire);
+        if (s && addr - s->lm.base < s->lm.size) return &s->lm;
+    }
     return nullptr;
 }
 
@@ -372,16 +385,6 @@ std::string describe(uint64_t addr) {
 }
 
 void backtrace(CPU& c);
-
-// Indirect calls (every blr of the game) look the target up here: the modules' text ranges in a small flat array.
-struct FastModule {
-    uint64_t base, text_size;
-    const Fn* table;
-};
-constexpr size_t kMaxFastModules = 64;
-FastModule g_fast[kMaxFastModules];
-std::atomic<size_t> g_fast_count{0};
-std::mutex g_mod_lock;
 
 void call(CPU& c, uint64_t t) {
     // Wonder's per-frame routine and frame governor have a few useful indirect-call sites. When requested,
@@ -506,11 +509,11 @@ void call(CPU& c, uint64_t t) {
     }
     const size_t fast_n = g_fast_count.load(std::memory_order_acquire);
     for (size_t k = 0; k < fast_n; k++) {
-        const FastModule& m = g_fast[k];
-        if (!m.text_size) continue;
-        uint64_t off = t - m.base;
-        if (off < m.text_size) [[likely]] {
-            Fn fn = m.table[off >> 2];
+        const FastSlot* s = g_fast[k].load(std::memory_order_acquire);
+        if (!s) continue;
+        uint64_t off = t - s->lm.base;
+        if (off < s->text_size) [[likely]] {
+            Fn fn = s->lm.table[off >> 2];
             if (!fn) [[unlikely]] {
                 for (int k = 0; k < 31; k += 4)
                     log("  x%-2d %016llx %016llx %016llx %016llx", k, (unsigned long long)c.x[k],
@@ -699,7 +702,8 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
         g_modules.push_back(lm);
         size_t idx = g_fast_count.load(std::memory_order_relaxed);
         if (idx < kMaxFastModules) {
-            g_fast[idx] = {lm.base, mi->text_size, lm.table};
+            auto* slot = new FastSlot{lm, mi->text_size};
+            g_fast[idx].store(slot, std::memory_order_release);
             g_fast_count.store(idx + 1, std::memory_order_release);
         }
 
@@ -764,6 +768,7 @@ bool g_nro_slot_used[kNroMaxSlots] = {};
 struct DynamicNroRecord {
     size_t slot = 0;
     size_t fast_idx = 0;
+    const FastSlot* fast_slot = nullptr;
     uint64_t base = 0;
     uint64_t size = 0;
     uint64_t* base_ptr = nullptr;
@@ -773,15 +778,19 @@ struct DynamicNroRecord {
     uint64_t dt_fini = 0;
     std::vector<std::string> exported_names;
 };
+struct DeadFastEntry {
+    const FastSlot* slot = nullptr;
+    Fn* table = nullptr;
+};
+constexpr size_t kDeadFastGrace = 8;
+std::vector<DeadFastEntry> g_dead_fast;
 std::vector<DynamicNroRecord> g_dynamic_nros;
 constexpr size_t kMaxRetiredNros = 8;
 size_t g_next_nro_slot = 0;
 std::vector<DynamicNroRecord> g_retired_nros;
 
 void reclaim_retired_nro_locked(DynamicNroRecord& rec) {
-    g_fast[rec.fast_idx].text_size = 0;
-    g_fast[rec.fast_idx].base = 0;
-    g_fast[rec.fast_idx].table = nullptr;
+    g_fast[rec.fast_idx].store(nullptr, std::memory_order_release);
     for (auto mit = g_modules.begin(); mit != g_modules.end(); ++mit) {
         if (mit->base == rec.base) {
             g_modules.erase(mit);
@@ -789,7 +798,13 @@ void reclaim_retired_nro_locked(DynamicNroRecord& rec) {
         }
     }
     if (rec.base_ptr && *rec.base_ptr == rec.base) *rec.base_ptr = 0;
-    delete[] rec.table;
+    g_dead_fast.push_back({rec.fast_slot, rec.table});
+    while (g_dead_fast.size() > kDeadFastGrace) {
+        DeadFastEntry old = g_dead_fast.front();
+        g_dead_fast.erase(g_dead_fast.begin());
+        delete old.slot;
+        delete[] old.table;
+    }
     vm_set(rec.base, rec.size, kMemFree, 0);
     decommit(rec.base, rec.size);
     g_nro_slot_used[rec.slot] = false;
@@ -885,7 +900,7 @@ uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, u
         size_t fast_idx = kMaxFastModules;
         size_t cur_n = g_fast_count.load(std::memory_order_relaxed);
         for (size_t k = 0; k < cur_n; k++) {
-            if (g_fast[k].text_size == 0) {
+            if (g_fast[k].load(std::memory_order_relaxed) == nullptr) {
                 fast_idx = k;
                 break;
             }
@@ -894,14 +909,17 @@ uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, u
             if (cur_n >= kMaxFastModules) fatal("g_fast full");
             fast_idx = cur_n;
         }
-        g_fast[fast_idx] = {slot_base, text_span, table};
+        LoadedModule lm{mi, slot_base, total_size, table};
+        auto* fslot = new FastSlot{lm, text_span};
+        g_fast[fast_idx].store(fslot, std::memory_order_release);
         if (fast_idx >= cur_n) g_fast_count.store(fast_idx + 1, std::memory_order_release);
 
-        g_modules.push_back(LoadedModule{mi, slot_base, total_size, table});
+        g_modules.push_back(lm);
 
         DynamicNroRecord rec;
         rec.slot = slot;
         rec.fast_idx = fast_idx;
+        rec.fast_slot = fslot;
         rec.base = slot_base;
         rec.size = total_size;
         rec.base_ptr = base_ptr;
