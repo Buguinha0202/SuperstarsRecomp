@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Fixed
+- **Cross-fiber cooperative `longjmp` propagation (`SR-568FFC`):** propagated `CPU::unwinding == 2` (`unwind_exc` / `unwind_val`) back to the caller fiber/root thread from `fiber_entry_proc` / `posix_fiber_entry` in `runtime/src/svc_fiber.cpp` instead of calling `fatal()` when a Lua coroutine fiber throws to `mainthread->errorJmp`, with cycle-safe `caller_guest` tracking, a 64-hop guard, and unit test `tests/fiber_longjmp_test.cpp`.
+
 ## [0.7.0] - 2026-12-20
 
 > *Includes everything from v0.7.0-beta.1 (Local Play save-data entropy #28, Steam Deck / Steam Controller prompts & physical binding labels #33, SteamOS/Arch/Fedora button font regeneration #34, Wi-Fi Local Play unicast #35, and Online Lobby stats telemetry). Note: `kGameLibAbi` bumped to `4`, so the launcher will automatically rebuild the game library on first launch.*

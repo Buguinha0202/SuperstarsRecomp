@@ -32,6 +32,7 @@ unsigned long current_tid() {
 
 struct HostFiber {
     uint64_t guest_fiber = 0;
+    uint64_t caller_guest = 0;
     uint64_t entry = 0;
     uint64_t arg = 0;
     uint64_t stack_top = 0;
@@ -56,6 +57,10 @@ struct ThreadFiberState {
     uint64_t current_guest = 0;
     HostFiber* current_host = nullptr;
     HostFiber* prev_to_release = nullptr;
+    bool pending_longjmp = false;
+    uint64_t pending_longjmp_buf = 0;
+    uint64_t pending_longjmp_val = 0;
+    uint32_t pending_longjmp_hops = 0;
 };
 
 DWORD fiber_tls_slot() {
@@ -100,6 +105,10 @@ struct ThreadFiberState {
     uint64_t current_guest = 0;
     HostFiber* current_host = nullptr;
     HostFiber* prev_to_release = nullptr;
+    bool pending_longjmp = false;
+    uint64_t pending_longjmp_buf = 0;
+    uint64_t pending_longjmp_val = 0;
+    uint32_t pending_longjmp_hops = 0;
 };
 
 pthread_key_t fiber_tls_key() {
@@ -172,8 +181,58 @@ VOID WINAPI fiber_entry_proc(PVOID param) {
         hf->cpu.x[0] = 0;
     }
     if (hf->cpu.unwinding == 2) {
-        fatal("longjmp to buffer %llx with no setjmp frame (fiber %llx)",
-              (unsigned long long)hf->cpu.unwind_exc, (unsigned long long)hf->guest_fiber);
+        const uint64_t jmp_buf = hf->cpu.unwind_exc;
+        const uint64_t jmp_val = hf->cpu.unwind_val;
+        hf->cpu.unwinding = 0;
+        auto& fiber_st = thread_fiber_state();
+        uint64_t next_guest = 0;
+        HostFiber* target_hf = nullptr;
+        void* target_win = fiber_st.root_fiber;
+        if (hf->caller_guest != 0 && hf->caller_guest != hf->guest_fiber && fiber_st.pending_longjmp_hops < 64) {
+            std::lock_guard lk(g_fiber_mu);
+            auto it = g_fibers.find(hf->caller_guest);
+            if (it != g_fibers.end() && it->second != hf &&
+                !it->second->finished.load(std::memory_order_acquire) && it->second->win_fiber) {
+                next_guest = hf->caller_guest;
+                target_hf = it->second;
+                target_win = target_hf->win_fiber;
+            }
+        }
+        if (!target_win) {
+            fatal("longjmp to buffer %llx with no setjmp frame (fiber %llx)",
+                  (unsigned long long)jmp_buf, (unsigned long long)hf->guest_fiber);
+        }
+        hf->finished.store(true, std::memory_order_release);
+        if (hf->guest_fiber) st<uint8_t>(hf->guest_fiber + 0x20, 4);  // FiberStatus_Exited
+        if (next_guest) st<uint8_t>(next_guest + 0x20, 2);            // FiberStatus_Running
+        static int lj_logs = 0;
+        if (lj_logs < 25) {
+            ++lj_logs;
+            log("fiber: [tid=%lu] cross-fiber longjmp buf=%llx val=%llu (%llx -> %llx)",
+                (unsigned long)GetCurrentThreadId(), (unsigned long long)jmp_buf,
+                (unsigned long long)jmp_val, (unsigned long long)hf->guest_fiber,
+                (unsigned long long)next_guest);
+        }
+        acquire_target_fiber(target_hf);
+        uint64_t tpidr = 0, tpidrro = 0;
+        read_thread_tls_ptrs(tpidr, tpidrro);
+        {
+            auto& st = thread_fiber_state();
+            st.current_guest = next_guest;
+            st.current_host = target_hf;
+            st.prev_to_release = hf;
+            st.pending_longjmp = true;
+            st.pending_longjmp_buf = jmp_buf;
+            st.pending_longjmp_val = jmp_val;
+            ++st.pending_longjmp_hops;
+        }
+        if (target_hf) {
+            target_hf->cpu.tpidr = tpidr;
+            target_hf->cpu.tpidrro = tpidrro;
+        }
+        write_thread_current_fiber(tpidrro, next_guest);
+        win_switch_fiber(target_win);
+        return;
     } else if (hf->cpu.unwinding == 1) {
         hf->cpu.unwinding = 0;
         hf->cpu.x[0] = 0;
@@ -230,8 +289,58 @@ void posix_fiber_entry(uint32_t lo, uint32_t hi) {
         hf->cpu.x[0] = 0;
     }
     if (hf->cpu.unwinding == 2) {
-        fatal("longjmp to buffer %llx with no setjmp frame (fiber %llx)",
-              (unsigned long long)hf->cpu.unwind_exc, (unsigned long long)hf->guest_fiber);
+        const uint64_t jmp_buf = hf->cpu.unwind_exc;
+        const uint64_t jmp_val = hf->cpu.unwind_val;
+        hf->cpu.unwinding = 0;
+        auto& fiber_st = thread_fiber_state();
+        uint64_t next_guest = 0;
+        HostFiber* target_hf = nullptr;
+        ucontext_t* target_ctx = fiber_st.has_root ? &fiber_st.root_ctx : nullptr;
+        if (hf->caller_guest != 0 && hf->caller_guest != hf->guest_fiber && fiber_st.pending_longjmp_hops < 64) {
+            std::lock_guard lk(g_fiber_mu);
+            auto it = g_fibers.find(hf->caller_guest);
+            if (it != g_fibers.end() && it->second != hf &&
+                !it->second->finished.load(std::memory_order_acquire) && it->second->has_ctx) {
+                next_guest = hf->caller_guest;
+                target_hf = it->second;
+                target_ctx = &target_hf->uctx;
+            }
+        }
+        if (!target_ctx) {
+            fatal("longjmp to buffer %llx with no setjmp frame (fiber %llx)",
+                  (unsigned long long)jmp_buf, (unsigned long long)hf->guest_fiber);
+        }
+        hf->finished.store(true, std::memory_order_release);
+        if (hf->guest_fiber) st<uint8_t>(hf->guest_fiber + 0x20, 4);  // FiberStatus_Exited
+        if (next_guest) st<uint8_t>(next_guest + 0x20, 2);            // FiberStatus_Running
+        static int lj_logs = 0;
+        if (lj_logs < 25) {
+            ++lj_logs;
+            log("fiber: [tid=%lu] cross-fiber longjmp buf=%llx val=%llu (%llx -> %llx)",
+                current_tid(), (unsigned long long)jmp_buf,
+                (unsigned long long)jmp_val, (unsigned long long)hf->guest_fiber,
+                (unsigned long long)next_guest);
+        }
+        acquire_target_fiber(target_hf);
+        uint64_t tpidr = 0, tpidrro = 0;
+        read_thread_tls_ptrs(tpidr, tpidrro);
+        {
+            auto& st = thread_fiber_state();
+            st.current_guest = next_guest;
+            st.current_host = target_hf;
+            st.prev_to_release = hf;
+            st.pending_longjmp = true;
+            st.pending_longjmp_buf = jmp_buf;
+            st.pending_longjmp_val = jmp_val;
+            ++st.pending_longjmp_hops;
+        }
+        if (target_hf) {
+            target_hf->cpu.tpidr = tpidr;
+            target_hf->cpu.tpidrro = tpidrro;
+        }
+        write_thread_current_fiber(tpidrro, next_guest);
+        ::setcontext(target_ctx);
+        return;
     } else if (hf->cpu.unwinding == 1) {
         hf->cpu.unwinding = 0;
         hf->cpu.x[0] = 0;
@@ -382,11 +491,13 @@ void hle_switch_to_fiber(CPU& c) {
     if (target_guest) st<uint8_t>(target_guest + 0x20, 2);  // Running
     uint64_t tpidr = 0, tpidrro = 0;
     read_thread_tls_ptrs(tpidr, tpidrro);
+    if (target_hf) target_hf->caller_guest = cur_guest;
     {
         auto& st = thread_fiber_state();
         st.current_guest = target_guest;
         st.current_host = target_hf;
         st.prev_to_release = cur_host;
+        st.pending_longjmp_hops = 0;
     }
     if (target_hf && target_hf->cpu.x[30] == 0) {
         static int fr_logs = 0;
@@ -414,6 +525,17 @@ void hle_switch_to_fiber(CPU& c) {
     }
     read_thread_tls_ptrs(c.tpidr, c.tpidrro);
     write_thread_current_fiber(c.tpidrro, cur_guest);
+    {
+        auto& st = thread_fiber_state();
+        if (st.pending_longjmp) {
+            c.unwind_exc = st.pending_longjmp_buf;
+            c.unwind_val = st.pending_longjmp_val;
+            c.unwinding = 2;
+            st.pending_longjmp = false;
+            st.pending_longjmp_buf = 0;
+            st.pending_longjmp_val = 0;
+        }
+    }
 #else
     const uint64_t target_guest = c.x[0];
     uint64_t cur_guest = 0;
@@ -449,14 +571,17 @@ void hle_switch_to_fiber(CPU& c) {
     }
     if (target_guest == cur_guest) return;
     if (!target_ctx) return;
+    if (target_hf && target_hf->finished.load(std::memory_order_acquire)) return;
     acquire_target_fiber(target_hf);
     uint64_t tpidr = 0, tpidrro = 0;
     read_thread_tls_ptrs(tpidr, tpidrro);
+    if (target_hf) target_hf->caller_guest = cur_guest;
     {
         auto& st = thread_fiber_state();
         st.current_guest = target_guest;
         st.current_host = target_hf;
         st.prev_to_release = cur_host;
+        st.pending_longjmp_hops = 0;
     }
     if (cur_host) {
         cur_host->cpu.x[29] = c.x[29];
@@ -476,6 +601,17 @@ void hle_switch_to_fiber(CPU& c) {
     }
     read_thread_tls_ptrs(c.tpidr, c.tpidrro);
     write_thread_current_fiber(c.tpidrro, cur_guest);
+    {
+        auto& st = thread_fiber_state();
+        if (st.pending_longjmp) {
+            c.unwind_exc = st.pending_longjmp_buf;
+            c.unwind_val = st.pending_longjmp_val;
+            c.unwinding = 2;
+            st.pending_longjmp = false;
+            st.pending_longjmp_buf = 0;
+            st.pending_longjmp_val = 0;
+        }
+    }
 #endif
 }
 
