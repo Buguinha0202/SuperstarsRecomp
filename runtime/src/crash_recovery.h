@@ -43,9 +43,6 @@ struct ReportSendStatus {
 // saves a sanitized crash report into <data_root>/crash_reports/, and arms the boot recovery modal.
 void on_boot();
 
-// Called once gameplay actually starts (after the launcher) to arm session.lock for crash detection.
-void arm_session();
-
 // Called on clean process exit (exit_process(0)) to remove session.lock.
 void on_clean_exit();
 

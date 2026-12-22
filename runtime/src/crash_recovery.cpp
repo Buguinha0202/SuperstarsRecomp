@@ -835,14 +835,9 @@ void on_boot() {
         g_game_id = game::kInfo.id ? game::kInfo.id : "nx";
         if (g_settings_summary.empty() && !ini_settings.empty()) g_settings_summary = ini_settings;
         g_fatal_msg.clear();
-        g_lock_armed = false;
+        g_lock_armed = true;
+        write_session_lock_locked();
     }
-}
-
-void arm_session() {
-    std::lock_guard lk(g_mu);
-    g_lock_armed = true;
-    write_session_lock_locked();
 }
 
 void on_clean_exit() {
@@ -888,7 +883,6 @@ void record_fatal(const char* msg) {
     if (!msg || !*msg) return;
     std::lock_guard lk(g_mu);
     g_fatal_msg = msg;
-    g_lock_armed = true;
     write_session_lock_locked();
 }
 

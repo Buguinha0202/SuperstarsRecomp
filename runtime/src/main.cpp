@@ -175,7 +175,6 @@ void boot() {
         launcher::prepare_ultrawide_layouts();
     }
 #endif
-    crash_recovery::arm_session();
     nextendo::start_session_heartbeat();
     kernel_init();
     const ModuleInfo* mods[4];
