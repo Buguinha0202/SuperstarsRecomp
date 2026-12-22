@@ -6,6 +6,7 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 ## [Unreleased]
 
 ### Fixed
+- **Intra-module PLT `setjmp` stubs in `sdk` (`SR-568FFC`, `SR-58E348`, `SR-06CABA`):** included defined `R_AARCH64_JUMP_SLOT` entries in `nso.plt_imports()` (`recomp/nso.py`) and defined `setjmp`/`_setjmp`/`__setjmp` symbols in `Emitter.setjmp_addrs` (`recomp/emit.py`) so all 10 `setjmp` call sites in `sdk` (including `nn::image::JpegEncoder::Encode` and `nn::image::PngEncoder::Encode`) are intercepted instead of crashing with `longjmp to buffer ... with no setjmp frame` after the end-of-game board readback. Added `tests/recomp_setjmp_test.py` and bumped `kGameLibAbi` to `5`.
 - **Cross-fiber cooperative `longjmp` propagation (`SR-568FFC`):** propagated `CPU::unwinding == 2` (`unwind_exc` / `unwind_val`) back to the caller fiber/root thread from `fiber_entry_proc` / `posix_fiber_entry` in `runtime/src/svc_fiber.cpp` instead of calling `fatal()` when a Lua coroutine fiber throws to `mainthread->errorJmp`, with cycle-safe `caller_guest` tracking, a 64-hop guard, and unit test `tests/fiber_longjmp_test.cpp`.
 
 ## [0.7.0] - 2026-12-20

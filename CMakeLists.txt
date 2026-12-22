@@ -125,6 +125,8 @@ if(NX_TESTS AND NOT ANDROID)
             add_test(NAME overlay_font_coverage COMMAND "${Python3_EXECUTABLE}"
                      "${CMAKE_SOURCE_DIR}/tests/overlay_font_coverage_test.py")
         endif()
+        add_test(NAME recomp_setjmp COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_SOURCE_DIR}/tests/recomp_setjmp_test.py")
     endif()
     add_executable(gpu_pick_test tests/gpu_pick_test.cpp runtime/src/nvn/nvn_gpu_pick.cpp)
     target_compile_definitions(gpu_pick_test PRIVATE NX_GPU_PICK_STANDALONE)

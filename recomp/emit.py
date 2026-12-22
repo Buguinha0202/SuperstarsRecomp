@@ -129,6 +129,7 @@ class Emitter(ExtOps, VecLdSt, IntOps, FpOps, NeonOps, NeonWideOps):
         self.entries = {f.start for f in an.functions} if an is not None else set()
         self.setjmp_addrs = (
             {a for a, nm in an.plt.items() if nm in ("setjmp", "_setjmp", "__setjmp")}
+            | {a for a, nm in an.names.items() if nm in ("setjmp", "_setjmp", "__setjmp")}
             if an is not None
             else set()
         )

@@ -185,11 +185,11 @@ def apply_relative(m):
 
 
 def plt_imports(m):
-    """GOT slot address -> imported symbol name (JUMP_SLOT and GLOB_DAT)."""
+    """GOT slot address -> symbol name (imported GOT/PLT slots plus intra-module JUMP_SLOT stubs like sdk's setjmp)."""
     out = {}
     for r in m.relocs:
         if r.type in (R_AARCH64_JUMP_SLOT, R_AARCH64_GLOB_DAT, R_AARCH64_ABS64) and r.sym:
             s = m.symbols[r.sym]
-            if s.imported:
+            if s.name and (s.imported or r.type == R_AARCH64_JUMP_SLOT):
                 out[r.offset] = s.name
     return out

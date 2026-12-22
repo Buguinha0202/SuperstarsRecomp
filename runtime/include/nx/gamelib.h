@@ -30,7 +30,8 @@ namespace nx {
 // v2: force rebuild of pre-v0.6.0 game libraries that lacked the volatile nx::ld spinlock fix.
 // v3: cooperative guest C++ stack unwinding via .eh_frame LSDA.
 // v4: cooperative guest setjmp/longjmp unwinding without host C++ exceptions across DLLs.
-constexpr uint32_t kGameLibAbi = 4;
+// v5: intercept intra-module PLT setjmp stubs (sdk JpegEncoder/PngEncoder) in recompiler.
+constexpr uint32_t kGameLibAbi = 5;
 
 // Both sides check it: an older or newer cpu.h with the same kGameLibAbi still can't load.
 constexpr uint64_t gamelib_layout() {
