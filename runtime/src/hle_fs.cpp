@@ -4,7 +4,7 @@
 //   cache: -> private/user/cache<index>
 #include <algorithm>
 #include <cctype>
-#include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -348,6 +348,11 @@ void OpenFile(CPU& c) {  // (FileHandle* out, path, int mode: 1 read, 2 write, 4
     }
     FILE* f = plat::fopen_utf8(utf8(p), (mode & 2) ? "r+b" : "rb");
     if (!f) {
+        static int open_err_logs = 0;
+        if (open_err_logs < 25) {
+            ++open_err_logs;
+            log("fs: OpenFile(%s) fopen failed (mode=%d, errno=%d)", guest.c_str(), mode, errno);
+        }
         c.x[0] = kPathNotFound;
         return;
     }

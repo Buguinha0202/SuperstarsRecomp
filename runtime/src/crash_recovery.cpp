@@ -782,6 +782,19 @@ CrashReportInfo build_and_save_report(bool is_crash, const std::string& version,
     return info;
 }
 
+bool was_launcher_only_exit(const std::vector<std::string>& tail) {
+    bool saw_launcher = false;
+    for (const std::string& line : tail) {
+        if (line.find("launcher: play") != std::string::npos ||
+            line.find("entering nnMain") != std::string::npos ||
+            line.find("entering nn::init::Start") != std::string::npos) {
+            return false;
+        }
+        if (line.find("launcher: shown") != std::string::npos) saw_launcher = true;
+    }
+    return saw_launcher;
+}
+
 }  // namespace
 
 void on_boot() {
@@ -796,18 +809,23 @@ void on_boot() {
 
     if (had_lock || test_forced) {
         const LockData prev = had_lock ? read_session_lock(lock_path) : LockData{};
+        if (had_lock) fs::remove(lock_path, ec);
         fs::path log_prev = fs::path(root) / "nx.log.prev";
         if (!fs::exists(log_prev, ec)) log_prev = fs::path(root) / "nx.log";
         const std::vector<std::string> tail = read_log_tail(log_prev, 600);
         const std::string reason = test_forced && !had_lock
                                        ? "Simulated crash recovery test (NX_TEST_CRASH_MODAL=1)"
                                        : detect_reason(prev.fatal, tail);
-        const std::string settings = !prev.settings.empty() ? prev.settings : read_settings_summary_from_ini();
-        CrashReportInfo report =
-            build_and_save_report(true, prev.version, prev.gpu, prev.driver, prev.nro, reason, settings, tail);
-        std::lock_guard lk(g_mu);
-        g_pending_crash = std::move(report);
-        g_has_pending_crash = true;
+        const bool suppress_launcher_close =
+            had_lock && !test_forced && reason == "Unexpected termination" && was_launcher_only_exit(tail);
+        if (!suppress_launcher_close) {
+            const std::string settings = !prev.settings.empty() ? prev.settings : read_settings_summary_from_ini();
+            CrashReportInfo report =
+                build_and_save_report(true, prev.version, prev.gpu, prev.driver, prev.nro, reason, settings, tail);
+            std::lock_guard lk(g_mu);
+            g_pending_crash = std::move(report);
+            g_has_pending_crash = true;
+        }
     }
 
     {
@@ -817,9 +835,14 @@ void on_boot() {
         g_game_id = game::kInfo.id ? game::kInfo.id : "nx";
         if (g_settings_summary.empty() && !ini_settings.empty()) g_settings_summary = ini_settings;
         g_fatal_msg.clear();
-        g_lock_armed = true;
-        write_session_lock_locked();
+        g_lock_armed = false;
     }
+}
+
+void arm_session() {
+    std::lock_guard lk(g_mu);
+    g_lock_armed = true;
+    write_session_lock_locked();
 }
 
 void on_clean_exit() {
@@ -865,6 +888,7 @@ void record_fatal(const char* msg) {
     if (!msg || !*msg) return;
     std::lock_guard lk(g_mu);
     g_fatal_msg = msg;
+    g_lock_armed = true;
     write_session_lock_locked();
 }
 

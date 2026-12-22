@@ -2131,6 +2131,7 @@ void low_vram_warning_dialog(float w, float h, float k) {
     static bool checked = false;
     static bool should_open = false;
     static bool is_igpu = false;
+    static bool is_low_perf_dgpu = false;
     const fs::path marker = u8(plat::data_root()) / "low_vram_prompt_seen";
     if (!checked) {
         const uint64_t vram = nvn::gpu_vram_bytes();
@@ -2138,6 +2139,8 @@ void low_vram_warning_dialog(float w, float h, float k) {
         if (vram > 0 || igpu) {
             checked = true;
             is_igpu = igpu;
+            constexpr uint64_t kLowPerfVramMax = 3ull * 1024ull * 1024ull * 1024ull + (256ull << 20);  // 3.25 GiB
+            is_low_perf_dgpu = (!igpu && vram > 0 && vram <= kLowPerfVramMax);
             constexpr uint64_t kSixGiB = 6ull * 1024ull * 1024ull * 1024ull;
             if ((igpu || vram < kSixGiB) && !overlay::low_vram_profile() && !file(marker)) should_open = true;
         }
@@ -2150,14 +2153,25 @@ void low_vram_warning_dialog(float w, float h, float k) {
     const int lang = std::clamp(overlay::menu_language(), 0, 13);
     const LowVramText& t = kLowVramText[lang];
     const bool pt = (lang == 13);
-    const char* title = is_igpu ? (pt ? "GPU integrada detectada" : "Integrated GPU Detected") : t.title;
+    const char* title = is_igpu
+        ? (pt ? "GPU integrada detectada" : "Integrated GPU Detected")
+        : (is_low_perf_dgpu ? (pt ? "GPU com pouca VRAM detectada" : "Low-VRAM GPU Detected") : t.title);
     const char* body = is_igpu
         ? (pt ? "Detectamos uma GPU integrada. Opções pesadas como FSR 3 ou AF 16x podem causar lentidão severa. "
                 "Recomendamos aplicar o preset Low (Performance) — 720p, FSR 1, AF 4x e modo Pouca VRAM."
               : "An integrated GPU was detected. Heavy options like FSR 3 or 16x AF can cause severe slowdowns. "
                 "Applying the Low (Performance) preset (720p, FSR 1, 4x AF, and Low VRAM) is recommended.")
-        : t.body;
-    const char* activate = is_igpu ? (pt ? "Aplicar Low (Performance)" : "Apply Low (Performance)") : t.activate;
+        : (is_low_perf_dgpu
+               ? (pt ? "Detectamos uma GPU dedicada com 3 GB ou menos de VRAM. Opções pesadas como FSR 3 ou AF 16x "
+                       "podem causar travamentos de GPU. Recomendamos aplicar o preset Low (Performance) — 720p, "
+                       "FSR 1, AF 4x e modo Pouca VRAM."
+                     : "A dedicated GPU with 3 GB or less VRAM was detected. Heavy options like FSR 3 or 16x AF "
+                       "can cause GPU hangs. Applying the Low (Performance) preset (720p, FSR 1, 4x AF, and Low "
+                       "VRAM) is recommended.")
+               : t.body);
+    const char* activate = (is_igpu || is_low_perf_dgpu)
+        ? (pt ? "Aplicar Low (Performance)" : "Apply Low (Performance)")
+        : t.activate;
     const ui::Theme& th = ui::theme();
     ImGui::SetNextWindowPos({w * 0.5f, h * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
     ImGui::SetNextWindowSize({std::min(w * 0.85f, 660 * k), 0}, ImGuiCond_Always);
@@ -2195,7 +2209,7 @@ void low_vram_warning_dialog(float w, float h, float k) {
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.accent));
         if (ImGui::Button(activate, {0, 44 * k})) {
-            if (is_igpu) overlay::apply_low_performance_preset();
+            if (is_igpu || is_low_perf_dgpu) overlay::apply_low_performance_preset();
             else overlay::set_low_vram_profile(true);
             mark_seen();
             ImGui::CloseCurrentPopup();
