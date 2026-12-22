@@ -262,6 +262,7 @@ def recomplauncher_json(version, repo, bundled_python):
         "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
         "format": 1,
         "name": "SuperstarsRecomp",
+        "handles_discord_presence": True,
         "inputs": [
             {
                 "id": "game",
