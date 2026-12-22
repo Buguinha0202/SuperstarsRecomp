@@ -5,7 +5,13 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-22
+
+> *Note: `kGameLibAbi` bumped to `5`, so the launcher will automatically rebuild the game libraries on first launch.*
+
 ### Fixed
+- **Duplicate Discord Rich Presence in RecompLauncher (`#45`):** added `"handles_discord_presence": true` to `recomplauncher.json` and `tools/pack_release.py` so RecompLauncher suppresses its own Discord status while SuperstarsRecomp runs.
+- **Broken Workshop mod removed (`SR-12A4ED`):** removed `supersized-stars` from `mods-catalog.json` after it caused a crash during `nro_op` character model loading (`./Archive/chara~pc~pc13_catherine.nx.bea`).
 - **False crash reports when closing the launcher (`SR-C3FF75`):** kept `session.lock` armed from `on_boot()` (so real native crashes like `c0000005` / `SIGSEGV` inside the launcher are still reported) while silently suppressing only `"Unexpected termination"` locks whose `nx.log.prev` shows a launcher-only exit with zero error markers (`runtime/src/crash_recovery.cpp`).
 - **Low-VRAM dedicated GPU prompt (`SR-B0BFD5`, `SR-E98840`):** recommended the **Low (Performance)** preset (`720p`, `FSR 1`, `4x AF`, `Low VRAM`) for dedicated GPUs with `<= 3.25 GiB` VRAM (such as 2 GB MX110 / GT 1030) in `runtime/src/launcher/launcher.cpp`, not only integrated GPUs.
 - **Filesystem open-error logging (`SR-FEA2D6` diagnostics):** logged `fopen_utf8` failures (guest path, mode, and `errno`, capped at 25) in `OpenFile` (`runtime/src/hle_fs.cpp`) to distinguish missing RomFS files from OS/antivirus open errors.
