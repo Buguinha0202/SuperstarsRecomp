@@ -439,11 +439,11 @@ fs::path backups_dir_path() { return fs::path(plat::data_root()) / "save_backups
 void write_session_lock_locked() {
     if (!g_lock_armed) return;
     const fs::path lock_path = session_lock_path();
-    const fs::path tmp_path = fs::path(lock_path.string() + ".tmp");
+    const fs::path tmp_path = plat::u8path(plat::path_utf8(lock_path) + ".tmp");
     std::error_code ec;
     fs::create_directories(lock_path.parent_path(), ec);
     {
-        FILE* f = plat::fopen_utf8(tmp_path.string(), "wb");
+        FILE* f = plat::fopen_utf8(plat::path_utf8(tmp_path), "wb");
         if (!f) return;
         std::string payload;
         payload += "version=" + sanitize_single_line(g_version) + "\n";
@@ -477,7 +477,7 @@ struct LockData {
 
 LockData read_session_lock(const fs::path& p) {
     LockData out;
-    FILE* f = plat::fopen_utf8(p.string(), "rb");
+    FILE* f = plat::fopen_utf8(plat::path_utf8(p), "rb");
     if (!f) return out;
     std::string content;
     char buf[1024];
@@ -505,7 +505,7 @@ LockData read_session_lock(const fs::path& p) {
 
 std::string read_settings_summary_from_ini() {
     const fs::path ini_path = fs::path(plat::data_root()) / "pc-settings.ini";
-    FILE* f = plat::fopen_utf8(ini_path.string(), "rb");
+    FILE* f = plat::fopen_utf8(plat::path_utf8(ini_path), "rb");
     if (!f) return "";
     std::string content;
     char buf[4096];
@@ -549,7 +549,7 @@ std::string read_settings_summary_from_ini() {
 
 std::vector<std::string> read_log_tail(const fs::path& log_path, size_t max_lines) {
     std::vector<std::string> out;
-    FILE* f = plat::fopen_utf8(log_path.string(), "rb");
+    FILE* f = plat::fopen_utf8(plat::path_utf8(log_path), "rb");
     if (!f) return out;
     std::string content;
     char buf[4096];
@@ -681,7 +681,7 @@ void prune_old_entries(const fs::path& dir, const std::string& prefix, bool dire
         if (ec) break;
         const bool is_dir = entry.is_directory(ec);
         if (directories != is_dir) continue;
-        const std::string name = entry.path().filename().string();
+        const std::string name = plat::path_utf8(entry.path().filename());
         if (name.rfind(prefix, 0) != 0) continue;
         items.push_back({name, entry.path()});
     }
@@ -715,14 +715,14 @@ CrashReportInfo build_and_save_report(bool is_crash, const std::string& version,
     }
 
     const fs::path rdir = reports_dir_path();
-    plat::make_dirs(rdir.string());
-    info.reports_dir = rdir.string();
+    plat::make_dirs(plat::path_utf8(rdir));
+    info.reports_dir = plat::path_utf8(rdir);
 
     const std::string ts = timestamp_compact();
     const std::string fname = std::string(is_crash ? "crash_" : "bug_") + ts + ".txt";
     const fs::path rpath = rdir / fname;
     info.report_filename = fname;
-    info.report_path = rpath.string();
+    info.report_path = plat::path_utf8(rpath);
 
     std::ostringstream file_ss;
     file_ss << (is_crash ? "SuperstarsRecomp Crash Report\n" : "SuperstarsRecomp Bug Report\n");
@@ -845,7 +845,7 @@ void on_clean_exit() {
     g_lock_armed = false;
     std::error_code ec;
     fs::remove(session_lock_path(), ec);
-    fs::remove(fs::path(session_lock_path().string() + ".tmp"), ec);
+    fs::remove(plat::u8path(plat::path_utf8(session_lock_path()) + ".tmp"), ec);
 }
 
 void set_gpu_name(const char* name) { set_gpu_info(name, nullptr); }
@@ -1075,7 +1075,7 @@ void backup_current_save() {
     if (!fs::exists(src, ec) || !fs::is_directory(src, ec) || fs::is_empty(src, ec)) return;
 
     const fs::path bdir = backups_dir_path();
-    plat::make_dirs(bdir.string());
+    plat::make_dirs(plat::path_utf8(bdir));
 
     const std::string ts = timestamp_compact();
     const fs::path staging = bdir / (".staging_" + ts);
@@ -1109,9 +1109,9 @@ std::vector<SaveBackupInfo> list_save_backups() {
     for (const auto& entry : fs::directory_iterator(bdir, ec)) {
         if (ec) break;
         if (!entry.is_directory(ec)) continue;
-        const std::string id = entry.path().filename().string();
+        const std::string id = plat::path_utf8(entry.path().filename());
         if (id.rfind("backup_", 0) != 0) continue;
-        list.push_back({id, format_backup_display_time(id), entry.path().string()});
+        list.push_back({id, format_backup_display_time(id), plat::path_utf8(entry.path())});
     }
     std::sort(list.begin(), list.end(),
               [](const SaveBackupInfo& a, const SaveBackupInfo& b) { return a.id > b.id; });
@@ -1129,7 +1129,7 @@ bool restore_save_backup(const std::string& backup_id, std::string& out_error) {
     }
 
     const fs::path dst = profiles::save_path(plat::data_root(), profiles::current());
-    plat::make_dirs(bdir.string());
+    plat::make_dirs(plat::path_utf8(bdir));
     if (fs::exists(dst, ec) && !fs::is_empty(dst, ec)) {
         const fs::path pre = bdir / "pre_restore";
         const fs::path pre_tmp = bdir / ".pre_restore_tmp";
@@ -1154,7 +1154,7 @@ bool restore_save_backup(const std::string& backup_id, std::string& out_error) {
         return false;
     }
 
-    plat::make_dirs(dst.string());
+    plat::make_dirs(plat::path_utf8(dst));
     fs::copy(restore_stage, dst, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
     fs::remove_all(restore_stage, ec);
     if (ec) {

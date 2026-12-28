@@ -26,7 +26,8 @@ RE_HANG_FRAME = re.compile(r"hang:\s+no\s+frame\b.*")
 RE_HANG_RUNNING = re.compile(r"hang:\s+thread\s+\S+.*:\s+running\b")
 RE_AT_LR = re.compile(r"^\s*at\s+lr\s+(.+)$")
 RE_FRAME0 = re.compile(r"^\s*#0\s+(.+)$")
-RE_DEVICE_LOST = re.compile(r"(VK_ERROR_DEVICE_LOST|device\s+lost|gpu\s+hang|GpuPhase[^\r\n]*|nv_checkpoints[^\r\n]*)", re.IGNORECASE)
+RE_DEVICE_LOST = re.compile(r"(VK_ERROR_DEVICE_LOST|device\s+lost|gpu\s+hang|GpuPhase[^\r\n]*)", re.IGNORECASE)
+RE_FATAL = re.compile(r"FATAL:\s*(.+)")
 RE_CRASH = re.compile(r"(Unhandled exception|EXCEPTION_[A-Z0-9_]+|SIGSEGV|SIGABRT|Assertion failed|Fatal error)", re.IGNORECASE)
 RE_WIN_CRASH = re.compile(r"CRASH:\s+exception\s+([0-9a-f]+)\s+at\s+([^\s(]+)", re.IGNORECASE)
 RE_SANITIZED_TAIL = re.compile(r"^---\s+Sanitized Log Tail\s+\((\d+)\s+lines", re.IGNORECASE)
@@ -284,6 +285,14 @@ def analyze_report_dir(report_dir: Path, meta: dict) -> dict:
             sig_seen.add(name)
             signatures.append(name)
 
+    def classify_fatal(msg: str) -> str:
+        low = msg.lower()
+        if low.startswith("host exception:"):
+            return f"Host exception: {msg.split(':', 1)[1].strip()}"
+        if "locale not supported" in low:
+            return "Host exception: locale not supported"
+        return f"Fatal: {msg[:80]}"
+
     reason_text = f"{meta.get('reason', '')} {meta.get('player_note', '')} {meta.get('title', '')}"
     if RE_DEVICE_LOST.search(reason_text):
         add_sig("VK_ERROR_DEVICE_LOST / GPU Hang")
@@ -294,6 +303,10 @@ def analyze_report_dir(report_dir: Path, meta: dict) -> dict:
             crash_detail = m_win_reason.group(0).strip()
     elif RE_CRASH.search(reason_text):
         add_sig("Crash / Exception")
+    elif "host exception:" in str(meta.get("reason", "")).lower():
+        add_sig(classify_fatal(str(meta.get("reason", "")).strip()))
+        if not crash_detail:
+            crash_detail = str(meta.get("reason", "")).strip()
 
     log_files = sorted(
         [p for p in report_dir.iterdir() if p.is_file() and p.suffix.lower() in {".log", ".txt"}],
@@ -330,6 +343,13 @@ def analyze_report_dir(report_dir: Path, meta: dict) -> dict:
                         add_sig(f"Crash (exception {m_wcr.group(1).lower()})")
                         if not crash_detail:
                             crash_detail = f"exception {m_wcr.group(1).lower()} at {m_wcr.group(2)}"
+
+                    m_fat = RE_FATAL.search(line)
+                    if m_fat:
+                        fmsg = m_fat.group(1).strip()
+                        add_sig(classify_fatal(fmsg))
+                        if not crash_detail:
+                            crash_detail = f"FATAL: {fmsg}"
 
                     m_cr = RE_CRASH.search(line)
                     if m_cr:

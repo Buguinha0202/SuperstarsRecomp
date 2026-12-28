@@ -201,6 +201,12 @@ uint64_t monotonic_ns() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 // ---- files and output -----------------------------------------------------------------------------------------
 
+std::string getenv_utf8(const char* name) {
+    const char* v = name ? std::getenv(name) : nullptr;
+    return (v && *v) ? std::string(v) : std::string{};
+}
+std::filesystem::path u8path(std::string_view s) { return std::filesystem::path(s); }
+std::string path_utf8(const std::filesystem::path& p) { return p.native(); }
 FILE* fopen_utf8(const std::string& path, const char* mode) { return std::fopen(path.c_str(), mode); }
 int64_t ftell64(FILE* f) { return ftello(f); }
 int fseek64(FILE* f, int64_t off, int origin) { return fseeko(f, off, origin); }

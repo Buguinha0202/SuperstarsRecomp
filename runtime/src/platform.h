@@ -6,8 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nx::plat {
@@ -56,6 +58,9 @@ bool profile(const int64_t* tids, const uint64_t* const* guest_lr, size_t count,
 uint64_t monotonic_ns();
 
 // ---- files ----
+std::string getenv_utf8(const char* name);
+std::filesystem::path u8path(std::string_view s);
+std::string path_utf8(const std::filesystem::path& p);
 FILE* fopen_utf8(const std::string& path, const char* mode);
 int64_t ftell64(FILE* f);
 int fseek64(FILE* f, int64_t off, int origin);

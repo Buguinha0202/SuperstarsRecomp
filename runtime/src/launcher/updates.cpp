@@ -92,11 +92,8 @@ const char* suffix() {
 
 constexpr const char* kManifest = "mps-manifest.txt";
 
-fs::path u8(const std::string& s) { return fs::path(reinterpret_cast<const char8_t*>(s.c_str())); }
-std::string str(const fs::path& p) {
-    auto s = p.u8string();
-    return std::string(reinterpret_cast<const char*>(s.data()), s.size());
-}
+fs::path u8(const std::string& s) { return plat::u8path(s); }
+std::string str(const fs::path& p) { return plat::path_utf8(p); }
 std::string env(const char* n) {
     const char* e = std::getenv(n);
     return e ? e : "";

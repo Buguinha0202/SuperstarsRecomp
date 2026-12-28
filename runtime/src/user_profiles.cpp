@@ -1,8 +1,8 @@
 #include "user_profiles.h"
+#include "platform.h"
 #include <filesystem>
 #include <string_view>
-static inline std::filesystem::path nx_u8path(std::string_view s) { return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size())); }
-#include "platform.h"
+static inline std::filesystem::path nx_u8path(std::string_view s) { return nx::plat::u8path(s); }
 
 #include <algorithm>
 #include <cstdio>
@@ -42,7 +42,8 @@ std::string sanitize_profile_name(const char* raw) {
 std::string default_profile_name() {
 #if defined(_WIN32)
     for (const char* env : {"COMPUTERNAME", "USERNAME"}) {
-        if (std::string name = sanitize_profile_name(std::getenv(env)); !name.empty()) return name;
+        const std::string raw = plat::getenv_utf8(env);
+        if (std::string name = sanitize_profile_name(raw.c_str()); !name.empty()) return name;
     }
 #else
     char host[256] = {};
@@ -236,7 +237,7 @@ static bool copy_save_dir(const std::filesystem::path& from, const std::filesyst
         std::error_code ignored;
         if (exists) {
             fs::rename(backup, to, ignored);
-            if (ignored) { error = "Copy failed; the original save remains at " + backup.string(); return false; }
+            if (ignored) { error = "Copy failed; the original save remains at " + plat::path_utf8(backup); return false; }
             backup.clear();
         }
         fs::remove_all(stage, ignored);
@@ -321,8 +322,8 @@ std::vector<EmulatorSave> detect_emulator_saves() {
     std::vector<NamedRoot> yuzu_roots;
     std::vector<NamedRoot> ryu_roots;
 #ifdef _WIN32
-    if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata) {
-        const fs::path base(appdata);
+    if (std::string appdata = plat::getenv_utf8("APPDATA"); !appdata.empty()) {
+        const fs::path base = plat::u8path(appdata);
         yuzu_roots.push_back({"Eden", base / "eden" / "nand" / "user" / "save"});
         yuzu_roots.push_back({"Yuzu", base / "yuzu" / "nand" / "user" / "save"});
         yuzu_roots.push_back({"Suyu", base / "suyu" / "nand" / "user" / "save"});
@@ -371,7 +372,7 @@ std::vector<EmulatorSave> detect_emulator_saves() {
                 for (const char* tid : tids) {
                     const fs::path candidate = uid_dir.path() / tid;
                     if (is_game_save(candidate)) {
-                        add_unique(std::string(entry.label) + " (" + short_id(uid_dir.path().filename().string()) + ")",
+                        add_unique(std::string(entry.label) + " (" + short_id(plat::path_utf8(uid_dir.path().filename())) + ")",
                                    candidate);
                     }
                 }
@@ -391,7 +392,7 @@ std::vector<EmulatorSave> detect_emulator_saves() {
             const fs::path slot1 = slot_parent.path() / "1";
             const fs::path candidate = is_game_save(slot0) ? slot0 : (is_game_save(slot1) ? slot1 : fs::path{});
             if (!candidate.empty()) {
-                std::string id = slot_parent.path().filename().string();
+                std::string id = plat::path_utf8(slot_parent.path().filename());
                 size_t nz = id.find_first_not_of('0');
                 if (nz != std::string::npos) id = id.substr(nz);
                 add_unique(std::string(entry.label) + " (save " + id + ")", candidate);

@@ -51,12 +51,20 @@ constexpr const char* kDefaultCatalogUrl =
 constexpr const char* kMetaFilename = ".workshop.json";
 
 fs::path u8(const std::string& s) {
+#if !defined(NX_WORKSHOP_CORE_ONLY)
+    return plat::u8path(s);
+#else
     return fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+#endif
 }
 
 std::string str(const fs::path& p) {
+#if !defined(NX_WORKSHOP_CORE_ONLY)
+    return plat::path_utf8(p);
+#else
     auto s = p.u8string();
     return std::string(reinterpret_cast<const char*>(s.data()), s.size());
+#endif
 }
 
 std::string to_lower(std::string s) {

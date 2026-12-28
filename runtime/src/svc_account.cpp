@@ -1,5 +1,6 @@
 // acc:u0 (accounts) and the storage objects am hands out (launch parameters).
 #include "ipc.h"
+#include "platform.h"
 #include "kernel.h"
 #include "user_profiles.h"
 #include "profile_image.h"
@@ -12,7 +13,7 @@
 #include <fstream>
 #include <filesystem>
 #include <string_view>
-static inline std::filesystem::path nx_u8path(std::string_view s) { return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size())); }
+static inline std::filesystem::path nx_u8path(std::string_view s) { return nx::plat::u8path(s); }
 
 namespace nx {
 

@@ -55,11 +55,8 @@ namespace rows = overlay::rows;
 
 namespace {
 
-fs::path u8(const std::string& s) { return fs::path(reinterpret_cast<const char8_t*>(s.c_str())); }
-std::string str(const fs::path& p) {
-    auto s = p.u8string();
-    return std::string(reinterpret_cast<const char*>(s.data()), s.size());
-}
+fs::path u8(const std::string& s) { return plat::u8path(s); }
+std::string str(const fs::path& p) { return plat::path_utf8(p); }
 bool file(const fs::path& p) {
     std::error_code ec;
     return fs::is_regular_file(p, ec);
@@ -113,7 +110,7 @@ const char* game_title() { return nx::game::kInfo.title; }
 void save_config(const Config& c) {
     plat::make_dirs(plat::data_root());
     const fs::path dest = config_path();
-    const fs::path tmp = fs::path(dest.u8string() + u8".tmp");
+    const fs::path tmp = plat::u8path(plat::path_utf8(dest) + ".tmp");
     {
         std::ofstream f(tmp, std::ios::trunc);
         if (!f) return;
@@ -176,8 +173,8 @@ Kit find_kit() {
         }
     }
     // a developer's build: NX_SETUP_SCRIPT=<checkout>/tools/setup_game.py, NX_SETUP_PYTHON=<a Python with the deps>
-    if (const char* s = std::getenv("NX_SETUP_SCRIPT"); s && *s) k.script = s;
-    if (const char* p = std::getenv("NX_SETUP_PYTHON"); p && *p) k.python = p;
+    if (std::string s = plat::getenv_utf8("NX_SETUP_SCRIPT"); !s.empty()) k.script = std::move(s);
+    if (std::string p = plat::getenv_utf8("NX_SETUP_PYTHON"); !p.empty()) k.python = std::move(p);
     if (!k.script.empty() && k.python.empty()) k.python =
 #if defined(_WIN32)
         "python";
@@ -900,14 +897,13 @@ void page_play() {
 
 // ---- the folder browser ----
 std::string home_folder() {
-    const char* h = std::getenv(
+    return plat::getenv_utf8(
 #if defined(_WIN32)
         "USERPROFILE"
 #else
         "HOME"
 #endif
     );
-    return h && *h ? h : "";
 }
 
 void browse_open(int which) {
@@ -1070,7 +1066,7 @@ std::string auto_find_prod_keys(const std::string& near_file) {
     }
     candidates.push_back(u8(plat::data_root()) / "prod.keys");
 #if defined(_WIN32)
-    if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata) {
+    if (std::string appdata = plat::getenv_utf8("APPDATA"); !appdata.empty()) {
         const fs::path ad = u8(appdata);
         candidates.push_back(ad / "Ryujinx" / "system" / "prod.keys");
         candidates.push_back(ad / "yuzu" / "keys" / "prod.keys");
@@ -1078,11 +1074,11 @@ std::string auto_find_prod_keys(const std::string& near_file) {
         candidates.push_back(ad / "citron" / "keys" / "prod.keys");
         candidates.push_back(ad / "eden" / "keys" / "prod.keys");
     }
-    if (const char* home = std::getenv("USERPROFILE"); home && *home) {
+    if (std::string home = plat::getenv_utf8("USERPROFILE"); !home.empty()) {
         candidates.push_back(u8(home) / ".switch" / "prod.keys");
     }
 #else
-    if (const char* home = std::getenv("HOME"); home && *home) {
+    if (std::string home = plat::getenv_utf8("HOME"); !home.empty()) {
         const fs::path hm = u8(home);
         candidates.push_back(hm / ".config" / "Ryujinx" / "system" / "prod.keys");
         candidates.push_back(hm / ".local" / "share" / "yuzu" / "keys" / "prod.keys");
@@ -1656,7 +1652,7 @@ void profile_dialog(bool open) {
             int bi = std::atoi(icon + 8);
             icon_label = (bi >= 0 && bi < 6) ? builtin_names[bi] : icon;
         } else {
-            icon_short = fs::path(u8(icon)).filename().string();
+            icon_short = str(u8(icon).filename());
             icon_label = icon_short.empty() ? icon : icon_short.c_str();
         }
     }

@@ -11,8 +11,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <string_view>
-static inline std::filesystem::path nx_u8path(std::string_view s) { return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size())); }
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -435,8 +433,64 @@ uint64_t monotonic_ns() {
 
 // ---- files and output -----------------------------------------------------------------------------------------
 
+std::string getenv_utf8(const char* name) {
+    if (!name || !*name) return {};
+    int wn = MultiByteToWideChar(CP_UTF8, 0, name, -1, nullptr, 0);
+    if (wn <= 1) return {};
+    std::wstring wname(static_cast<size_t>(wn) - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, name, -1, wname.data(), wn);
+    DWORD len = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
+    if (len == 0) return {};
+    std::wstring wval(len, L'\0');
+    DWORD got = GetEnvironmentVariableW(wname.c_str(), wval.data(), len);
+    if (got == 0) return {};
+    if (got >= len) {
+        wval.resize(got + 1);
+        got = GetEnvironmentVariableW(wname.c_str(), wval.data(), static_cast<DWORD>(wval.size()));
+        if (got == 0) return {};
+    }
+    wval.resize(got);
+    int un = WideCharToMultiByte(CP_UTF8, 0, wval.data(), static_cast<int>(wval.size()), nullptr, 0, nullptr, nullptr);
+    if (un <= 0) return {};
+    std::string out(static_cast<size_t>(un), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wval.data(), static_cast<int>(wval.size()), out.data(), un, nullptr, nullptr);
+    return out;
+}
+
+std::filesystem::path u8path(std::string_view s) {
+    if (s.empty()) return {};
+    const int n = static_cast<int>(s.size());
+    int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), n, nullptr, 0);
+    UINT cp = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    if (wn <= 0) {
+        cp = CP_ACP;
+        flags = 0;
+        wn = MultiByteToWideChar(cp, flags, s.data(), n, nullptr, 0);
+    }
+    if (wn <= 0) {
+        cp = CP_UTF8;
+        flags = 0;
+        wn = MultiByteToWideChar(cp, flags, s.data(), n, nullptr, 0);
+    }
+    if (wn <= 0) return {};
+    std::wstring w(static_cast<size_t>(wn), L'\0');
+    MultiByteToWideChar(cp, flags, s.data(), n, w.data(), wn);
+    return std::filesystem::path(std::move(w));
+}
+
+std::string path_utf8(const std::filesystem::path& p) {
+    const std::wstring& w = p.native();
+    if (w.empty()) return {};
+    const int un = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (un <= 0) return {};
+    std::string out(static_cast<size_t>(un), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), un, nullptr, nullptr);
+    return out;
+}
+
 FILE* fopen_utf8(const std::string& path, const char* mode) {
-    std::wstring wp = nx_u8path(path).wstring();
+    std::wstring wp = u8path(path).wstring();
     std::wstring wm(mode, mode + std::strlen(mode));
     return _wfopen(wp.c_str(), wm.c_str());
 }
@@ -452,7 +506,7 @@ uint64_t read_at(FILE* f, int64_t off, void* buf, uint64_t size) {
 }
 bool make_dirs(const std::string& path) {
     std::error_code ec;
-    std::filesystem::create_directories(nx_u8path(path), ec);
+    std::filesystem::create_directories(u8path(path), ec);
     return !ec;
 }
 
@@ -483,14 +537,9 @@ std::string clean_root_string(std::string s) {
     return s;
 }
 
-std::string path_utf8(const std::filesystem::path& p) {
-    const auto u = p.u8string();
-    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
-}
-
 bool paths_same(const std::string& a, const std::string& b) {
-    const auto pa = nx_u8path(clean_root_string(a)).lexically_normal();
-    const auto pb = nx_u8path(clean_root_string(b)).lexically_normal();
+    const auto pa = u8path(clean_root_string(a)).lexically_normal();
+    const auto pb = u8path(clean_root_string(b)).lexically_normal();
     std::error_code ec;
     if (std::filesystem::exists(pa, ec) && std::filesystem::exists(pb, ec)) {
         const bool eq = std::filesystem::equivalent(pa, pb, ec);
@@ -500,7 +549,7 @@ bool paths_same(const std::string& a, const std::string& b) {
 }
 
 std::filesystem::path data_root_pointer_path() {
-    return nx_u8path(default_data_root()) / "data_root.txt";
+    return u8path(default_data_root()) / "data_root.txt";
 }
 
 }  // namespace
@@ -518,7 +567,7 @@ std::string default_data_root() {
 std::string data_root() {
     std::lock_guard lk(g_data_root_mutex);
     if (g_has_data_root_override) return g_data_root_value;
-    if (const char* r = std::getenv("NX_DATA_ROOT"); r && *r) return r;
+    if (std::string r = getenv_utf8("NX_DATA_ROOT"); !r.empty()) return r;
     if (!g_data_root_loaded) {
         g_data_root_loaded = true;
         std::ifstream f(data_root_pointer_path());
@@ -527,7 +576,7 @@ std::string data_root() {
             line = clean_root_string(std::move(line));
             if (!line.empty()) {
                 std::error_code ec;
-                const auto p = nx_u8path(line);
+                const auto p = u8path(line);
                 if (std::filesystem::is_directory(p, ec) || (std::filesystem::create_directories(p, ec) && !ec)) {
                     g_data_root_value = std::move(line);
                     return g_data_root_value;
@@ -553,7 +602,7 @@ bool set_data_root(const std::string& path) {
         g_data_root_value = def;
         return true;
     }
-    const auto target = nx_u8path(cleaned);
+    const auto target = u8path(cleaned);
     if (!std::filesystem::is_directory(target, ec) && (!std::filesystem::create_directories(target, ec) || ec))
         return false;
     std::filesystem::create_directories(ptr.parent_path(), ec);
@@ -768,7 +817,7 @@ static void apply_input_bindings(const PcMenuState& state) {
 }
 
 static void save_pc_settings() {
-    std::ofstream file(nx_u8path(data_root()) / "pc-settings.ini", std::ios::trunc);
+    std::ofstream file(u8path(data_root()) / "pc-settings.ini", std::ios::trunc);
     if (!file) return;
     file << "width=" << g_pc_settings.width << "\nheight=" << g_pc_settings.height << "\nvolume=" << g_pc_settings.volume
          << "\naudio_mode=" << g_pc_settings.audio_mode << "\nstereo_separation=" << g_pc_settings.stereo_separation
@@ -1064,12 +1113,12 @@ static void apply_loaded_pc_settings(const PcMenuState& state) {
 }
 
 static void load_pc_settings() {
-    parse_pc_settings_file(nx_u8path(data_root()) / "pc-settings.ini", g_pc_settings);
+    parse_pc_settings_file(u8path(data_root()) / "pc-settings.ini", g_pc_settings);
     apply_loaded_pc_settings(g_pc_settings);
 }
 
 void reload_pc_settings() {
-    const auto ini = nx_u8path(data_root()) / "pc-settings.ini";
+    const auto ini = u8path(data_root()) / "pc-settings.ini";
     std::error_code ec;
     if (!std::filesystem::is_regular_file(ini, ec)) return;
     PcMenuState fresh;
@@ -2740,9 +2789,9 @@ void reveal_file(const std::string& path) {
         if (c == '/') c = '\\';
     }
     std::error_code ec;
-    if (!std::filesystem::exists(nx_u8path(win_path), ec)) {
-        const auto parent = nx_u8path(win_path).parent_path();
-        if (!parent.empty()) open_folder(parent.string());
+    if (!std::filesystem::exists(u8path(win_path), ec)) {
+        const auto parent = u8path(win_path).parent_path();
+        if (!parent.empty()) open_folder(path_utf8(parent));
         return;
     }
     const std::wstring arg = L"/select,\"" + utf16(win_path) + L"\"";

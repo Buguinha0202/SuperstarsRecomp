@@ -1,5 +1,6 @@
 // Game version and compatibility detection for Super Mario Bros. Wonder ExeFS, RomFS, and output folders.
 #include "launcher/game_version.h"
+#include "platform.h"
 
 #include <algorithm>
 #include <array>
@@ -171,14 +172,9 @@ std::string read_key(const fs::path& p, const char* key) {
     return {};
 }
 
-std::string str_u8(const fs::path& p) {
-    const auto u = p.u8string();
-    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
-}
+std::string str_u8(const fs::path& p) { return plat::path_utf8(p); }
 
-fs::path path_u8(const std::string& s) {
-    return fs::path(reinterpret_cast<const char8_t*>(s.c_str()));
-}
+fs::path path_u8(const std::string& s) { return plat::u8path(s); }
 
 }  // namespace
 
