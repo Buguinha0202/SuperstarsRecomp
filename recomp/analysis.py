@@ -125,6 +125,7 @@ def analyze(m, log=print):
             t = _imm(IMM.search(op).group(1))
             if t0 <= t < text_end and t in insns:
                 entries.add(t) if _looks_like_code_pointer(an, a, t) else None
+    entries |= _adrp_add_code_pointers(an, insns, t0, text_end)
     entries.add(t0) if t0 in insns else None
     fde_bounds = {f.start: f.start + f.size for f in fdes}
     log(f"  seeds: {len(fdes)} FDE, {len(an.plt)} PLT stubs, {len(entries)} entries")
@@ -173,6 +174,53 @@ def _looks_like_code_pointer(an, a, t):
         if mn == "add" and "lsl #2" in op:
             return False
     return True
+
+
+def _adrp_add_code_pointers(an, insns, t0, text_end):
+    """Find static leaf/helper function addresses formed via adrp+add into .text."""
+    found = set()
+    for a, (mn, op) in insns.items():
+        if mn != "adrp":
+            continue
+        ops = _ops(op)
+        if len(ops) != 2:
+            continue
+        m_imm = IMM.search(ops[1])
+        if not m_imm:
+            continue
+        reg = _regno(ops[0])
+        page = _imm(m_imm.group(1))
+        for k in range(1, 5):
+            na = a + 4 * k
+            nins = insns.get(na)
+            if not nins:
+                break
+            nmn, nop = nins
+            nops = _ops(nop)
+            if (nmn == "add" and len(nops) == 3 and _regno(nops[1]) == reg
+                    and nops[2].startswith("#") and "lsl" not in nop):
+                t = page + _imm(nops[2][1:])
+                if t0 <= t < text_end and (t & 3) == 0 and t in insns and not _in_plt(an, t):
+                    dst_reg = _regno(nops[0])
+                    is_jt_or_load = False
+                    for j in range(1, 5):
+                        jins = insns.get(na + 4 * j)
+                        if not jins:
+                            break
+                        jmn, jop = jins
+                        if jmn == "add" and ("lsl #2" in jop or "sxtw #2" in jop or "uxtw #2" in jop):
+                            is_jt_or_load = True
+                            break
+                        if jmn.startswith("ldr") and f"[x{dst_reg}" in jop:
+                            is_jt_or_load = True
+                            break
+                    if not is_jt_or_load:
+                        found.add(t)
+                if _regno(nops[0]) == reg:
+                    break
+            elif nmn not in NO_DEST and nops and _regno(nops[0]) == reg:
+                break
+    return found
 
 
 def _ranges(an, entries, fdes, fde_bounds):

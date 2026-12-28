@@ -31,7 +31,8 @@ namespace nx {
 // v3: cooperative guest C++ stack unwinding via .eh_frame LSDA.
 // v4: cooperative guest setjmp/longjmp unwinding without host C++ exceptions across DLLs.
 // v5: intercept intra-module PLT setjmp stubs (sdk JpegEncoder/PngEncoder) in recompiler.
-constexpr uint32_t kGameLibAbi = 5;
+// v6: seed adrp+add code pointers in recompiler (fixes mid-function call main+a1ed30).
+constexpr uint32_t kGameLibAbi = 6;
 
 // Both sides check it: an older or newer cpu.h with the same kGameLibAbi still can't load.
 constexpr uint64_t gamelib_layout() {
