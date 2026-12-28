@@ -722,7 +722,16 @@ bool init() {
 #if defined(__ANDROID__)
     make_upload_buffer(128ull << 20);
 #else
-    make_upload_buffer(256ull << 20);
+    // Intel iGPUs (Iris Xe / Gen12) cycle black screens once upload ring offsets cross 128 MiB (#27);
+    // cap the ring to 128 MiB on Intel (NX_UPLOAD_RING_MB overrides if needed for bisecting).
+    uint64_t upload_mb = props.vendorID == 0x8086 ? 128ull : 256ull;
+    if (const char* e = std::getenv("NX_UPLOAD_RING_MB")) {
+        int v = std::atoi(e);
+        if (v >= 32 && v <= 512) upload_mb = uint64_t(v);
+    }
+    if (props.vendorID == 0x8086)
+        log("nvn/vk: Intel GPU upload ring capped to %llu MiB (#27)", (unsigned long long)upload_mb);
+    make_upload_buffer(upload_mb << 20);
 #endif
     if (async_gpu())
         frame_init(g_pool, g_family, g_upload, g_upload_ptr, g_upload_size);  // the upload buffer: the slots' ring

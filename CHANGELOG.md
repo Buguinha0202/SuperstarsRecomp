@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Fixed
+- **Intel Iris Xe periodic black-screen mitigation (`#27`):** capped the Vulkan upload ring to `128 MiB` (`NX_UPLOAD_RING_MB` override) and disabled `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC` by default (`NX_DYNAMIC_UBO=1` override) on Intel GPUs (`vendorID == 0x8086`) in `runtime/src/nvn/nvn_vk.cpp` and `runtime/src/nvn/nvn_pipeline.cpp` without affecting NVIDIA, AMD, or Apple GPUs.
+
 ## [0.7.1] - 2026-12-22
 
 > *Note: `kGameLibAbi` bumped to `5`, so the launcher will automatically rebuild the game libraries on first launch.*

@@ -561,17 +561,22 @@ const ProgramLayout& program_layout(const std::vector<const ShaderInfo*>& stages
             vb.stageFlags |= stage_bit(s->stage);
         }
     ProgramLayout pl;
-    // On by default everywhere except macOS/MoltenVK (NX_DYNAMIC_UBO=0/1 overrides): on the Mac (MoltenVK) every
-    // frame came out black and the GPU hung a few thousand frames in (2026-10-01), cause not found yet.
+    // On by default everywhere except macOS/MoltenVK and Intel GPUs (NX_DYNAMIC_UBO=0/1 overrides): on the Mac
+    // (MoltenVK) every frame came out black and the GPU hung a few thousand frames in (2026-10-01); on Intel Iris Xe
+    // (#27), cycling blackouts correlate with upload-ring offsets / dynamic UBO bindings.
     static const uint32_t max_dynamic = [] {
         const char* e = std::getenv("NX_DYNAMIC_UBO");
+        VkPhysicalDeviceProperties p{};
+        p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
 #if !defined(__APPLE__)
         if (e && e[0] == '0') return 0u;
+        if (p.vendorID == 0x8086 && !(e && e[0] == '1')) {
+            log("nvn/vk: uniform buffers dynamic offsets disabled by default on Intel GPU (#27; NX_DYNAMIC_UBO=1 overrides)");
+            return 0u;
+        }
 #else
         if (!e || e[0] != '1') return 0u;
 #endif
-        VkPhysicalDeviceProperties p{};
-        p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
         log("nvn/vk: uniform buffers bound with dynamic offsets (up to %u per layout)",
             p.limits.maxDescriptorSetUniformBuffersDynamic);
         return p.limits.maxDescriptorSetUniformBuffersDynamic;
