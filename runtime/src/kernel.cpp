@@ -424,6 +424,52 @@ static void thread_main(void* p) {
     t_self_owner.reset();
 }
 
+struct TlsSlot {
+    uint64_t tls;
+    uint64_t block;
+};
+
+struct TlsPool {
+    std::mutex lock;
+    std::vector<TlsSlot> free_slots;
+};
+
+static TlsPool& tls_pool() {
+    static TlsPool* pool = new TlsPool();
+    return *pool;
+}
+
+static TlsSlot alloc_tls_slot() {
+    TlsSlot slot{};
+    {
+        auto& pool = tls_pool();
+        std::lock_guard lk(pool.lock);
+        if (!pool.free_slots.empty()) {
+            slot = pool.free_slots.back();
+            pool.free_slots.pop_back();
+        }
+    }
+    if (slot.tls && slot.block) {
+        std::memset(reinterpret_cast<void*>(slot.tls), 0, 0x1000);
+        std::memset(reinterpret_cast<void*>(slot.block), 0, 0x4000);
+        return slot;
+    }
+    slot.tls = kernel_alloc(0x1000);
+    slot.block = kernel_alloc(0x4000);
+    return slot;
+}
+
+static void free_tls_slot(uint64_t tls, uint64_t block) {
+    if (!tls || !block) return;
+    auto& pool = tls_pool();
+    std::lock_guard lk(pool.lock);
+    pool.free_slots.push_back({tls, block});
+}
+
+KThread::~KThread() {
+    free_tls_slot(tls, tls_block);
+}
+
 static std::shared_ptr<KThread> new_thread(uint64_t entry, uint64_t arg, uint64_t sp, int prio, int core) {
     auto t = std::make_shared<KThread>();
     t->self = t;
@@ -431,18 +477,22 @@ static std::shared_ptr<KThread> new_thread(uint64_t entry, uint64_t arg, uint64_
     t->entry = entry;
     t->prio = prio;
     t->core = core;
-    t->tls = kernel_alloc(0x1000);  // one TLS page per thread (0x200 used)
+    TlsSlot slot = alloc_tls_slot();  // one TLS page (0x200 used) + static TLS block, recycled on KThread destruction
+    t->tls = slot.tls;
+    t->tls_block = slot.block;
     // Static TLS block for the thread (what rtld and the libc provide on Horizon): the thread pointer, stored at
     // TLS region +0x1F0 where nn::os loads TPIDR_EL0 from. main's TLS is 0x440 bytes of .tbss at tp+0x10.
-    uint64_t block = kernel_alloc(0x4000);
-    init_tls_block(block);  // main's .tdata initial values (Wonder: 16 bytes, {-1, 0}); the rest is .tbss, zero
-    st<uint64_t>(t->tls + 0x1F0, block);
-    t->ctx.tpidr = block;
+    init_tls_block(t->tls_block);  // main's .tdata initial values (Wonder: 16 bytes, {-1, 0}); the rest is .tbss, zero
+    st<uint64_t>(t->tls + 0x1F0, t->tls_block);
+    t->ctx.tpidr = t->tls_block;
     t->ctx.x[0] = arg;
     t->ctx.x[31] = sp;
     t->ctx.tpidrro = t->tls;
     t->handle = handle_add(t);
     std::lock_guard al(g_all_lock);
+    g_all.erase(std::remove_if(g_all.begin(), g_all.end(),
+                               [](const std::weak_ptr<KThread>& w) { return w.expired(); }),
+                g_all.end());
     g_all.push_back(t);
     return t;
 }

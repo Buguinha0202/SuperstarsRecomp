@@ -51,7 +51,10 @@ uint64_t kernel_alloc(uint64_t size, uint64_t align) {
     std::lock_guard lk(g_vm_lock);
     uint64_t a = (g_kernel_next + align - 1) & ~(align - 1);
     size = (size + 0xFFF) & ~0xFFFull;
-    if (a + size > kKernelBase + kKernelSize) fatal("kernel region exhausted");
+    if (a + size > kKernelBase + kKernelSize)
+        fatal("kernel region exhausted (req %llu bytes, used %.1f / %.1f MiB)",
+              (unsigned long long)size, double(g_kernel_next - kKernelBase) / (1024.0 * 1024.0),
+              double(kKernelSize) / (1024.0 * 1024.0));
     g_kernel_next = a + size;
     if (!commit(a, size)) fatal("kernel_alloc commit failed");
     return a;

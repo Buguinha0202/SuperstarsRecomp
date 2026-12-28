@@ -22,7 +22,9 @@ struct KThread : KObject {
     uint64_t id = 0;
     CPU ctx{};
     uint64_t tls = 0;
+    uint64_t tls_block = 0;
     uint64_t entry = 0;
+    ~KThread() override;
     int64_t host_tid = 0;
     uint64_t last_yield = 0;  // svcSleepThread(0) back-off
     uint32_t yields = 0;
