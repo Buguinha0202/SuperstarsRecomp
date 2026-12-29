@@ -919,6 +919,23 @@ LobbyStatus status() {
     st.server_port = g_st.srv_port;
     st.relay_ping_ms = g_st.relay_ping_ms;
     st.relay_ping_testing = g_st.ping_probe_busy.load(std::memory_order_relaxed);
+    st.force_relay = g_st.force_relay;
+    if (g_st.in_room) {
+        const auto now = std::chrono::steady_clock::now();
+        for (int i = 0; i < 4; ++i) {
+            if (i == g_st.slot || !g_st.peers[i].present) continue;
+            const auto& pe = g_st.peers[i];
+            ++st.total_peer_count;
+            const int64_t elapsed_ms =
+                pe.last_pong.time_since_epoch().count() != 0
+                    ? std::chrono::duration_cast<std::chrono::milliseconds>(now - pe.last_pong).count()
+                    : -1;
+            if (routing::decide_route(g_st.force_relay, pe.present, pe.direct_ok, elapsed_ms) !=
+                routing::Route::RelayOnly) {
+                ++st.direct_peer_count;
+            }
+        }
+    }
     st.last_error = g_st.last_error;
     return st;
 }

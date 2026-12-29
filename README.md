@@ -2,9 +2,9 @@
 
 # SuperstarsRecomp
 
-**A native PC (Windows & Linux / Steam Deck) static recompilation of *Mario Party Superstars* (Nintendo Switch)**
+**A native PC (Windows, Linux / Steam Deck & macOS Apple Silicon Beta) static recompilation of *Mario Party Superstars* (Nintendo Switch)**
 
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20%7C%20Steam%20Deck-0078D6?style=flat-square&logo=steam)](https://github.com/Buguinha0202/SuperstarsRecomp/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20macOS%20arm64%20(Beta)-0078D6?style=flat-square&logo=steam)](https://github.com/Buguinha0202/SuperstarsRecomp/releases)
 [![Graphics](https://img.shields.io/badge/graphics-Vulkan%201.3%2B-AC162C?style=flat-square&logo=vulkan)](https://github.com/Buguinha0202/SuperstarsRecomp/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
@@ -43,18 +43,21 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
   - **Optional 2× Frame Generation (120 FPS):** Asynchronous 2-pass optical-flow GPU frame generation (`8×8` RGB block flow + `3×3` median-filtered warp) to smooth 60 Hz gameplay up to 120 FPS without stalling the simulation thread.
   - **Upscaling & Sharpening (live):** **Bilinear** and **FSR 1 (EASU + RCAS)** sharpening (also works at 1:1 native 1080p).
   - **Anti-Aliasing & Filtering:** Working **FXAA** and **SMAA 1x** on `RGBA8_SRGB` targets, up to **16× anisotropic filtering**, and texture MIP sharpness.
+  - **Optional Windows Auto-HDR (Inverse Tone Mapping):** scRGB HDR output for HDR displays (off by default, compatible with FXAA/SMAA/FSR 1/FSR 3/DLSS).
   - **1-Click Graphics Presets:** `Low`, **`Steam Deck (800p)`**, `Medium`, `High (Crisp)`, `Ultra`, and `Custom`.
 - **Online Lobby & LAN Multiplayer (`F1 → Online`)**
   - **Built-In Public Online Lobby (`77.113.253.141:49153`):** Pre-configured out of the box! Create **Public** (room browser) or **Private** (6-character room code) rooms with built-in virtual `10.114.0.x` UDP tunneling — play with friends behind NAT/CGNAT with **no VPN or port forwarding required**.
+  - **Direct P2P + Fast Relay Fallback:** Automatically tries direct peer-to-peer UDP with fast Relay fallback (1.5s backup / 3s timeout), displays the active transport (`Direct P2P` / `Via Relay`) in `F1 → Online`, and includes a **`Force Relay (disable direct P2P)`** toggle for restrictive NATs/routers.
   - **LAN, Direct IP & Custom Relay:** Zero-config automatic LAN broadcast, an editable **Direct Host IP** field in `F1 → Online` for Radmin VPN / ZeroTier / Tailscale, or point `Lobby server` to your own `tools/lobby_server.py` instance.
-- **Linux & Steam Deck Native Support**
+- **Linux, Steam Deck & macOS Apple Silicon (Beta) Support**
   - Official **AppImage** and portable **`.tar.gz`** releases with bundled SDL3.
   - Automatic **Steam Deck / Gamescope** `1280×800` fullscreen detection and dedicated **Steam Deck (800p)** preset.
+  - **macOS Apple Silicon (`arm64`, Beta / Experimental):** Portable MoltenVK bundle (`-macOS-arm64.tar.gz`); requires Xcode Command Line Tools (`xcode-select --install`) for one-time local game library compilation.
 - **Dynamic Controls & Quality-of-Life**
   - **Real-Time Dynamic Button Prompts (in-game, launcher, and F1 overlay):** Crisp vector/Nunito ExtraBold **Nintendo**, **Xbox**, **PlayStation** (with DualSense HD Rumble, `+`/`-`, `L3`/`R3`), and **Keyboard** glyphs that switch automatically on the fly as soon as you press a key or controller button.
   - **4-Player Local Multiplayer:** Interactive visual controller mapper in `F1 → Controls`, plug-and-play SDL3 gamepads, and **Keyboard as Player 1** + controllers starting at Player 2.
   - **Optional Built-In Launcher Updates:** Checks GitHub Releases in the background and shows a non-blocking update banner on the Play screen (never prevents playing offline or without updating).
-  - **Extras:** Editable Player Name (`F1 → Audio`), **Discord Rich Presence**, **4× Fast-Forward (`Tab`)**, 13+ menu languages, and live performance overlay.
+  - **Extras:** Editable Player Name (`F1 → Audio`), **Discord Rich Presence**, **Fast-Forward (60 FPS pacing, 2×/3×/4×, Hold/Toggle, HUD badge, auto-disabled in Online/LAN)**, 13+ menu languages, and live performance overlay.
 - **Zero-Friction Setup (No `prod.keys` needed for extracted folders)**
   - Point directly to an already-extracted `exefs/` + `romfs/` folder (**no `prod.keys` required**), **or** select a `.nsp` / `.xci` package (unpacked locally via bundled `nstool` with automatic `prod.keys` detection).
   - Automatic extraction of official HD launcher artwork directly from your own RomFS.
@@ -63,8 +66,8 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
 
 | Component | Requirement |
 | :--- | :--- |
-| **OS** | Windows 10 / 11 (64-bit) or Linux x86-64 / SteamOS (Steam Deck) |
-| **GPU** | Vulkan 1.3+ compatible GPU (NVIDIA, AMD, Intel, or Steam Deck RDNA 2) |
+| **OS** | Windows 10 / 11 (64-bit), Linux x86-64 / SteamOS (Steam Deck), or macOS 14+ (Apple Silicon / `arm64`, Beta) |
+| **GPU** | Vulkan 1.3+ compatible GPU (NVIDIA, AMD, Intel, Steam Deck RDNA 2, or Apple Silicon via bundled MoltenVK) |
 | **Game Copy** | *Mario Party Superstars* **v1.0.0, v1.1.0, or v1.1.1** (Title ID `01006FE013472000`) — `.nsp`, `.xci`, or extracted `exefs/` + `romfs/` |
 | **Keys** | `prod.keys` is **only** required if unpacking encrypted `.nsp` / `.xci` files (not needed for extracted `exefs/` + `romfs/` folders) |
 
@@ -80,6 +83,18 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
 1. Download `SuperstarsRecomp-v*-Linux-x64.AppImage` (or `.tar.gz`) from [**GitHub Releases**](https://github.com/Buguinha0202/SuperstarsRecomp/releases).
 2. Make it executable (`chmod +x SuperstarsRecomp-v*-Linux-x64.AppImage`) and run it (or add it to Steam as a Non-Steam Game on Steam Deck).
 3. Complete the one-time setup with your game files, then play! Press **`F1`** (or **`Minus + Plus` / `Select + Start`** on a controller) to open the in-game menu.
+
+### macOS (Apple Silicon — Beta)
+1. Install Xcode Command Line Tools once (needed for local game library compilation):
+   ```bash
+   xcode-select --install
+   ```
+2. Download and extract `SuperstarsRecomp-v*-macOS-arm64.tar.gz` from [**GitHub Releases**](https://github.com/Buguinha0202/SuperstarsRecomp/releases).
+3. Inside the extracted folder, remove the macOS quarantine attribute:
+   ```bash
+   xattr -dr com.apple.quarantine .
+   ```
+4. Launch `SuperstarsRecomp.command`, complete the one-time setup with your game files, then play.
 
 ## Online Lobby & Hosting a Relay Server
 
@@ -97,7 +112,8 @@ Open **UDP port `49153`** on your server firewall, enter `YOUR_SERVER_IP:49153` 
 
 - **Controllers:** Plug-and-play Xbox, PlayStation (DualSense with HD Rumble / DualShock), Nintendo Switch Pro Controller, Joy-Con, Steam Deck, and generic SDL3 gamepads (up to 4 players).
 - **Keyboard:** Full keyboard remapping in `F1 → Controls`, plus separate Keyboard P1 / Controllers P2–P4 mode.
-- **`F1`** (or **`Select + Start`** on gamepad): Open / close the in-game Graphics, Audio, Input, Multiplayer, and Language menu.
+- **`F1`** (or **`+ & -` / `Select + Start`** on gamepad): Open / close the in-game Graphics, Audio, Input, Multiplayer, and Language menu.
+- **`Tab`:** Fast-Forward (configurable **Hold / Toggle** mode and **2× / 3× / 4×** speed in `F1 → Controls → Hotkeys`; automatically disabled during Online/LAN play).
 - **`Alt + Enter`:** Toggle fullscreen.
 
 ## Project Structure

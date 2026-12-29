@@ -27,6 +27,9 @@ struct LobbyStatus {
     uint16_t server_port = 49153;
     int relay_ping_ms = -1;  // -1 unknown, -2 unreachable, >= 0 RTT in ms
     bool relay_ping_testing = false;
+    bool force_relay = false;
+    int direct_peer_count = 0;
+    int total_peer_count = 0;
     std::string last_error;
 };
 

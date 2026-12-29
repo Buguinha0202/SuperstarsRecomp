@@ -2348,6 +2348,24 @@ void online_tab(MenuContext& c) {
             nx::lobby::set_force_relay(s.lobby_force_relay);
             settings_changed(true);
         }
+        char transport_val[96];
+        if (cur_lob.force_relay) {
+            std::snprintf(transport_val, sizeof transport_val, "Forced Relay (P2P disabled)");
+        } else if (!cur_lob.in_room) {
+            std::snprintf(transport_val, sizeof transport_val, "Auto (Direct P2P + Relay fallback)");
+        } else if (cur_lob.total_peer_count == 0) {
+            std::snprintf(transport_val, sizeof transport_val, "Waiting for players...");
+        } else if (cur_lob.direct_peer_count == cur_lob.total_peer_count) {
+            std::snprintf(transport_val, sizeof transport_val, "Direct P2P (%d/%d)", cur_lob.direct_peer_count,
+                          cur_lob.total_peer_count);
+        } else if (cur_lob.direct_peer_count > 0) {
+            std::snprintf(transport_val, sizeof transport_val, "Mixed (%d/%d P2P, rest Relay)",
+                          cur_lob.direct_peer_count, cur_lob.total_peer_count);
+        } else {
+            std::snprintf(transport_val, sizeof transport_val, "Via Relay (%d peer(s))", cur_lob.total_peer_count);
+        }
+        rows::action("Active transport", transport_val,
+                     "Shows whether Online Play traffic uses Direct P2P or the Relay Server.", true);
         if (cur_lob.in_room) {
             char rstat[96];
             std::snprintf(rstat, sizeof rstat, "%s (%s, %d/%d)", cur_lob.room_code.c_str(),
