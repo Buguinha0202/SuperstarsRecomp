@@ -2,6 +2,8 @@
 // Mario Party Superstars runtime guards (runtime/src/loader.cpp), kept header-only so standalone unit tests can
 // exercise the exact instruction scanner and wrapper without linking the full runtime.
 #include <algorithm>
+#include <atomic>
+#include <cfloat>
 #include <cstdint>
 
 #include <nx/cpu.h>
@@ -211,6 +213,24 @@ inline void run_async_reader_wrapper(CPU& c, ReadU8Acq&& ld_u8_acq, ReadU32Acq&&
             if (c.unwinding) return;
         }
     }
+}
+
+template <typename LogFn>
+inline bool guard_null_get_bone_translation(CPU& c, uint64_t t, uint64_t target_addr,
+                                            std::atomic<uint32_t>& log_count,
+                                            LogFn&& on_log,
+                                            uint32_t max_logs = 5) {
+    if (target_addr && t == target_addr && c.x[0] == 0) [[unlikely]] {
+        if (log_count.fetch_add(1, std::memory_order_relaxed) < max_logs) {
+            on_log(c.x[30]);
+        }
+        c.v[0].f32[0] = FLT_MAX;
+        c.v[0].f32[1] = FLT_MAX;
+        c.v[0].f32[2] = FLT_MAX;
+        c.v[0].f32[3] = 0.0f;
+        return true;
+    }
+    return false;
 }
 
 }  // namespace nx::mps_guards

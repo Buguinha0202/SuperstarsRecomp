@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
 #include <chrono>
 #include <cstdarg>
 #include <cstdint>
@@ -60,6 +61,7 @@ uint64_t g_uw_cull_job = 0;
 uint64_t g_uw_cull_effect_lr = 0;
 uint64_t g_mps_px_set_kinematic_target = 0;
 uint64_t g_mps_rb_set_kinematic_lr = 0;
+uint64_t g_mps_get_bone_translation = 0;
 
 bool is_guest_vol(uint64_t vol) {
     if (!vol) return false;
@@ -305,6 +307,13 @@ void init_mps_async_reader_guard() {
         (unsigned long long)m.open_off,
         (unsigned long long)m.ready_off,
         (unsigned long long)m.finish_off);
+}
+
+void init_mps_model_guards() {
+    if (!game::kInfo.id || std::strcmp(game::kInfo.id, "mps") != 0) return;
+    g_mps_get_bone_translation = find_symbol("_ZN3bex5Model18GetBoneTranslationEPKc");
+    log("mps: bex::Model::GetBoneTranslation guard: target=%llx",
+        (unsigned long long)g_mps_get_bone_translation);
 }
 
 }  // namespace
@@ -575,6 +584,15 @@ void call(CPU& c, uint64_t t) {
             }
         }
     }
+    static std::atomic<uint32_t> logged_null_model{0};
+    if (nx::mps_guards::guard_null_get_bone_translation(
+            c, t, g_mps_get_bone_translation, logged_null_model,
+            [](uint64_t lr) {
+                log("mps: bex::Model::GetBoneTranslation(NULL) guarded (lr=%s) -> returning far sentinel",
+                    describe(lr).c_str());
+            })) [[unlikely]] {
+        return;
+    }
     const size_t fast_n = g_fast_count.load(std::memory_order_acquire);
     for (size_t k = 0; k < fast_n; k++) {
         const FastSlot* s = g_fast[k].load(std::memory_order_acquire);
@@ -825,6 +843,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
     init_mps_uw_culling();
     init_mps_physx_guards();
     init_mps_async_reader_guard();
+    init_mps_model_guards();
 }
 
 namespace {
