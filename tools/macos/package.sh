@@ -26,6 +26,7 @@ cmake -S . -B "$B" -G Ninja \
     -DNX_GAME=mps \
     -DNX_GAME_LIBRARY=ON \
     -DNX_SDL_BUNDLED=ON \
+    -DNX_TESTS=OFF \
     -DNX_GEN_DIR="$M/no-gen"
 ninja -C "$B" -j"$JOBS" mps mps_art_decode
 if nm "$B/mps" 2>/dev/null | grep -q ' _\?main_[0-9a-f]\{8\}'; then

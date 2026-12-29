@@ -43,8 +43,10 @@
           Inputs="@(ShaderPatch);@(ShaderPatch->'$(ShaderSrc)%(File)')"
           Outputs="@(ShaderPatch->'$(PatchedDir)%(File)')">
     <MakeDir Directories="@(ShaderPatch->'$(PatchedDir)%(File)'->'%(RootDir)%(Directory)')" />
-    <Exec Condition="'$(OS)' != 'Windows_NT'"
+    <Exec Condition="'$(OS)' != 'Windows_NT' And !$([MSBuild]::IsOSPlatform('OSX'))"
           Command="patch --quiet --forward -o &quot;$(PatchedDir)%(ShaderPatch.File)&quot; &quot;$(ShaderSrc)%(ShaderPatch.File)&quot; &quot;%(ShaderPatch.FullPath)&quot;" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('OSX'))"
+          Command="python3 &quot;$(MSBuildThisFileDirectory)../../apply_patch.py&quot; --quiet --forward -o &quot;$(PatchedDir)%(ShaderPatch.File)&quot; &quot;$(ShaderSrc)%(ShaderPatch.File)&quot; &quot;%(ShaderPatch.FullPath)&quot;" />
     <!-- Windows has no `patch`: tools/maxwell/apply_patch.py does the same (unified diff, exact hunks, -o).
          Python: the repo's venv if present, else `python` on PATH (override with -p:PatchPython=...). -->
     <PropertyGroup Condition="'$(OS)' == 'Windows_NT' And '$(PatchPython)' == ''">
