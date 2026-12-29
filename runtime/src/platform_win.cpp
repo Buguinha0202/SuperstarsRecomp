@@ -2813,6 +2813,53 @@ void pick_file(const std::string& title, const std::string& filter_name, const s
     }).detach();
 }
 
+void save_file(const std::string& title, const std::string& filter_name, const std::string& filter_spec,
+               const std::string& default_name, const std::string& start, std::function<void(std::string)> done) {
+    std::thread([title, filter_name, filter_spec, default_name, start, done = std::move(done)] {
+        std::string out;
+        if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {
+            IFileSaveDialog* d = nullptr;
+            if (SUCCEEDED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) {
+                DWORD opt = 0;
+                d->GetOptions(&opt);
+                d->SetOptions(opt | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
+                d->SetTitle(utf16(title).c_str());
+                const std::wstring wname = utf16(filter_name);
+                const std::wstring wspec = utf16(filter_spec);
+                if (!wspec.empty()) {
+                    const COMDLG_FILTERSPEC filters[] = {{wname.c_str(), wspec.c_str()}, {L"All files", L"*.*"}};
+                    d->SetFileTypes(2, filters);
+                    std::string def_ext = filter_spec;
+                    if (def_ext.rfind("*.", 0) == 0) def_ext.erase(0, 2);
+                    else if (!def_ext.empty() && def_ext.front() == '.') def_ext.erase(0, 1);
+                    if (!def_ext.empty() && def_ext.find(';') == std::string::npos &&
+                        def_ext.find('*') == std::string::npos) {
+                        d->SetDefaultExtension(utf16(def_ext).c_str());
+                    }
+                }
+                if (!default_name.empty()) d->SetFileName(utf16(default_name).c_str());
+                IShellItem* at = nullptr;
+                if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(utf16(start).c_str(), nullptr, IID_PPV_ARGS(&at))))
+                    d->SetFolder(at), at->Release();
+                IShellItem* item = nullptr;
+                if (SUCCEEDED(d->Show(nx::g_window)) && SUCCEEDED(d->GetResult(&item))) {
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                        int n = WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0, nullptr, nullptr);
+                        out.assign(size_t(std::max(1, n)) - 1, '\0');
+                        WideCharToMultiByte(CP_UTF8, 0, path, -1, out.data(), n, nullptr, nullptr);
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
+                }
+                d->Release();
+            }
+            CoUninitialize();
+        }
+        done(out);
+    }).detach();
+}
+
 void pick_image(const std::function<void(std::string)>& done) {
     std::thread([done] {
         std::string out;

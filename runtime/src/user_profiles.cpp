@@ -1,19 +1,30 @@
 #include "user_profiles.h"
+#include "profile_image.h"
 #include "platform.h"
 #include <filesystem>
 #include <string_view>
 static inline std::filesystem::path nx_u8path(std::string_view s) { return nx::plat::u8path(s); }
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <system_error>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
 #endif
 
@@ -475,6 +486,523 @@ std::vector<EmulatorSave> detect_emulator_saves() {
         }
     }
     return out;
+}
+
+namespace {
+constexpr size_t kMaxZipFiles = 512;
+constexpr uint64_t kMaxZipTotalBytes = 64ull * 1024ull * 1024ull;
+
+uint32_t crc32_ieee(const uint8_t* data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b) {
+            const uint32_t mask = -(crc & 1u);
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+void append_u16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(uint8_t(v & 0xFFu));
+    out.push_back(uint8_t((v >> 8) & 0xFFu));
+}
+
+void append_u32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(uint8_t(v & 0xFFu));
+    out.push_back(uint8_t((v >> 8) & 0xFFu));
+    out.push_back(uint8_t((v >> 16) & 0xFFu));
+    out.push_back(uint8_t((v >> 24) & 0xFFu));
+}
+
+uint16_t read_u16(const uint8_t* p) {
+    return uint16_t(p[0]) | (uint16_t(p[1]) << 8);
+}
+
+uint32_t read_u32(const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+// Returns false if invalid/unsafe, true with empty rel_out if skippable (directory, __MACOSX, .DS_Store).
+bool sanitize_zip_entry_path(std::string_view raw, std::filesystem::path& rel_out) {
+    rel_out.clear();
+    std::string norm;
+    norm.reserve(raw.size());
+    for (char c : raw) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (uc < 0x20u || uc == 0x7Fu) return false;
+        norm.push_back(c == '\\' ? '/' : c);
+    }
+    while (norm.rfind("./", 0) == 0) norm.erase(0, 2);
+    if (norm.empty()) return true;
+    if (norm.front() == '/') return false;
+    if (norm.size() >= 2 && std::isalpha(static_cast<unsigned char>(norm[0])) && norm[1] == ':') return false;
+    if (norm.back() == '/') return true;  // directory entry
+
+    std::vector<std::string> parts;
+    size_t pos = 0;
+    while (pos < norm.size()) {
+        const size_t slash = norm.find('/', pos);
+        const std::string seg = (slash == std::string::npos) ? norm.substr(pos) : norm.substr(pos, slash - pos);
+        pos = (slash == std::string::npos) ? norm.size() : (slash + 1);
+        if (seg.empty() || seg == ".") continue;
+        if (seg == "..") return false;
+        if (seg.find(':') != std::string::npos) return false;
+        parts.push_back(seg);
+    }
+    if (parts.empty()) return true;
+    if (parts[0] == "__MACOSX" || parts.back() == ".DS_Store") return true;
+
+    std::filesystem::path rel;
+    for (const auto& part : parts) rel /= nx_u8path(part);
+    rel_out = std::move(rel);
+    return true;
+}
+
+bool is_mps_game() {
+#if defined(NX_GAME_NAME)
+    return std::strcmp(NX_GAME_NAME, "mps") == 0;
+#else
+    return false;
+#endif
+}
+
+bool dir_has_save_files(const std::filesystem::path& dir, bool mps) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec) || ec) return false;
+    if (mps) return fs::is_regular_file(dir / "hs_save_data", ec) && !ec;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (ec) return false;
+        std::error_code fec;
+        if (entry.is_regular_file(fec) && !fec && entry.path().extension() == ".sav") return true;
+    }
+    return false;
+}
+
+bool find_save_dir_within_depth(const std::filesystem::path& root, bool mps, int max_depth,
+                                std::filesystem::path& out_dir) {
+    namespace fs = std::filesystem;
+    out_dir.clear();
+    if (dir_has_save_files(root, mps)) {
+        out_dir = root;
+        return true;
+    }
+    std::error_code ec;
+    int best_depth = max_depth + 1;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code dec;
+        if (!it->is_directory(dec) || dec) continue;
+        const int depth = it.depth() + 1;
+        if (depth >= max_depth) it.disable_recursion_pending();
+        if (depth < best_depth && dir_has_save_files(it->path(), mps)) {
+            out_dir = it->path();
+            best_depth = depth;
+        }
+    }
+    return !out_dir.empty();
+}
+
+struct StagingGuard {
+    std::filesystem::path dir;
+    ~StagingGuard() {
+        if (!dir.empty()) {
+            std::error_code ignored;
+            std::filesystem::remove_all(dir, ignored);
+        }
+    }
+};
+}  // namespace
+
+std::string suggested_save_zip_name(const User& user) {
+    std::string clean;
+    clean.reserve(std::min<size_t>(user.name.size(), 32));
+    for (unsigned char c : user.name) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+            c == '-') {
+            clean.push_back(char(c));
+        } else if (c == ' ') {
+            if (!clean.empty() && clean.back() != '_') clean.push_back('_');
+        }
+        if (clean.size() >= 32) break;
+    }
+    while (!clean.empty() && (clean.front() == '.' || clean.front() == '_')) clean.erase(clean.begin());
+    while (!clean.empty() && (clean.back() == '.' || clean.back() == '_')) clean.pop_back();
+    if (clean.empty()) clean = "Player";
+    return std::string(is_mps_game() ? "MPS_Save_" : "Wonder_Save_") + clean + ".zip";
+}
+
+bool export_save_zip(const std::filesystem::path& root, const User& source,
+                     const std::filesystem::path& zip_path, std::string& error) {
+    namespace fs = std::filesystem;
+    error.clear();
+    if (zip_path.empty()) {
+        error = "Choose a destination .zip file.";
+        return false;
+    }
+    const fs::path src_dir = save_path(root, source);
+    std::error_code ec;
+    const auto root_status = fs::symlink_status(src_dir, ec);
+    if (ec || fs::is_symlink(root_status) || !fs::is_directory(root_status)) {
+        error = "This profile does not have a save folder yet.";
+        return false;
+    }
+
+    struct FileEntry {
+        std::string rel;
+        fs::path abs;
+    };
+    std::vector<FileEntry> files;
+    uint64_t total_raw = 0;
+    for (fs::recursive_directory_iterator it(src_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto st = it->symlink_status(ec);
+        if (ec || (!fs::is_regular_file(st) && !fs::is_directory(st))) {
+            error = "The save folder contains an unsupported file or link.";
+            return false;
+        }
+        if (!fs::is_regular_file(st)) continue;
+        if (files.size() >= kMaxZipFiles) {
+            error = "The save folder contains too many files.";
+            return false;
+        }
+        const uint64_t sz = fs::file_size(it->path(), ec);
+        if (ec || sz > kMaxZipTotalBytes || total_raw > kMaxZipTotalBytes - sz) {
+            error = "The save folder exceeds the maximum backup size (64 MiB).";
+            return false;
+        }
+        total_raw += sz;
+        fs::path rel_p = fs::relative(it->path(), src_dir, ec);
+        if (ec || rel_p.empty()) {
+            error = "Could not inspect save file path.";
+            return false;
+        }
+        std::string rel = plat::path_utf8(rel_p);
+        std::replace(rel.begin(), rel.end(), '\\', '/');
+        files.push_back({std::move(rel), it->path()});
+    }
+    if (ec) {
+        error = "Could not read the save folder.";
+        return false;
+    }
+    if (files.empty()) {
+        error = "This profile has no save files to export.";
+        return false;
+    }
+    std::sort(files.begin(), files.end(), [](const FileEntry& a, const FileEntry& b) { return a.rel < b.rel; });
+
+    struct CdRecord {
+        std::string name;
+        uint16_t method = 0;
+        uint32_t crc = 0;
+        uint32_t comp_size = 0;
+        uint32_t uncomp_size = 0;
+        uint32_t local_offset = 0;
+    };
+    std::vector<uint8_t> archive;
+    archive.reserve(static_cast<size_t>(std::min<uint64_t>(total_raw + 4096, 8ull * 1024ull * 1024ull)));
+    std::vector<CdRecord> cd;
+    cd.reserve(files.size());
+
+    for (const auto& fe : files) {
+        std::ifstream f(fe.abs, std::ios::binary | std::ios::ate);
+        if (!f) {
+            error = "Could not read save file: " + fe.rel;
+            return false;
+        }
+        const auto pos = f.tellg();
+        if (pos < 0 || uint64_t(pos) > kMaxZipTotalBytes) {
+            error = "Could not read save file size: " + fe.rel;
+            return false;
+        }
+        std::vector<uint8_t> raw(static_cast<size_t>(pos));
+        if (!raw.empty()) {
+            f.seekg(0);
+            if (!f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size()))) {
+                error = "Could not read save file contents: " + fe.rel;
+                return false;
+            }
+        }
+        const uint32_t crc = crc32_ieee(raw.data(), raw.size());
+        std::vector<uint8_t> deflated;
+        const bool use_deflate = !raw.empty() && deflate_raw(raw.data(), raw.size(), deflated) &&
+                                 deflated.size() < raw.size();
+        const uint16_t method = use_deflate ? 8u : 0u;
+        const std::vector<uint8_t>& payload = use_deflate ? deflated : raw;
+        if (fe.rel.size() > std::numeric_limits<uint16_t>::max() ||
+            archive.size() > std::numeric_limits<uint32_t>::max()) {
+            error = "Save archive exceeds supported PKZIP limits.";
+            return false;
+        }
+
+        const uint32_t local_off = static_cast<uint32_t>(archive.size());
+        // Local File Header
+        append_u32(archive, 0x04034b50u);
+        append_u16(archive, 20u);      // version needed
+        append_u16(archive, 0x0800u);  // UTF-8 filename flag
+        append_u16(archive, method);
+        append_u16(archive, 0u);  // mod time
+        append_u16(archive, 0u);  // mod date
+        append_u32(archive, crc);
+        append_u32(archive, static_cast<uint32_t>(payload.size()));
+        append_u32(archive, static_cast<uint32_t>(raw.size()));
+        append_u16(archive, static_cast<uint16_t>(fe.rel.size()));
+        append_u16(archive, 0u);  // extra length
+        archive.insert(archive.end(), fe.rel.begin(), fe.rel.end());
+        archive.insert(archive.end(), payload.begin(), payload.end());
+
+        cd.push_back({fe.rel, method, crc, static_cast<uint32_t>(payload.size()),
+                      static_cast<uint32_t>(raw.size()), local_off});
+    }
+
+    if (archive.size() > std::numeric_limits<uint32_t>::max()) {
+        error = "Save archive exceeds supported PKZIP limits.";
+        return false;
+    }
+    const uint32_t cd_offset = static_cast<uint32_t>(archive.size());
+    for (const auto& rec : cd) {
+        append_u32(archive, 0x02014b50u);
+        append_u16(archive, 20u);      // version made by
+        append_u16(archive, 20u);      // version needed
+        append_u16(archive, 0x0800u);  // UTF-8 filename flag
+        append_u16(archive, rec.method);
+        append_u16(archive, 0u);
+        append_u16(archive, 0u);
+        append_u32(archive, rec.crc);
+        append_u32(archive, rec.comp_size);
+        append_u32(archive, rec.uncomp_size);
+        append_u16(archive, static_cast<uint16_t>(rec.name.size()));
+        append_u16(archive, 0u);  // extra length
+        append_u16(archive, 0u);  // comment length
+        append_u16(archive, 0u);  // disk start
+        append_u16(archive, 0u);  // internal attrs
+        append_u32(archive, 0u);  // external attrs
+        append_u32(archive, rec.local_offset);
+        archive.insert(archive.end(), rec.name.begin(), rec.name.end());
+    }
+    const uint32_t cd_size = static_cast<uint32_t>(archive.size() - cd_offset);
+    // End of Central Directory
+    append_u32(archive, 0x06054b50u);
+    append_u16(archive, 0u);
+    append_u16(archive, 0u);
+    append_u16(archive, static_cast<uint16_t>(cd.size()));
+    append_u16(archive, static_cast<uint16_t>(cd.size()));
+    append_u32(archive, cd_size);
+    append_u32(archive, cd_offset);
+    append_u16(archive, 0u);
+
+    if (const fs::path parent = zip_path.parent_path(); !parent.empty()) {
+        fs::create_directories(parent, ec);
+        if (ec) {
+            error = "Could not create destination folder.";
+            return false;
+        }
+    }
+    const fs::path tmp = nx_u8path(plat::path_utf8(zip_path) + ".tmp");
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out || !out.write(reinterpret_cast<const char*>(archive.data()), static_cast<std::streamsize>(archive.size())) ||
+            !out.flush()) {
+            std::error_code ignored;
+            fs::remove(tmp, ignored);
+            error = "Could not write the backup .zip file.";
+            return false;
+        }
+    }
+#if defined(_WIN32)
+    if (!MoveFileExW(tmp.c_str(), zip_path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        std::error_code ignored;
+        fs::remove(tmp, ignored);
+        error = "Could not finalize the backup .zip file.";
+        return false;
+    }
+#else
+    fs::rename(tmp, zip_path, ec);
+    if (ec) {
+        std::error_code ignored;
+        fs::remove(tmp, ignored);
+        error = "Could not finalize the backup .zip file.";
+        return false;
+    }
+#endif
+    return true;
+}
+
+bool import_save_zip(const std::filesystem::path& root, const std::filesystem::path& zip_path,
+                     const User& destination, std::filesystem::path& backup, std::string& error) {
+    namespace fs = std::filesystem;
+    backup.clear();
+    error.clear();
+    std::error_code ec;
+    if (!fs::is_regular_file(zip_path, ec) || ec) {
+        error = "Selected .zip file is missing or unreadable.";
+        return false;
+    }
+    const uint64_t fsize = fs::file_size(zip_path, ec);
+    if (ec || fsize < 22 || fsize > kMaxZipTotalBytes) {
+        error = "Selected .zip file is invalid or exceeds 64 MiB.";
+        return false;
+    }
+    std::vector<uint8_t> zip(static_cast<size_t>(fsize));
+    {
+        std::ifstream f(zip_path, std::ios::binary);
+        if (!f || !f.read(reinterpret_cast<char*>(zip.data()), static_cast<std::streamsize>(zip.size()))) {
+            error = "Could not read the selected .zip file.";
+            return false;
+        }
+    }
+
+    // Locate EOCD scanning backwards up to 65535-byte comment + 22-byte header.
+    const size_t min_off = (zip.size() > 65557u) ? (zip.size() - 65557u) : 0u;
+    size_t eocd_off = std::string::npos;
+    for (size_t i = zip.size() - 22u;; --i) {
+        if (read_u32(zip.data() + i) == 0x06054b50u) {
+            const uint16_t comment_len = read_u16(zip.data() + i + 20u);
+            if (i + 22u + comment_len == zip.size()) {
+                eocd_off = i;
+                break;
+            }
+        }
+        if (i == min_off) break;
+    }
+    if (eocd_off == std::string::npos) {
+        error = "Selected file is not a valid .zip archive.";
+        return false;
+    }
+
+    const uint16_t disk = read_u16(zip.data() + eocd_off + 4u);
+    const uint16_t cd_disk = read_u16(zip.data() + eocd_off + 6u);
+    const uint16_t cd_entries = read_u16(zip.data() + eocd_off + 10u);
+    const uint32_t cd_size = read_u32(zip.data() + eocd_off + 12u);
+    const uint32_t cd_offset = read_u32(zip.data() + eocd_off + 16u);
+    if (disk != 0 || cd_disk != 0 || cd_entries > kMaxZipFiles ||
+        uint64_t(cd_offset) + uint64_t(cd_size) > zip.size()) {
+        error = "Unsupported or corrupted .zip archive.";
+        return false;
+    }
+
+    const fs::path dest = save_path(root, destination);
+    fs::create_directories(dest.parent_path(), ec);
+    if (ec) {
+        error = "Could not prepare the staging directory.";
+        return false;
+    }
+    StagingGuard guard;
+    for (unsigned i = 0; i < 10000; ++i) {
+        const fs::path cand = dest.parent_path() / ("save.zip-staging-" + std::to_string(i));
+        if (fs::create_directory(cand, ec)) {
+            guard.dir = cand;
+            break;
+        }
+        if (ec) {
+            error = "Could not create the staging directory.";
+            return false;
+        }
+    }
+    if (guard.dir.empty()) {
+        error = "No staging directory is available.";
+        return false;
+    }
+
+    size_t pos = cd_offset;
+    const size_t cd_end = size_t(cd_offset) + size_t(cd_size);
+    uint64_t extracted_total = 0;
+    size_t extracted_files = 0;
+    for (uint16_t idx = 0; idx < cd_entries; ++idx) {
+        if (pos + 46u > cd_end || read_u32(zip.data() + pos) != 0x02014b50u) {
+            error = "Corrupted .zip central directory.";
+            return false;
+        }
+        const uint16_t method = read_u16(zip.data() + pos + 10u);
+        const uint32_t crc = read_u32(zip.data() + pos + 16u);
+        const uint32_t comp_size = read_u32(zip.data() + pos + 20u);
+        const uint32_t uncomp_size = read_u32(zip.data() + pos + 24u);
+        const uint16_t name_len = read_u16(zip.data() + pos + 28u);
+        const uint16_t extra_len = read_u16(zip.data() + pos + 30u);
+        const uint16_t comment_len = read_u16(zip.data() + pos + 32u);
+        const uint32_t local_off = read_u32(zip.data() + pos + 42u);
+        if (pos + 46u + name_len + extra_len + comment_len > cd_end) {
+            error = "Corrupted .zip central directory entry.";
+            return false;
+        }
+        const std::string_view raw_name(reinterpret_cast<const char*>(zip.data() + pos + 46u), name_len);
+        pos += 46u + name_len + extra_len + comment_len;
+
+        fs::path rel;
+        if (!sanitize_zip_entry_path(raw_name, rel)) {
+            error = "The .zip archive contains an unsafe or invalid path.";
+            return false;
+        }
+        if (rel.empty()) continue;
+
+        if (uint64_t(local_off) + 30u > zip.size() || read_u32(zip.data() + local_off) != 0x04034b50u) {
+            error = "Corrupted .zip local file header.";
+            return false;
+        }
+        const uint16_t lfh_name_len = read_u16(zip.data() + local_off + 26u);
+        const uint16_t lfh_extra_len = read_u16(zip.data() + local_off + 28u);
+        const uint64_t payload_off = uint64_t(local_off) + 30u + lfh_name_len + lfh_extra_len;
+        if (payload_off + uint64_t(comp_size) > zip.size()) {
+            error = "Corrupted .zip file payload bounds.";
+            return false;
+        }
+        if (uncomp_size > kMaxZipTotalBytes || extracted_total > kMaxZipTotalBytes - uncomp_size) {
+            error = "Extracted save exceeds the maximum allowed size (64 MiB).";
+            return false;
+        }
+
+        const uint8_t* comp_ptr = zip.data() + payload_off;
+        std::vector<uint8_t> decoded;
+        if (method == 0u) {
+            if (comp_size != uncomp_size) {
+                error = "Corrupted stored entry in .zip archive.";
+                return false;
+            }
+            decoded.assign(comp_ptr, comp_ptr + comp_size);
+        } else if (method == 8u) {
+            if (!inflate_raw(comp_ptr, comp_size, uncomp_size, decoded)) {
+                error = "Failed to decompress entry in .zip archive.";
+                return false;
+            }
+        } else {
+            error = "Unsupported compression method in .zip archive.";
+            return false;
+        }
+        if (crc32_ieee(decoded.data(), decoded.size()) != crc) {
+            error = "CRC-32 checksum mismatch in .zip archive.";
+            return false;
+        }
+        extracted_total += decoded.size();
+
+        const fs::path out_file = guard.dir / rel;
+        fs::create_directories(out_file.parent_path(), ec);
+        if (ec) {
+            error = "Could not create extracted directory.";
+            return false;
+        }
+        std::ofstream out(out_file, std::ios::binary | std::ios::trunc);
+        if (!out || (!decoded.empty() &&
+                     !out.write(reinterpret_cast<const char*>(decoded.data()), static_cast<std::streamsize>(decoded.size()))) ||
+            !out.flush()) {
+            error = "Could not write extracted save file.";
+            return false;
+        }
+        ++extracted_files;
+    }
+
+    if (extracted_files == 0) {
+        error = "The .zip archive is empty.";
+        return false;
+    }
+    const bool mps = is_mps_game();
+    fs::path found_dir;
+    if (!find_save_dir_within_depth(guard.dir, mps, 3, found_dir)) {
+        error = mps ? "ZIP archive does not contain a Mario Party Superstars save (hs_save_data)."
+                    : "ZIP archive does not contain Wonder save files (*.sav).";
+        return false;
+    }
+    return import_save(root, found_dir, destination, backup, error);
 }
 
 }

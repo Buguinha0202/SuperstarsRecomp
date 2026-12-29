@@ -1,6 +1,7 @@
 #include "profile_image.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -113,5 +114,41 @@ std::vector<uint8_t> decode_image_rgba(const std::filesystem::path& path, int& o
     out_w = w;
     out_h = h;
     return rgba;
+}
+bool deflate_raw(const uint8_t* src, size_t src_len, std::vector<uint8_t>& out) {
+    constexpr size_t kMaxBytes = 64ull * 1024ull * 1024ull;
+    out.clear();
+    if (src_len > kMaxBytes || (src_len > 0 && !src)) return false;
+    if (src_len == 0) return true;
+    int zlen = 0;
+    unsigned char* z = stbi_zlib_compress(const_cast<unsigned char*>(src), static_cast<int>(src_len), &zlen, 8);
+    if (!z || zlen < 6) {
+        if (z) STBIW_FREE(z);
+        return false;
+    }
+    // Strip 2-byte zlib header and 4-byte Adler-32 trailer to produce raw DEFLATE stream for PKZIP method 8.
+    out.assign(z + 2, z + zlen - 4);
+    STBIW_FREE(z);
+    return true;
+}
+bool inflate_raw(const uint8_t* src, size_t src_len, size_t expected_len, std::vector<uint8_t>& out) {
+    constexpr size_t kMaxBytes = 64ull * 1024ull * 1024ull;
+    out.clear();
+    if (expected_len > kMaxBytes || src_len > kMaxBytes || (src_len > 0 && !src)) return false;
+    if (expected_len == 0) {
+        char dummy = 0;
+        const int got =
+            stbi_zlib_decode_noheader_buffer(&dummy, 1, reinterpret_cast<const char*>(src), static_cast<int>(src_len));
+        return got == 0;
+    }
+    out.resize(expected_len);
+    const int got = stbi_zlib_decode_noheader_buffer(reinterpret_cast<char*>(out.data()),
+                                                     static_cast<int>(expected_len),
+                                                     reinterpret_cast<const char*>(src), static_cast<int>(src_len));
+    if (got != static_cast<int>(expected_len)) {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 }

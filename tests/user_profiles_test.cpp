@@ -391,5 +391,183 @@ int main() {
     auto corrupt = p::load(root);
     assert(!corrupt.valid && !p::save(root, corrupt));
     test_utf8_profile_names(root);
+
+    // Save .zip export/import tests.
+    {
+        auto zip_root = root / "zip_test";
+        fs::create_directories(zip_root);
+        auto zdb = p::load(zip_root);
+        zdb.users[0].name = "João Player";
+        auto zpeer = p::make_user(zdb, "Friend");
+        zdb.users.push_back(zpeer);
+        assert(p::save(zip_root, zdb));
+
+        const std::string sug = p::suggested_save_zip_name(zdb.users[0]);
+        assert(sug.size() > 4 && sug.substr(sug.size() - 4) == ".zip");
+
+        std::string err;
+        fs::path backup;
+        const fs::path empty_zip = zip_root / "missing_save.zip";
+        assert(!p::export_save_zip(zip_root, zdb.users[0], empty_zip, err));
+        assert(!fs::exists(empty_zip));
+
+        // Create nested save with compressible text, random-ish binary, and an empty file.
+        const fs::path zsrc = p::save_path(zip_root, zdb.users[0]);
+        fs::create_directories(zsrc / "sub");
+        const std::string compressible(4096, 'A');
+        std::vector<uint8_t> binary(512);
+        std::mt19937 rng(42);
+        for (auto& b : binary) b = uint8_t(rng() & 0xFFu);
+        {
+            std::ofstream f(zsrc / "game_data.sav", std::ios::binary);
+            f.write(compressible.data(), std::streamsize(compressible.size()));
+        }
+        {
+            std::ofstream f(zsrc / "sub" / "bin.dat", std::ios::binary);
+            f.write(reinterpret_cast<const char*>(binary.data()), std::streamsize(binary.size()));
+        }
+        {
+            std::ofstream f(zsrc / "empty.bin", std::ios::binary);
+        }
+
+        const fs::path out_zip = zip_root / "backup.zip";
+        assert(p::export_save_zip(zip_root, zdb.users[0], out_zip, err));
+        assert(fs::is_regular_file(out_zip));
+        {
+            std::ifstream f(out_zip, std::ios::binary);
+            uint8_t sig[4] = {};
+            f.read(reinterpret_cast<char*>(sig), 4);
+            assert(sig[0] == 'P' && sig[1] == 'K' && sig[2] == 3 && sig[3] == 4);
+        }
+
+        // Roundtrip import into a second profile.
+        assert(p::import_save_zip(zip_root, out_zip, zdb.users[1], backup, err));
+        assert(backup.empty());
+        const fs::path zdst = p::save_path(zip_root, zdb.users[1]);
+        {
+            std::ifstream f(zdst / "game_data.sav", std::ios::binary);
+            std::string got((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            assert(got == compressible);
+        }
+        {
+            std::ifstream f(zdst / "sub" / "bin.dat", std::ios::binary);
+            std::vector<uint8_t> got((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            assert(got == binary);
+        }
+        assert(fs::is_regular_file(zdst / "empty.bin") && fs::file_size(zdst / "empty.bin") == 0);
+
+        // Re-import over existing save creates sibling backup.
+        { std::ofstream f(zdst / "stale.sav", std::ios::binary); f << "old"; }
+        assert(p::import_save_zip(zip_root, out_zip, zdb.users[1], backup, err));
+        assert(!backup.empty() && fs::exists(backup / "stale.sav") && !fs::exists(zdst / "stale.sav"));
+        assert(fs::exists(zdst / "game_data.sav"));
+
+        // Crafted ZIP helper for wrapper/macOS metadata/data-descriptor and negative tests.
+        auto crc32_fn = [](const std::vector<uint8_t>& d) {
+            uint32_t c = 0xFFFFFFFFu;
+            for (uint8_t b : d) {
+                c ^= b;
+                for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & -(c & 1u));
+            }
+            return ~c;
+        };
+        auto u16 = [](std::vector<uint8_t>& v, uint16_t x) {
+            v.push_back(uint8_t(x & 0xFFu));
+            v.push_back(uint8_t((x >> 8) & 0xFFu));
+        };
+        auto u32 = [](std::vector<uint8_t>& v, uint32_t x) {
+            v.push_back(uint8_t(x & 0xFFu));
+            v.push_back(uint8_t((x >> 8) & 0xFFu));
+            v.push_back(uint8_t((x >> 16) & 0xFFu));
+            v.push_back(uint8_t((x >> 24) & 0xFFu));
+        };
+        struct CraftEntry {
+            std::string name;
+            std::vector<uint8_t> data;
+            bool deflate = false;
+            bool bit3_dd = false;
+            bool corrupt_crc = false;
+        };
+        auto write_crafted = [&](const fs::path& path, const std::vector<CraftEntry>& entries) {
+            std::vector<uint8_t> z;
+            struct Rec { std::string n; uint16_t m, fl; uint32_t c, cs, us, off; };
+            std::vector<Rec> cd;
+            for (const auto& e : entries) {
+                std::vector<uint8_t> payload = e.data;
+                uint16_t method = 0;
+                if (e.deflate && p::deflate_raw(e.data.data(), e.data.size(), payload)) method = 8;
+                const uint32_t crc = crc32_fn(e.data) ^ (e.corrupt_crc ? 0x12345678u : 0u);
+                const uint16_t flags = uint16_t(0x0800u | (e.bit3_dd ? 0x0008u : 0u));
+                const uint32_t off = uint32_t(z.size());
+                u32(z, 0x04034b50u); u16(z, 20); u16(z, flags); u16(z, method);
+                u16(z, 0); u16(z, 0);
+                u32(z, e.bit3_dd ? 0u : crc);
+                u32(z, e.bit3_dd ? 0u : uint32_t(payload.size()));
+                u32(z, e.bit3_dd ? 0u : uint32_t(e.data.size()));
+                u16(z, uint16_t(e.name.size())); u16(z, 0);
+                z.insert(z.end(), e.name.begin(), e.name.end());
+                z.insert(z.end(), payload.begin(), payload.end());
+                if (e.bit3_dd) {
+                    u32(z, 0x08074b50u);
+                    u32(z, crc);
+                    u32(z, uint32_t(payload.size()));
+                    u32(z, uint32_t(e.data.size()));
+                }
+                cd.push_back({e.name, method, flags, crc, uint32_t(payload.size()), uint32_t(e.data.size()), off});
+            }
+            const uint32_t cd_off = uint32_t(z.size());
+            for (const auto& r : cd) {
+                u32(z, 0x02014b50u); u16(z, 20); u16(z, 20); u16(z, r.fl); u16(z, r.m);
+                u16(z, 0); u16(z, 0); u32(z, r.c); u32(z, r.cs); u32(z, r.us);
+                u16(z, uint16_t(r.n.size())); u16(z, 0); u16(z, 0); u16(z, 0); u16(z, 0); u32(z, 0); u32(z, r.off);
+                z.insert(z.end(), r.n.begin(), r.n.end());
+            }
+            const uint32_t cd_sz = uint32_t(z.size() - cd_off);
+            u32(z, 0x06054b50u); u16(z, 0); u16(z, 0);
+            u16(z, uint16_t(cd.size())); u16(z, uint16_t(cd.size()));
+            u32(z, cd_sz); u32(z, cd_off); u16(z, 0);
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            f.write(reinterpret_cast<const char*>(z.data()), std::streamsize(z.size()));
+        };
+
+        // Wrapper folder + __MACOSX metadata + bit-3 data descriptor + DEFLATE.
+        const fs::path wrap_zip = zip_root / "wrapped.zip";
+        const std::vector<uint8_t> wdata(1024, 'W');
+        const std::vector<uint8_t> sdata = {'s', 't', 'o', 'r', 'e', 'd'};
+        const std::vector<uint8_t> macmeta = {'x'};
+        write_crafted(wrap_zip, {
+            {"__MACOSX/._game_data.sav", macmeta, false, false, false},
+            {"FriendSave/0/game_data.sav", wdata, true, true, false},
+            {"FriendSave/0/extra.bin", sdata, false, true, false},
+        });
+        assert(p::import_save_zip(zip_root, wrap_zip, zdb.users[1], backup, err));
+        {
+            std::ifstream f(zdst / "game_data.sav", std::ios::binary);
+            std::vector<uint8_t> got((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            assert(got == wdata);
+        }
+        {
+            std::ifstream f(zdst / "extra.bin", std::ios::binary);
+            std::vector<uint8_t> got((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            assert(got == sdata);
+        }
+
+        // Negative: corrupted CRC-32.
+        const fs::path bad_crc_zip = zip_root / "bad_crc.zip";
+        write_crafted(bad_crc_zip, {{"game_data.sav", wdata, true, false, true}});
+        assert(!p::import_save_zip(zip_root, bad_crc_zip, zdb.users[1], backup, err));
+
+        // Negative: path traversal.
+        const fs::path trav_zip = zip_root / "traversal.zip";
+        write_crafted(trav_zip, {{"../escape.sav", sdata, false, false, false}});
+        assert(!p::import_save_zip(zip_root, trav_zip, zdb.users[1], backup, err));
+        assert(!fs::exists(zdst.parent_path() / "escape.sav"));
+
+        // Negative: no save files.
+        const fs::path nosave_zip = zip_root / "nosave.zip";
+        write_crafted(nosave_zip, {{"readme.txt", sdata, false, false, false}});
+        assert(!p::import_save_zip(zip_root, nosave_zip, zdb.users[1], backup, err));
+    }
+
     fs::remove_all(root);
 }

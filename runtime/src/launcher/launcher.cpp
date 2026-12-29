@@ -1391,6 +1391,10 @@ void profile_dialog(bool open) {
     static std::string message;
     static std::mutex image_lock;
     static std::string picked_image;
+    static std::mutex zip_lock;
+    static std::string picked_export_zip;
+    static std::string picked_import_zip;
+    static int zip_target_idx = 0;
     auto read_fields = [&] {
         std::snprintf(name, sizeof name, "%s", db.users[edited].name.c_str());
         std::snprintf(icon, sizeof icon, "%s", db.users[edited].icon.c_str());
@@ -1504,6 +1508,44 @@ void profile_dialog(bool open) {
             picked_image.clear();
         }
     }
+    {
+        std::string export_path, import_path;
+        int target_idx = 0;
+        {
+            std::lock_guard lk(zip_lock);
+            export_path = std::move(picked_export_zip);
+            import_path = std::move(picked_import_zip);
+            target_idx = zip_target_idx;
+            picked_export_zip.clear();
+            picked_import_zip.clear();
+        }
+        const bool pt = (overlay::menu_language() == 13);
+        if (!export_path.empty() && target_idx >= 0 && target_idx < int(db.users.size())) {
+            std::string lower = export_path;
+            for (char& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+            if (lower.size() < 4 || lower.compare(lower.size() - 4, 4, ".zip") != 0) export_path += ".zip";
+            std::string err;
+            if (profiles::export_save_zip(root, db.users[target_idx], u8(export_path), err)) {
+                message = (pt ? "Save exportado: " : "Save exported: ") + export_path;
+                log("profiles: exported save zip for '%s' to %s", db.users[target_idx].name.c_str(), export_path.c_str());
+            } else {
+                message = err;
+                log("profiles: export save zip failed: %s", err.c_str());
+            }
+        }
+        if (!import_path.empty() && target_idx >= 0 && target_idx < int(db.users.size())) {
+            fs::path backup;
+            std::string err;
+            if (profiles::import_save_zip(root, u8(import_path), db.users[target_idx], backup, err)) {
+                message = (pt ? "Save importado para " : "Save imported into ") + db.users[target_idx].name + ".";
+                if (!backup.empty()) message += " Backup: " + str(backup);
+                log("profiles: imported save zip into '%s' from %s", db.users[target_idx].name.c_str(), import_path.c_str());
+            } else {
+                message = err;
+                log("profiles: import save zip failed: %s", err.c_str());
+            }
+        }
+    }
 
     const float total_w = ImGui::GetContentRegionAvail().x;
     const float col_gap = 30 * k;
@@ -1523,7 +1565,7 @@ void profile_dialog(bool open) {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12 * k);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14 * k, 14 * k});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {10 * k, 12 * k});
-    ImGui::BeginChild("##profile_list", {left_w, 336 * k}, ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##profile_list", {left_w, 286 * k}, ImGuiChildFlags_Borders);
     ImDrawList* list_dl = ImGui::GetWindowDrawList();
     for (int i = 0; i < int(db.users.size()); ++i) {
         ImGui::PushID(i);
@@ -1618,6 +1660,35 @@ void profile_dialog(bool open) {
         detected_saves = profiles::detect_emulator_saves();
         log("profiles: Import save clicked, detected %zu emulator save(s)", detected_saves.size());
         open_import_modal = true;
+    }
+    {
+        const bool pt = (overlay::menu_language() == 13);
+        if (ImGui::Button(pt ? "Exportar .zip..." : "Export .zip...", {half_w, 42 * k})) {
+            message.clear();
+            const int target = edited;
+            const std::string def_name = profiles::suggested_save_zip_name(db.users[edited]);
+            plat::save_file(pt ? "Exportar backup do save (.zip)" : "Export save backup (.zip)",
+                            "Zip Archive (*.zip)", "*.zip", def_name, "",
+                            [target](std::string p) {
+                                if (p.empty()) return;
+                                std::lock_guard lk(zip_lock);
+                                zip_target_idx = target;
+                                picked_export_zip = std::move(p);
+                            });
+        }
+        ImGui::SameLine(0, 8 * k);
+        if (ImGui::Button(pt ? "Importar .zip..." : "Import .zip...", {half_w, 42 * k})) {
+            message.clear();
+            const int target = edited;
+            plat::pick_file(pt ? "Importar backup do save (.zip)" : "Import save backup (.zip)",
+                            "Zip Archive (*.zip)", "*.zip", "",
+                            [target](std::string p) {
+                                if (p.empty()) return;
+                                std::lock_guard lk(zip_lock);
+                                zip_target_idx = target;
+                                picked_import_zip = std::move(p);
+                            });
+        }
     }
     ImGui::PopStyleColor(3);
     ImGui::EndGroup();
@@ -2020,8 +2091,8 @@ void page_mods() {
         rows::section("Profiles & Saves");
         const std::string prof_val = g->mps_active_profile.empty() ? "Player 1" : g->mps_active_profile;
         if (rows::action("Manage Profiles", prof_val.c_str(),
-                         "Create or switch local player profiles, customize icons, copy saves, or import Mario Party "
-                         "Superstars saves from Eden / Ryujinx / Ryubing.",
+                         "Create or switch local player profiles, customize icons, copy saves, export/import .zip "
+                         "save backups, or import Mario Party Superstars saves from Eden / Ryujinx / Ryubing.",
                          true, true))
             g->mps_open_profiles = true;
     }

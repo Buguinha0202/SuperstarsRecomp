@@ -38,4 +38,9 @@ struct EmulatorSave {
 std::vector<EmulatorSave> detect_emulator_saves();
 bool import_save(const std::filesystem::path& root, const std::filesystem::path& source_dir,
                  const User& destination, std::filesystem::path& backup, std::string& error);
+std::string suggested_save_zip_name(const User& user);
+bool export_save_zip(const std::filesystem::path& root, const User& source,
+                     const std::filesystem::path& zip_path, std::string& error);
+bool import_save_zip(const std::filesystem::path& root, const std::filesystem::path& zip_path,
+                     const User& destination, std::filesystem::path& backup, std::string& error);
 }
