@@ -349,7 +349,7 @@ ShaderCatalogStatus shader_catalog_status() {
     namespace fs = std::filesystem;
     const std::string path = plat::data_root() + "/shader_programs.bin";
     std::error_code ec;
-    const fs::path fp(reinterpret_cast<const char8_t*>(path.c_str()));
+    const fs::path fp = plat::u8path(path);
     if (!fs::is_regular_file(fp, ec)) return {};
     const uintmax_t size = fs::file_size(fp, ec);
     const auto mtime = fs::last_write_time(fp, ec);
@@ -422,20 +422,29 @@ bool prepare_shader_catalog(bool force) {
     const std::string marker = catalog_marker_path(fingerprint);
     if (!marker.empty() && marker_exists(marker)) return true;
 
+    const unsigned prep_workers = [&] {
+        if (const char* e = std::getenv("NX_PREP_THREADS")) {
+            unsigned long v = std::strtoul(e, nullptr, 10);
+            if (v > 0 && v <= 32) return unsigned(v);
+        }
+        return gpl ? 6u : 4u;
+    }();
     const uint64_t total = programs.size();
     prep_progress(0, total, true, 0);
-    log("nvn/vk: preparing %llu shader programs before the first frame", (unsigned long long)total);
+    log("nvn/vk: preparing %llu shader programs before the first frame (workers=%u, gpl=%d)",
+        (unsigned long long)total, prep_workers, gpl ? 1 : 0);
     pipeline_cache();
 
     g_catalog_infos.resize(stages.size());
     auto& infos = g_catalog_infos;
-    // One module per (stage, unwritten inputs), kept to the end: the batches below compile on worker threads
-    // (nvn_pipeline_async.h), so a module still in use must not be replaced.
+    // One module per (stage, unwritten inputs), kept per batch window: the batches below compile on worker threads
+    // (nvn_pipeline_async.h), and we drain all workers before destroying modules or clearing SPIR-V.
     std::map<std::pair<uint32_t, uint32_t>, VkShaderModule> modules;
     uint64_t attempted = 0;
     std::atomic<uint64_t> compiled{0}, failed{0};
     std::map<std::vector<const ShaderInfo*>, const ProgramLayout*> layouts;
     std::set<std::vector<uint32_t>> processed;
+    GplPrepDedup gpl_dedup;
     const auto get_info = [&](uint32_t index) -> const ShaderInfo* {
         if (index >= stages.size()) return nullptr;
         if (!infos[index]) {
@@ -465,30 +474,49 @@ bool prepare_shader_catalog(bool force) {
             if (const ShaderInfo* info = get_info(index)) m = make_module(info, unwritten);
         return m;
     };
-    // Programs go to the workers 64 at a time; progress is shown between batches. The cache (100-240 MB) is saved at
-    // most every 30 s: read back after every batch, it competed with the workers compiling into it.
-    // NX_PREP_SAVE_SECONDS=<n>: another interval (0: after every batch, as before).
+    // Programs go to the workers 64 at a time; progress is shown between batches. The cache is checkpointed
+    // synchronously with workers idle at most every 120 s so saving a 1-2 GB cache does not overlap with compiles.
+    // NX_PREP_SAVE_SECONDS=<n>: another interval (0: after every batch).
     static const uint64_t save_ns = [] {
         const char* e = std::getenv("NX_PREP_SAVE_SECONDS");
-        return uint64_t(e ? std::strtoull(e, nullptr, 10) : 30) * 1'000'000'000ull;
+        return uint64_t(e ? std::strtoull(e, nullptr, 10) : 120) * 1'000'000'000ull;
     }();
     std::vector<std::function<void()>> batch;
     std::set<const ShaderInfo*> batch_shaders;
+    std::set<uint32_t> batch_stage_indices;
     uint64_t flush_count = 0;
     bool cancelled = false;
     const uint64_t prep_start = plat::monotonic_ns();
     uint64_t saved_at = prep_start;
     const auto flush = [&] {
         // the compile screen keeps moving while the workers compile (a frame every 33 ms at most)
-        run_parallel(batch, [&] { prep_progress(compiled.load(), total, true, 0); });
+        run_parallel(batch, [&] { prep_progress(compiled.load(), total, true, 0); }, prep_workers);
         batch.clear();
-        if (gpl && (++flush_count & 7u) == 0u && !batch_shaders.empty()) {
-            release_modules(batch_shaders);
-            batch_shaders.clear();
+        if ((++flush_count & 7u) == 0u) {
+            if (gpl) {
+                if (!batch_shaders.empty()) {
+                    release_modules(batch_shaders);
+                    batch_shaders.clear();
+                }
+            } else if (!modules.empty()) {
+                for (auto& [stage, module] : modules)
+                    if (module) p_vkDestroyShaderModule(vk_device(), module, nullptr);
+                modules.clear();
+            }
+            for (uint32_t idx : batch_stage_indices) {
+                if (idx < infos.size() && infos[idx] && !infos[idx]->spirv.empty()) {
+                    infos[idx]->spirv.clear();
+                    infos[idx]->spirv.shrink_to_fit();
+                }
+            }
+            batch_stage_indices.clear();
         }
         prep_progress(compiled.load(), total, true, 0);
         if (overlay::progress_cancel_requested()) cancelled = true;
-        if (plat::monotonic_ns() - saved_at >= save_ns) pipeline_cache_save(), saved_at = plat::monotonic_ns();
+        if (plat::monotonic_ns() - saved_at >= save_ns) {
+            pipeline_cache_save(true);
+            saved_at = plat::monotonic_ns();
+        }
     };
 
     for (const ProgramRec& program : programs) {
@@ -505,6 +533,7 @@ bool prepare_shader_catalog(bool force) {
         for (uint32_t index : program.stages) {
             const ShaderInfo* info = get_info(index);
             if (!info) continue;
+            batch_stage_indices.insert(index);
             layout_stages.push_back(info);
             if (info->stage == ShaderStage::Vertex) vs = info;
             else if (info->stage == ShaderStage::Fragment) fs = info;
@@ -534,12 +563,16 @@ bool prepare_shader_catalog(bool force) {
                 if (stages[i].stage == ShaderStage::Fragment) fi = i;
             }
             if (gpl) {  // the stages' libraries: every pipeline of the program in play is then a fast link
-                if (auto job = gpl_program_job(vs, fs, *layout)) {
+                bool skipped_all = false;
+                if (auto job = gpl_program_job(vs, fs, *layout, &gpl_dedup, &skipped_all)) {
                     batch_shaders.insert(vs);
                     if (fs) batch_shaders.insert(fs);
                     batch.push_back([job = std::move(job), &compiled] { job(), compiled++; });
-                } else
+                } else if (skipped_all) {
+                    compiled++;
+                } else {
                     failed++;
+                }
                 if (batch.size() >= 64) {
                     flush();
                     if (cancelled) break;
@@ -562,22 +595,26 @@ bool prepare_shader_catalog(bool force) {
     if (!batch.empty()) flush();
     for (auto& [stage, module] : modules)
         if (module) p_vkDestroyShaderModule(vk_device(), module, nullptr);
+    modules.clear();
     if (gpl) {  // gpl_program_job made them through module_of: ~0.6 GB kept for the process's life otherwise
         std::set<const ShaderInfo*> catalog;
         for (auto& info : infos)
             if (info) catalog.insert(info.get());
         release_modules(catalog);
     }
-    // Keep ShaderInfo objects alive for program_layout() keys, but free the raw SPIR-V vectors (~350 MB on MPS).
+    // Keep ShaderInfo objects alive for program_layout() keys, but free any remaining raw SPIR-V vectors (~2.24 GB on MPS).
     for (auto& info : infos) {
         if (info && !info->spirv.empty()) {
             info->spirv.clear();
             info->spirv.shrink_to_fit();
         }
     }
-    pipeline_cache_save();
+    pipeline_cache_save(true);
     if (cancelled) {
         prep_progress(compiled.load(), total, false, 0);
+        if (gpl)
+            log("nvn/vk: GPL precompile dedup: skipped %llu pre-raster + %llu fragment duplicate libraries",
+                (unsigned long long)gpl_dedup.skipped_pre, (unsigned long long)gpl_dedup.skipped_fs);
         log("nvn/vk: shader precompilation cancelled at %llu/%llu in %.1f s (partial cache saved)",
             (unsigned long long)compiled.load(), (unsigned long long)total,
             double(plat::monotonic_ns() - prep_start) / 1e9);
@@ -585,6 +622,9 @@ bool prepare_shader_catalog(bool force) {
     }
     if (!marker.empty()) write_marker(marker, fingerprint, attempted, compiled.load());
     prep_progress(compiled.load(), total, false, 0);
+    if (gpl)
+        log("nvn/vk: GPL precompile dedup: skipped %llu pre-raster + %llu fragment duplicate libraries",
+            (unsigned long long)gpl_dedup.skipped_pre, (unsigned long long)gpl_dedup.skipped_fs);
     log("nvn/vk: startup shader preparation finished: %llu/%llu programs compiled, %llu failed, in %.1f s",
         (unsigned long long)compiled.load(), (unsigned long long)total, (unsigned long long)failed.load(),
         double(plat::monotonic_ns() - prep_start) / 1e9);

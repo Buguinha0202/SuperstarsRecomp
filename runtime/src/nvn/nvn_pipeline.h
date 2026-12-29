@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "nvn_shaders.h"
@@ -100,9 +101,17 @@ struct RasterDepthState {
 };
 RasterDepthState raster_depth_state(const PipelineKey& key);  // zero-filled first: compare it byte for byte
 void set_raster_depth_state(VkCommandBuffer cb, const RasterDepthState& s);
+// Startup preparation deduplication for GPL shader libraries (keyed identically to make_library()).
+struct GplPrepDedup {
+    std::unordered_set<std::string> pre;
+    std::unordered_set<std::string> fs;
+    uint64_t skipped_pre = 0;
+    uint64_t skipped_fs = 0;
+};
 // Startup preparation: makes the module of the program's stages on the caller, and returns the job (for a worker)
-// that creates its pre-rasterization and fragment shader libraries; empty without GPL.
-std::function<void()> gpl_program_job(const ShaderInfo* vs, const ShaderInfo* fs, const ProgramLayout& layout);
+// that creates its pre-rasterization and fragment shader libraries; empty without GPL or when dedup skipped both.
+std::function<void()> gpl_program_job(const ShaderInfo* vs, const ShaderInfo* fs, const ProgramLayout& layout,
+                                      GplPrepDedup* dedup = nullptr, bool* skipped_all = nullptr);
 void gpl_log();
 // Destroys the modules module_of made for these shaders (the startup catalog's, once its jobs are done).
 void release_modules(const std::set<const ShaderInfo*>& shaders);  // one line per timing window (nvn_pipeline_cache.cpp creation_log)

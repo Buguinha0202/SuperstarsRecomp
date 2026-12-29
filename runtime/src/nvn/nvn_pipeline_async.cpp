@@ -87,8 +87,9 @@ std::shared_ptr<AsyncPipeline> compile_pipeline_async(std::shared_ptr<PipelineBu
 
 void run_on_pool(std::function<void()> job) { pool().push(std::move(job)); }
 
-void run_parallel(std::vector<std::function<void()>>& jobs, const std::function<void()>& tick) {
-    if (!async_pipelines()) {  // NX_ASYNC_PIPELINES=0: one after another on this thread, as before (bisecting)
+void run_parallel(std::vector<std::function<void()>>& jobs, const std::function<void()>& tick, unsigned max_workers) {
+    if (jobs.empty()) return;
+    if (!async_pipelines() || max_workers == 1) {  // NX_ASYNC_PIPELINES=0: one after another on this thread, as before (bisecting)
         for (auto& job : jobs) {
             job();
             if (tick) tick();
@@ -100,13 +101,29 @@ void run_parallel(std::vector<std::function<void()>>& jobs, const std::function<
         std::condition_variable cv;
         size_t left = 0;
     } count;
-    count.left = jobs.size();
-    for (auto& job : jobs)
-        pool().push([&count, &job] {
-            job();
-            std::lock_guard l(count.lock);  // notified under the lock: `count` lives on the waiting stack
-            if (--count.left == 0) count.cv.notify_all();
-        });
+    if (max_workers == 0) {
+        count.left = jobs.size();
+        for (auto& job : jobs)
+            pool().push([&count, &job] {
+                job();
+                std::lock_guard l(count.lock);  // notified under the lock: `count` lives on the waiting stack
+                if (--count.left == 0) count.cv.notify_all();
+            });
+    } else {
+        std::atomic<size_t> next{0};
+        const size_t workers = std::min<size_t>(max_workers, jobs.size());
+        count.left = workers;
+        for (size_t w = 0; w < workers; w++)
+            pool().push([&count, &jobs, &next] {
+                for (;;) {
+                    const size_t idx = next.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= jobs.size()) break;
+                    jobs[idx]();
+                }
+                std::lock_guard l(count.lock);  // notified under the lock: `count` lives on the waiting stack
+                if (--count.left == 0) count.cv.notify_all();
+            });
+    }
     std::unique_lock l(count.lock);
     if (!tick) {
         count.cv.wait(l, [&] { return count.left == 0; });

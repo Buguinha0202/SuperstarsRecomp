@@ -1233,7 +1233,9 @@ void free_retired_pipelines() {
 
 }  // namespace
 
-std::function<void()> gpl_program_job(const ShaderInfo* vs, const ShaderInfo* fs, const ProgramLayout& layout) {
+std::function<void()> gpl_program_job(const ShaderInfo* vs, const ShaderInfo* fs, const ProgramLayout& layout,
+                                      GplPrepDedup* dedup, bool* skipped_all) {
+    if (skipped_all) *skipped_all = false;
     if (!vk_gpl() || !vs || render_pass_objects()) return {};
     // The state a draw of this program most likely has: a filled triangle list with no depth clamp. With
     // gpl_dynamic_state() nothing else of the shader parts' keys depends on the draw (NX_GPL_DYNAMIC=0: the culled,
@@ -1246,11 +1248,22 @@ std::function<void()> gpl_program_job(const ShaderInfo* vs, const ShaderInfo* fs
     if (!b) return {};
     auto keys = std::make_shared<std::array<std::string, kParts>>();
     library_keys(*b, layout, keys->data());
+    const bool need_pre = !dedup || dedup->pre.insert((*keys)[kPreRaster]).second;
+    const bool need_fs = !dedup || dedup->fs.insert((*keys)[kFragmentShader]).second;
+    if (dedup) {
+        if (!need_pre) dedup->skipped_pre++;
+        if (!need_fs) dedup->skipped_fs++;
+    }
+    if (!need_pre && !need_fs) {
+        if (skipped_all) *skipped_all = true;
+        return {};
+    }
     // Made and destroyed: kept, the libraries of all ~12,500 programs held ~1.6 GB (and a course then passed the
     // 8 GB guard). What stays is the compiled code in the pipeline caches, from where a draw's library is made in
     // ~0.2 ms (graphics_pipeline).
-    return [b, keys] {
-        for (LibPart part : {kPreRaster, kFragmentShader}) make_library(part, (*keys)[part], *b, false, nullptr, false);
+    return [b, keys, need_pre, need_fs] {
+        if (need_pre) make_library(kPreRaster, (*keys)[kPreRaster], *b, false, nullptr, false);
+        if (need_fs) make_library(kFragmentShader, (*keys)[kFragmentShader], *b, false, nullptr, false);
     };
 }
 
