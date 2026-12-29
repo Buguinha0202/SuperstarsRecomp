@@ -186,6 +186,8 @@ void yield() {
 }
 bool wait_vblank() { return false; }
 bool fast_forward() { return false; }
+int fast_forward_speed() { return 4; }
+void set_fast_forward_config(int, int) {}
 bool paused() { return false; }
 void set_thread_name(const char* name) { pthread_setname_np(name); }  // Darwin: the calling thread only
 

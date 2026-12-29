@@ -465,7 +465,8 @@ void render_submit() {
     static int ff_pos = 0;
     const int16_t* out_pcm = pcm;
     if (plat::fast_forward()) {
-        for (int f = 0; f < kFrame && ff_pos < kFrame; f += 4) {
+        const int step = std::clamp(plat::fast_forward_speed(), 2, 4);
+        for (int f = 0; f < kFrame && ff_pos < kFrame; f += step) {
             std::memcpy(ff_pcm + ff_pos * ch, pcm + f * ch, size_t(ch) * sizeof(int16_t));
             ff_pos++;
         }
@@ -503,8 +504,13 @@ void audio_render_thread(CPU& c) {
             continue;
         }
         if (plat::fast_forward()) {
-            plat::sleep_ns(1'000'000);
-            next = plat::monotonic_ns();
+            const uint64_t step = uint64_t(std::clamp(plat::fast_forward_speed(), 2, 4));
+            const uint64_t period = 5'000'000ull / step;
+            next += period;
+            const uint64_t now = plat::monotonic_ns();
+            if (now > next + period * 2) next = now;
+            const int64_t wait = int64_t(next - now);
+            if (wait > 0) plat::sleep_ns(wait);
         } else {
             next += 5'000'000;
             int64_t wait = int64_t(next - plat::monotonic_ns());

@@ -762,11 +762,41 @@ bool report_toast_pending() {
             st.sequence != g_last_notified_report_seq);
 }
 
+void draw_fast_forward_badge(float height) {
+    const float k = std::clamp(height / 1080.0f, 0.6f, 3.0f);
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    const float m = 16 * k;
+    float y = m;
+    const bool metrics_top_right = g_settings.metrics_enabled && g_settings.overlay_position == 1;
+    const bool timer_top_right = speedrun_timer_wanted() && g_settings.speedrun_timer_position == 2;
+    if (metrics_top_right) y += 110 * k;
+    else if (timer_top_right) y += 54 * k;
+    ImGui::SetNextWindowPos({size.x - m, y}, ImGuiCond_Always, {1.0f, 0.0f});
+    const ui::Theme& th = ui::theme();
+    ImVec4 bg = ImGui::ColorConvertU32ToFloat4(th.panel);
+    bg.w = 0.78f;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, bg);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(th.accent2));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * k, 6 * k));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f * k);
+    const ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                               ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+                               ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings;
+    if (ImGui::Begin("##ff_badge", nullptr, f)) {
+        ImGui::SetWindowFontScale(0.76f);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(th.accent2), ">> %dx", plat::fast_forward_speed());
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+}
+
 bool frame_wanted() {
     return g_open || g_screen.load() || g_swkbd_active.load() || crash_recovery::has_pending_crash() ||
            g_bug_modal_open || g_save_modal_open || report_toast_pending() ||
-           g_metrics || speedrun_timer_wanted() || g_input_frames > 0 || g_fading || progress_wanted() ||
-           ui::notices_active();
+           g_metrics || speedrun_timer_wanted() || plat::fast_forward() || g_input_frames > 0 || g_fading ||
+           progress_wanted() || ui::notices_active();
 }
 
 void draw_report_modal(float h, bool is_crash) {
@@ -1492,6 +1522,7 @@ ImDrawData* build_frame(uint32_t w, uint32_t h) {
     if (progress_wanted()) draw_progress(float(h));
     if (g_settings.metrics_enabled && !progress_wanted() && !screen) draw_metrics(float(h));  // (no game frames to measure yet)
     if (speedrun_timer_wanted() && !progress_wanted() && !screen) draw_speedrun_timer(float(h));
+    if (plat::fast_forward() && !progress_wanted() && !screen) draw_fast_forward_badge(float(h));
     if (open || reveal > 0.0f) {
         const float a = ui::smoothstep(reveal);
         ImGui::GetBackgroundDrawList()->AddRectFilled({0, 0}, io.DisplaySize, IM_COL32(4, 2, 10, int(120 * a)));

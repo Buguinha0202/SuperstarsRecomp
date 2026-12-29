@@ -2098,6 +2098,70 @@ void controls(MenuContext& c, const Labels& l) {
             if (rows::action(id, name, kHotkeyText[lang][5], true, waiting))
                 c.capture_action = int(kControlCount + h);
         }
+        static constexpr const char* kFfModeLabel[14] = {
+            "Fast-forward mode", "Modalità avanzamento rapido", "Vorspul-Modus", "Mode avance rapide",
+            "Modo de avance rápido", "빨리 감기 모드", "早送りモード", "وضع التسريع",
+            "Режим ускорения", "Hızlı ileri sarma modu", "Snel vooruitspoelen", "快进模式", "快轉模式",
+            "Modo de aceleração",
+        };
+        static constexpr const char* kFfModeHold[14] = {
+            "Hold", "Tieni premuto", "Halten", "Maintenir", "Mantener", "누르기 유지", "長押し", "اضغط مع الاستمرار",
+            "Удержание", "Basılı tut", "Vasthouden", "按住", "按住", "Segurar",
+        };
+        static constexpr const char* kFfModeToggle[14] = {
+            "Toggle", "Alterna", "Umschalten", "Basculer", "Alternar", "전환", "切り替え", "تبديل",
+            "Переключение", "Aç/Kapat", "Schakelen", "切换", "切換", "Alternar",
+        };
+        static constexpr const char* kFfModeDesc[14] = {
+            "Hold the hotkey to speed up, or toggle it on/off. Disabled automatically during Online/LAN play.",
+            "Tieni premuto il tasto o attivalo/disattivalo. Disabilitato automaticamente online/LAN.",
+            "Taste halten oder umschalten. Im Online-/LAN-Spiel automatisch deaktiviert.",
+            "Maintenez la touche ou activez/désactivez. Désactivé automatiquement en ligne/LAN.",
+            "Mantén la tecla o altérnala. Se desactiva automáticamente en partidas Online/LAN.",
+            "단축키를 누르고 있거나 켜고 끕니다. 온라인/LAN에서는 자동으로 꺼집니다.",
+            "長押しまたは切り替えで早送りします。オンライン/LAN中は自動的に無効になります。",
+            "اضغط مع الاستمرار أو بدّل التشغيل. يُعطّل تلقائياً أثناء اللعب عبر الإنترنت أو LAN.",
+            "Удерживайте клавишу или переключайте режим. Автоматически отключается в Online/LAN.",
+            "Hızlandırmak için basılı tutun veya açıp kapatın. Online/LAN oyununda otomatik devre dışıdır.",
+            "Houd de toets ingedrukt of schakel om. Automatisch uitgeschakeld tijdens Online/LAN.",
+            "按住快捷键加速或切换开关。联机/局域网时自动禁用。",
+            "按住快捷鍵加速或切換開關。連線/區域網路時自動停用。",
+            "Segure o atalho para acelerar ou alterne ligado/desligado. Desativado automaticamente no Online/LAN.",
+        };
+        static constexpr const char* kFfSpeedLabel[14] = {
+            "Fast-forward speed", "Velocità avanzamento rapido", "Vorspul-Geschwindigkeit", "Vitesse d'avance rapide",
+            "Velocidad de avance rápido", "빨리 감기 속도", "早送り速度", "سرعة التسريع",
+            "Скорость ускорения", "Hızlı ileri sarma hızı", "Snelheid vooruitspoelen", "快进速度", "快轉速度",
+            "Velocidade de aceleração",
+        };
+        static constexpr const char* kFfSpeedDesc[14] = {
+            "Target gameplay speed multiplier while fast-forward is active. Display output stays at 60 fps.",
+            "Moltiplicatore di velocità durante l'avanzamento rapido. Lo schermo resta a 60 fps.",
+            "Zielgeschwindigkeit beim Vorspulen. Die Ausgabe bleibt bei 60 fps.",
+            "Multiplicateur de vitesse pendant l'avance rapide. L'affichage reste à 60 ips.",
+            "Multiplicador de velocidad durante el avance rápido. La pantalla se mantiene a 60 fps.",
+            "빨리 감기 중 목표 게임 속도 배율입니다. 화면 출력은 60 fps를 유지합니다.",
+            "早送り中の目標速度倍率です。画面出力は60 fpsを維持します。",
+            "مضاعف سرعة اللعب أثناء التسريع. يبقى العرض عند 60 إطاراً في الثانية.",
+            "Множитель скорости игры при ускорении. Вывод на экран остаётся 60 к/с.",
+            "Hızlı ileri sarma sırasında hedef hız çarpanı. Ekran çıkışı 60 fps kalır.",
+            "Doelsnelheidsfactor tijdens vooruitspoelen. Het scherm blijft op 60 fps.",
+            "快进时的目标游戏速度倍率。画面输出保持 60 fps。",
+            "快轉時的目標遊戲速度倍率。畫面輸出維持 60 fps。",
+            "Multiplicador de velocidade enquanto acelerado. A imagem permanece em 60 fps.",
+        };
+        const char* ff_modes[] = {kFfModeHold[lang], kFfModeToggle[lang]};
+        if (rows::choice(kFfModeLabel[lang], &s.fast_forward_mode, ff_modes, 2, kDefaults.fast_forward_mode,
+                         kFfModeDesc[lang])) {
+            settings_changed(true);
+        }
+        const char* ff_speeds[] = {"2x", "3x", "4x"};
+        int ff_idx = std::clamp(s.fast_forward_speed - 2, 0, 2);
+        if (rows::choice(kFfSpeedLabel[lang], &ff_idx, ff_speeds, 3, kDefaults.fast_forward_speed - 2,
+                         kFfSpeedDesc[lang])) {
+            s.fast_forward_speed = ff_idx + 2;
+            settings_changed(true);
+        }
     }
     rows::section(kExtraUiText[lang].reset_sec);
     {
@@ -2120,6 +2184,8 @@ void controls(MenuContext& c, const Labels& l) {
                 if (c.host.default_keyboard_bindings[a]) s.keyboard_bindings[a] = c.host.default_keyboard_bindings[a];
             for (size_t h = 0; h < kHotkeyCount; ++h)
                 if (c.host.default_hotkey_bindings[h]) s.hotkey_bindings[h] = c.host.default_hotkey_bindings[h];
+            s.fast_forward_mode = kDefaults.fast_forward_mode;
+            s.fast_forward_speed = kDefaults.fast_forward_speed;
             c.capture_action = -1;
             settings_changed(true);
             ui::notify(kExtraUiText[lang].reset_tab_note);

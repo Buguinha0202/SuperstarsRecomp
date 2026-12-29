@@ -17,6 +17,7 @@
 #include <atomic>
 #include <vector>
 
+#include "fast_forward_logic.h"
 #include "nvn.h"
 #include "nvn_ultrawide.h"
 #include "platform.h"
@@ -492,7 +493,7 @@ void QueuePresentTexture(CPU& c) {
     if (work_from) plat::perf_hint_frame(int64_t(t_in - work_from));
     if (auto* w = get<Window>(c.x[1])) {
         const bool ff = plat::fast_forward();
-        static uint64_t ff_last_present_ns = 0;
+        static nx::ff::FastForwardPacer ff_pacer;
         const bool skipped_this_frame = g_ff_skip_frame.load(std::memory_order_relaxed);
 
         plat::overlay_game_interval(w->interval);
@@ -518,14 +519,12 @@ void QueuePresentTexture(CPU& c) {
             });
             next_slot ^= 1;
             submitted_present = true;
-            if (ff) ff_last_present_ns = t_in;
         }
         if (!ff) {
-            ff_last_present_ns = 0;
+            ff_pacer.reset();
             g_ff_skip_frame.store(false, std::memory_order_relaxed);
         } else {
-            const bool skip_next = (ff_last_present_ns != 0) &&
-                                   ((plat::monotonic_ns() - ff_last_present_ns) < 12'000'000ull);
+            const bool skip_next = ff_pacer.should_skip_next(t_in, plat::fast_forward_speed(), submitted_present);
             g_ff_skip_frame.store(skip_next, std::memory_order_relaxed);
         }
         const uint64_t t_pace = plat::monotonic_ns();

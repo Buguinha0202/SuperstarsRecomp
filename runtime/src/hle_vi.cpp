@@ -1,6 +1,7 @@
 // nn::vi (display/layers) and nv:: (graphics driver setup) at the API level. The layer is the platform's window
 // (Win32 window / Android surface); its handle is the "native window" the game hands to vkCreateViSurfaceNN, which
 // the Vulkan bridge turns into the platform's surface.
+#include <algorithm>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -59,9 +60,14 @@ void vsync_thread() {
         }
         // On the display's own blank where its refresh is a multiple of 60 Hz: a timer of our own drifted against
         // it, and every few seconds MAILBOX showed a frame twice or dropped one (microstutter).
-        if (plat::fast_forward()) {  // ticks as fast as the game takes them (500 Hz at most)
-            plat::sleep_ns(2'000'000);
-            next = plat::monotonic_ns();
+        if (plat::fast_forward()) {
+            const uint64_t speed = uint64_t(std::clamp(plat::fast_forward_speed(), 2, 4));
+            const uint64_t period = 16'666'667ull / speed;
+            next += period;
+            const uint64_t now = plat::monotonic_ns();
+            if (now > next + period * 2) next = now;
+            const int64_t wait = int64_t(next - now);
+            if (wait > 0) plat::sleep_ns(wait);
         } else if (plat::wait_vblank()) {
             next = plat::monotonic_ns();
         } else {

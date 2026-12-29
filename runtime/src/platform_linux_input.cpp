@@ -22,6 +22,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "fast_forward_logic.h"
 #include "gamepad_style.h"
 #include "lobby_client.h"
 #include "nvn/nvn_vk.h"
@@ -30,6 +31,10 @@
 #include "platform.h"
 #include "platform_linux.h"
 #include "svc_am.h"
+
+namespace nx {
+bool ldn_is_active();
+}
 
 namespace nx::plat {
 
@@ -59,7 +64,10 @@ constexpr uint64_t kActionBits[overlay::kControlCount] = {
     kA, kB, kX, kY, kL, kR, kZL, kZR, kPlus, kMinus, kStickL, kStickR, kLeft, kUp, kRight, kDown,
 };
 
-std::atomic<bool> g_fast_forward{false};  // fast-forward hotkey held (sampled on the main thread)
+std::atomic<bool> g_fast_forward{false};
+std::atomic<int> g_fast_forward_mode{0};
+std::atomic<int> g_fast_forward_speed{4};
+nx::ff::FastForwardInputState g_fast_forward_state{};
 std::array<std::atomic<int>, overlay::kHotkeyCount> g_hotkey_bindings{{{SDL_SCANCODE_F1}, {SDL_SCANCODE_F2}, {SDL_SCANCODE_F11}, {SDL_SCANCODE_TAB}}};
 // The open gamepad: sampled on the main thread, rumbled from the game's (both under g_gamepad_lock).
 std::mutex g_gamepad_lock;
@@ -152,6 +160,7 @@ void apply_settings(const overlay::Settings& s, bool persist) {
     nvn::set_hdr(s.hdr != 0, s.hdr_peak, s.hdr_paper_white, s.hdr_highlights, s.hdr_highlight_start);
     nvn::set_hdr_sdr_eotf(s.hdr_sdr_eotf);
     nvn::set_hdr_grading(s.hdr_exposure, s.hdr_contrast, s.hdr_shadows, s.hdr_saturation, s.hdr_highlight_saturation);
+    set_fast_forward_config(s.fast_forward_mode, s.fast_forward_speed);
     g_rumble_strength = std::clamp(s.rumble, 0, 100);
     for (size_t slot = 0; slot < 4; ++slot) {
         g_pad_left_deadzone[slot] = std::clamp(s.pad_left_deadzones[slot], 0, 34);
@@ -235,7 +244,24 @@ int detect_gamepad_style(SDL_Gamepad* pad) {
 
 }  // namespace
 
-bool fast_forward() { return g_fast_forward.load(std::memory_order_relaxed); }
+static bool fast_forward_allowed() {
+    return !nx::lobby::active() && !nx::ldn_is_active();
+}
+
+int fast_forward_speed() {
+    return nx::ff::clamp_speed(g_fast_forward_speed.load(std::memory_order_relaxed));
+}
+
+void set_fast_forward_config(int mode, int speed) {
+    g_fast_forward_mode.store(mode == 1 ? 1 : 0, std::memory_order_relaxed);
+    g_fast_forward_speed.store(nx::ff::clamp_speed(speed), std::memory_order_relaxed);
+    if (mode != 1) g_fast_forward_state.force_off();
+}
+
+bool fast_forward() {
+    if (!fast_forward_allowed()) return false;
+    return g_fast_forward.load(std::memory_order_relaxed);
+}
 bool paused() { return g_pause_in_background.load(std::memory_order_relaxed) && (!g_window_focused.load(std::memory_order_relaxed) || window_minimized()); }
 
 void rumble_player(unsigned player, float low, float high) {
@@ -557,7 +583,9 @@ void sample_input() {
             if (held(g_key_binding[a].load())) p.buttons |= kActionBits[a];
         if (k[SDL_SCANCODE_RSHIFT] && g_key_binding[overlay::CtlB].load() == SDL_SCANCODE_LSHIFT) p.buttons |= kB;
     }
-    g_fast_forward = tab;
+    g_fast_forward.store(g_fast_forward_state.update(
+                             tab, g_fast_forward_mode.load(std::memory_order_relaxed), fast_forward_allowed()),
+                         std::memory_order_relaxed);
     std::array<int, 4> assignments{};
     bool manual = false;
     for (size_t i = 0; i < 4; ++i) { assignments[i] = g_assignments[i].load(); manual |= assignments[i] != 0; }
