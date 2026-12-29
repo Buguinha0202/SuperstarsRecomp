@@ -134,7 +134,7 @@ inline bool last_input_was_gamepad() { return false; }
 #endif
 bool fast_forward();  // active: the game runs accelerated (Tab on PC; blocked in Online/LAN sessions)
 int fast_forward_speed();  // 2, 3, or 4
-void set_fast_forward_config(int mode, int speed);  // mode: 0 Hold, 1 Toggle; speed: 2..4
+void set_fast_forward_config(int mode, int speed, int pad_combo = 0);  // mode: 0 Hold, 1 Toggle; speed: 2..4; pad_combo: 0..3
 bool paused();        // true when pause_in_background is enabled and the window is unfocused or minimized
 // Player 1's controller rumble: low (heavy) and high (light) motor, 0..1, scaled by the player's strength setting.
 // Called on every vibration value the game sends; the platform keeps it running until the next.

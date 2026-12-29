@@ -2178,6 +2178,7 @@ void controls(MenuContext& c, const Labels& l) {
         const char* ff_modes[] = {kFfModeHold[lang], kFfModeToggle[lang]};
         if (rows::choice(kFfModeLabel[lang], &s.fast_forward_mode, ff_modes, 2, kDefaults.fast_forward_mode,
                          kFfModeDesc[lang])) {
+            plat::set_fast_forward_config(s.fast_forward_mode, s.fast_forward_speed, s.fast_forward_pad);
             settings_changed(true);
         }
         const char* ff_speeds[] = {"2x", "3x", "4x"};
@@ -2185,6 +2186,40 @@ void controls(MenuContext& c, const Labels& l) {
         if (rows::choice(kFfSpeedLabel[lang], &ff_idx, ff_speeds, 3, kDefaults.fast_forward_speed - 2,
                          kFfSpeedDesc[lang])) {
             s.fast_forward_speed = ff_idx + 2;
+            plat::set_fast_forward_config(s.fast_forward_mode, s.fast_forward_speed, s.fast_forward_pad);
+            settings_changed(true);
+        }
+        static constexpr const char* kFfPadLabel[14] = {
+            "Fast-forward (gamepad)", "Avanzamento rapido (controller)", "Vorspulen (Controller)",
+            "Avance rapide (manette)", "Avance rápido (mando)", "빨리 감기 (게임패드)", "早送り（コントローラー）",
+            "تسريع (يد التحكم)", "Ускорение (геймпад)", "Hızlı ileri sar (oyun kolu)",
+            "Vooruitspoelen (controller)", "快进（手柄）", "快轉（手把）", "Acelerar (controle)",
+        };
+        static constexpr const char* kFfPadOff[14] = {
+            "Off", "Spento", "Aus", "Désactivé", "Desactivado", "끄기", "オフ", "إيقاف",
+            "Выкл.", "Kapalı", "Uit", "关闭", "關閉", "Desligado",
+        };
+        static constexpr const char* kFfPadDesc[14] = {
+            "Optional controller combo for fast-forward (off by default). Respects Hold/Toggle, speed, and Online/LAN lock.",
+            "Combinazione opzionale del controller per l'avanzamento rapido (disattiva di default). Rispetta modalità, velocità e blocco Online/LAN.",
+            "Optionale Controller-Kombination zum Vorspulen (standardmäßig aus). Nutzt Modus, Geschwindigkeit und Online/LAN-Sperre.",
+            "Combinaison manette optionnelle pour l'avance rapide (désactivée par défaut). Respecte mode, vitesse et verrou Online/LAN.",
+            "Combinación opcional del mando para avance rápido (desactivada por defecto). Respeta modo, velocidad y bloqueo Online/LAN.",
+            "빨리 감기용 선택형 게임패드 조합입니다(기본 꺼짐). 모드, 속도 및 온라인/LAN 잠금을 따릅니다.",
+            "早送り用の任意のコントローラー組み合わせ（既定でオフ）。モード・速度・オンライン/LANロックに従います。",
+            "مجموعة أزرار اختيارية لليد للتسريع (معطلة افتراضياً). تحترم الوضع والسرعة وقفل اللعب عبر الإنترنت.",
+            "Необязательная комбинация на геймпаде для ускорения (выкл. по умолчанию). Учитывает режим, скорость и блокировку в сети.",
+            "Hızlı ileri sarma için isteğe bağlı kol kombinasyonu (varsayılan kapalı). Mod, hız ve çevrimiçi kilidine uyar.",
+            "Optionele controllercombinatie voor vooruitspoelen (standaard uit). Volgt modus, snelheid en Online/LAN-blokkering.",
+            "可选的手柄快进组合键（默认关闭）。遵循模式、速度和联机锁定。",
+            "可選的手把快轉組合鍵（預設關閉）。遵循模式、速度和連線鎖定。",
+            "Combinação opcional no controle para acelerar (desligada por padrão). Respeita modo, velocidade e bloqueio Online/LAN.",
+        };
+        const char* ff_pads[] = {kFfPadOff[lang], "L3 + R3", "ZL + ZR", "L + R + ZL + ZR"};
+        s.fast_forward_pad = std::clamp(s.fast_forward_pad, 0, 3);
+        if (rows::choice(kFfPadLabel[lang], &s.fast_forward_pad, ff_pads, 4, kDefaults.fast_forward_pad,
+                         kFfPadDesc[lang])) {
+            plat::set_fast_forward_config(s.fast_forward_mode, s.fast_forward_speed, s.fast_forward_pad);
             settings_changed(true);
         }
     }
@@ -2211,6 +2246,8 @@ void controls(MenuContext& c, const Labels& l) {
                 if (c.host.default_hotkey_bindings[h]) s.hotkey_bindings[h] = c.host.default_hotkey_bindings[h];
             s.fast_forward_mode = kDefaults.fast_forward_mode;
             s.fast_forward_speed = kDefaults.fast_forward_speed;
+            s.fast_forward_pad = kDefaults.fast_forward_pad;
+            plat::set_fast_forward_config(s.fast_forward_mode, s.fast_forward_speed, s.fast_forward_pad);
             c.capture_action = -1;
             settings_changed(true);
             ui::notify(kExtraUiText[lang].reset_tab_note);
@@ -2474,6 +2511,45 @@ void online_tab(MenuContext& c) {
             std::snprintf(transport_val, sizeof transport_val, kTransportRelayFmt[lang], cur_lob.total_peer_count);
         }
         rows::action(kTransportLabel[lang], transport_val, kTransportDesc[lang], true);
+        if (cur_lob.in_room && cur_lob.total_peer_count > 0) {
+            static constexpr const char* kPeerPingLabel[14] = {
+                "Peer latency", "Latenza giocatori", "Spieler-Latenz", "Latence joueurs", "Latencia de jugadores",
+                "플레이어 지연", "プレイヤー遅延", "زمن استجابة اللاعبين", "Пинг игроков", "Oyuncu gecikmesi",
+                "Spelerlatentie", "玩家延迟", "玩家延遲", "Latência por jogador",
+            };
+            static constexpr const char* kPeerPingDesc[14] = {
+                "Direct P2P round-trip ping for each connected player (or Relay when direct P2P is inactive).",
+                "Ping P2P diretto per ogni giocatore connesso (o Relay se il P2P diretto è inattivo).",
+                "Direkter P2P-Ping für jeden verbundenen Spieler (oder Relay, wenn P2P inaktiv ist).",
+                "Ping P2P direct pour chaque joueur connecté (ou Relay si le P2P direct est inactif).",
+                "Ping P2P directo para cada jugador conectado (o Relay si P2P directo está inactivo).",
+                "연결된 각 플레이어의 직접 P2P 핑입니다(직접 P2P 비활성 시 릴레이).",
+                "接続中の各プレイヤーとの直接 P2P ping（無効時はリレー表示）。",
+                "زمن الاستجابة المباشر P2P لكل لاعب متصل (أو Relay عند عدم التفعيل).",
+                "Прямой P2P-пинг до каждого игрока (или Relay, если прямой P2P неактивен).",
+                "Bağlı her oyuncu için doğrudan P2P gecikmesi (etkin değilse Relay).",
+                "Directe P2P-ping voor elke verbonden speler (of Relay wanneer directe P2P uit staat).",
+                "每位已连接玩家的直连 P2P 延迟（未直连时显示中继）。",
+                "每位已連線玩家的直連 P2P 延遲（未直連時顯示中繼）。",
+                "Ping P2P direto para cada jogador conectado (ou Relay quando P2P direto estiver inativo).",
+            };
+            std::string peer_rtt_val;
+            for (int i = 0; i < 4; ++i) {
+                if (i == cur_lob.slot || !cur_lob.peers[i].present) continue;
+                if (!peer_rtt_val.empty()) peer_rtt_val += "  ·  ";
+                char seg[48];
+                if (cur_lob.peers[i].direct_p2p) {
+                    if (cur_lob.peers[i].rtt_ms >= 0)
+                        std::snprintf(seg, sizeof seg, "P%d: %d ms (P2P)", i + 1, cur_lob.peers[i].rtt_ms);
+                    else
+                        std::snprintf(seg, sizeof seg, "P%d: P2P", i + 1);
+                } else {
+                    std::snprintf(seg, sizeof seg, "P%d: Relay", i + 1);
+                }
+                peer_rtt_val += seg;
+            }
+            rows::action(kPeerPingLabel[lang], peer_rtt_val.c_str(), kPeerPingDesc[lang], true);
+        }
         if (cur_lob.in_room) {
             char rstat[96];
             std::snprintf(rstat, sizeof rstat, "%s (%s, %d/%d)", cur_lob.room_code.c_str(),

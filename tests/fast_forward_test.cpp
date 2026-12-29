@@ -93,6 +93,25 @@ int main() {
     assert(!in.update(true, 1, true));   // second rising edge turns OFF
     std::puts("[PASS] FastForwardInputState Toggle mode & Online/LAN lock");
 
+    // Gamepad combo checks.
+    using nx::ff::clamp_pad_combo;
+    using nx::ff::pad_combo_down;
+    constexpr uint64_t kL = 1ull << 0, kR = 1ull << 1, kZL = 1ull << 2, kZR = 1ull << 3;
+    constexpr uint64_t kL3 = 1ull << 4, kR3 = 1ull << 5;
+    assert(clamp_pad_combo(-1) == 0);
+    assert(clamp_pad_combo(0) == 0);
+    assert(clamp_pad_combo(2) == 2);
+    assert(clamp_pad_combo(9) == 3);
+    assert(!pad_combo_down(kL3 | kR3 | kZL | kZR | kL | kR, 0, kL3, kR3, kL, kR, kZL, kZR));
+    assert(!pad_combo_down(kL3, 1, kL3, kR3, kL, kR, kZL, kZR));
+    assert(!pad_combo_down(kR3, 1, kL3, kR3, kL, kR, kZL, kZR));
+    assert(pad_combo_down(kL3 | kR3, 1, kL3, kR3, kL, kR, kZL, kZR));
+    assert(!pad_combo_down(kZL, 2, kL3, kR3, kL, kR, kZL, kZR));
+    assert(pad_combo_down(kZL | kZR, 2, kL3, kR3, kL, kR, kZL, kZR));
+    assert(!pad_combo_down(kL | kR | kZL, 3, kL3, kR3, kL, kR, kZL, kZR));
+    assert(pad_combo_down(kL | kR | kZL | kZR, 3, kL3, kR3, kL, kR, kZL, kZR));
+    std::puts("[PASS] pad_combo_down (Off, L3+R3, ZL+ZR, L+R+ZL+ZR)");
+
     std::puts("ALL FAST FORWARD TESTS PASSED");
     return 0;
 }

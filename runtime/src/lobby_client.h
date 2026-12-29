@@ -14,6 +14,12 @@ struct RoomEntry {
     int max_players = 4;
 };
 
+struct PeerStatus {
+    bool present = false;
+    bool direct_p2p = false;
+    int rtt_ms = -1;  // -1 unknown or via relay, >= 1 direct P2P RTT in ms
+};
+
 struct LobbyStatus {
     bool in_room = false;
     bool is_host = false;
@@ -30,6 +36,7 @@ struct LobbyStatus {
     bool force_relay = false;
     int direct_peer_count = 0;
     int total_peer_count = 0;
+    PeerStatus peers[4]{};
     std::string last_error;
 };
 

@@ -110,6 +110,7 @@ bool load_settings(const std::string& path, Settings& s) {
         else if (std::sscanf(l, "hdr_highlight_saturation=%d", &v) == 1) s.hdr_highlight_saturation = std::clamp(v, 0, 300);
         else if (std::sscanf(l, "fast_forward_mode=%d", &v) == 1) s.fast_forward_mode = std::clamp(v, 0, 1);
         else if (std::sscanf(l, "fast_forward_speed=%d", &v) == 1) s.fast_forward_speed = std::clamp(v, 2, 4);
+        else if (std::sscanf(l, "fast_forward_pad=%d", &v) == 1) s.fast_forward_pad = std::clamp(v, 0, 3);
         else if (std::sscanf(l, "controller_custom_mask=%u", &u) == 1) s.controller_custom_mask = u;
         else if (std::sscanf(l, "shader_precompile=%d", &v) == 1) s.shader_precompile = v != 0;
         else if (std::sscanf(l, "online_mode=%d", &v) == 1) s.online_mode = std::clamp(v, 0, 1);
@@ -196,7 +197,8 @@ void save_settings(const std::string& path, const Settings& s) {
       << "\nhdr_sdr_eotf=" << s.hdr_sdr_eotf << "\nhdr_exposure=" << s.hdr_exposure
       << "\nhdr_contrast=" << s.hdr_contrast << "\nhdr_shadows=" << s.hdr_shadows
       << "\nhdr_saturation=" << s.hdr_saturation << "\nhdr_highlight_saturation=" << s.hdr_highlight_saturation
-      << "\nfast_forward_mode=" << s.fast_forward_mode << "\nfast_forward_speed=" << s.fast_forward_speed << '\n';
+      << "\nfast_forward_mode=" << s.fast_forward_mode << "\nfast_forward_speed=" << s.fast_forward_speed
+      << "\nfast_forward_pad=" << s.fast_forward_pad << '\n';
     for (size_t slot = 0; slot < 4; ++slot) {
         f << "player_device_" << slot << '=' << s.player_devices[slot] << '\n';
         f << "pad_deadzone_l_" << slot << '=' << std::clamp(s.pad_left_deadzones[slot], 0, 34) << '\n';

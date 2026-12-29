@@ -2148,6 +2148,97 @@ void dzn_warning_dialog(float w, float h, float k) {
     ImGui::PopStyleVar(3);
 }
 
+void precompile_hint_dialog(float w, float h, float k) {
+    if (!is_mps() || g->status.ready != Ready::Yes || g->mps_view != 0 || g->job.running) return;
+    static bool checked = false;
+    static bool should_open = false;
+    static bool has_catalog = false;
+    const fs::path marker = u8(plat::data_root()) / "precompile_hint_seen";
+    if (!checked && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+        checked = true;
+        constexpr uint64_t kFourGiB = 4ull * 1024ull * 1024ull * 1024ull;
+        if (!file(marker) && !overlay::shader_precompile() && !nvn::gpu_is_d3d12_wrapper() &&
+            !nvn::gpu_is_integrated() && nvn::gpu_vram_bytes() >= kFourGiB) {
+            const auto st = nvn::shader_catalog_status();
+            has_catalog = st.has_catalog;
+            if (!st.prepared && (st.has_catalog || !g->status.out.romfs_path.empty())) should_open = true;
+        }
+    }
+    if (should_open && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+        ImGui::OpenPopup("##precompile_hint");
+        should_open = false;
+    }
+
+    const int lang = std::clamp(overlay::menu_language(), 0, 13);
+    const bool pt = (lang == 13);
+    const char* title = pt ? "Opcional: Pré-compilar Shaders para Menos Engasgos"
+                           : "Optional: Precompile Shaders for Smoother Play";
+    const char* body =
+        pt ? "Pré-compilar os shaders uma única vez evita micro-engasgos na primeira vez que tabuleiros e minigames "
+             "carregam. Você pode cancelar a qualquer momento com Esc (o progresso salvo permanece em cache) e jogar "
+             "normalmente mesmo sem ativar."
+           : "Precompiling shaders once avoids brief stutters the first time boards and minigames load. You can "
+             "cancel anytime with Esc (compiled progress stays cached), and it is completely optional.";
+    const char* accept = pt ? "Pré-compilar agora" : "Precompile now";
+    const char* dismiss = pt ? "Agora não (não perguntar de novo)" : "Not now (don't ask again)";
+
+    const ui::Theme& th = ui::theme();
+    ImGui::SetNextWindowPos({w * 0.5f, h * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(w * 0.85f, 680 * k), 0}, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {28 * k, 24 * k});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8 * k);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(th.card));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(th.accent));
+    const bool open = ImGui::BeginPopupModal(
+        "##precompile_hint", nullptr,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    if (open) {
+        auto write_marker = [&]() {
+            if (FILE* f = plat::fopen_utf8(str(marker), "wb")) {
+                std::fwrite("1\n", 1, 2, f);
+                std::fclose(f);
+            }
+        };
+        ImGui::PushFont(ui::title());
+        ImGui::SetWindowFontScale(0.62f);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.accent));
+        ImGui::TextUnformatted(title);
+        ImGui::PopStyleColor();
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::PopFont();
+        ImGui::Dummy({0, 8 * k});
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text));
+        ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - 28 * k);
+        ImGui::TextUnformatted(body);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::Dummy({0, 18 * k});
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.accent));
+        if (ImGui::Button(accept, {0, 44 * k})) {
+            write_marker();
+            ImGui::CloseCurrentPopup();
+            if (has_catalog) g->want_precompile = true;
+            else start_catalog_build();
+        }
+        ImGui::PopStyleColor(3);
+        ImGui::SameLine(0, 12 * k);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(IM_COL32(255, 255, 255, 22)));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(IM_COL32(255, 255, 255, 42)));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(IM_COL32(255, 255, 255, 58)));
+        if (ImGui::Button(dismiss, {0, 44 * k})) {
+            write_marker();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor(3);
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
+
 void low_vram_warning_dialog(float w, float h, float k) {
     struct LowVramText {
         const char* title;
@@ -3317,6 +3408,7 @@ void mps_screen(float w, float h) {
     dzn_warning_dialog(w, h, k);
     ultrawide_warning_dialog(w, h, k);
     update_available_dialog(w, h, k);
+    precompile_hint_dialog(w, h, k);
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();

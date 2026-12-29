@@ -133,6 +133,9 @@ struct PeerEndpoint {
     bool logged_direct = false;
     sockaddr_in direct_addr{};
     std::chrono::steady_clock::time_point last_pong{};
+    uint16_t last_ping_seq = 0;
+    std::chrono::steady_clock::time_point last_ping_sent{};
+    int rtt_ms = -1;
 };
 
 struct State {
@@ -276,6 +279,7 @@ void send_p2p_pings() {
     SockFd s = kBadSock;
     int my_slot = 0;
     uint32_t my_pub_ip = 0;
+    uint16_t ping_seq = 0;
     PeerEndpoint snap[4]{};
     {
         std::lock_guard lk(g_st.mu);
@@ -283,17 +287,24 @@ void send_p2p_pings() {
         s = g_st.sock;
         my_slot = g_st.slot;
         my_pub_ip = g_st.my_pub_ip_be;
+        ping_seq = g_st.next_seq++;
+        if (ping_seq == 0) ping_seq = g_st.next_seq++;
         const auto now = std::chrono::steady_clock::now();
         for (int i = 0; i < 4; ++i) {
             if (g_st.peers[i].direct_ok &&
                 (now - g_st.peers[i].last_pong >= std::chrono::milliseconds(routing::kP2pExpireMs))) {
                 g_st.peers[i].direct_ok = false;
+                g_st.peers[i].rtt_ms = -1;
+            }
+            if (i != my_slot && g_st.peers[i].present) {
+                g_st.peers[i].last_ping_seq = ping_seq;
+                g_st.peers[i].last_ping_sent = now;
             }
             snap[i] = g_st.peers[i];
         }
     }
     uint8_t pkt[sizeof(Header) + 1]{};
-    Header h{kMagic, kP2pPing, 0, 0};
+    Header h{kMagic, kP2pPing, 0, ping_seq};
     std::memcpy(pkt, &h, sizeof(h));
     pkt[sizeof(h)] = uint8_t(my_slot);
     for (int i = 0; i < 4; ++i) {
@@ -441,10 +452,17 @@ void worker_loop() {
                 std::lock_guard lk(g_st.mu);
                 if (g_st.in_room && !g_st.force_relay && src_slot < 4 && src_slot != uint8_t(g_st.slot)) {
                     auto& pe = g_st.peers[src_slot];
+                    const auto now = std::chrono::steady_clock::now();
                     pe.present = true;
                     pe.direct_addr = from;
                     pe.direct_ok = true;
-                    pe.last_pong = std::chrono::steady_clock::now();
+                    pe.last_pong = now;
+                    if (h.seq != 0 && h.seq == pe.last_ping_seq && pe.last_ping_sent.time_since_epoch().count() != 0) {
+                        const int ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               now - pe.last_ping_sent)
+                                               .count());
+                        pe.rtt_ms = std::clamp(ms, 1, 9999);
+                    }
                     if (!pe.logged_direct) {
                         pe.logged_direct = true;
                         log_new = true;
@@ -732,6 +750,7 @@ void set_force_relay(bool enabled) {
                 for (auto& pe : g_st.peers) {
                     pe.direct_ok = false;
                     pe.logged_direct = false;
+                    pe.rtt_ms = -1;
                 }
             }
         }
@@ -930,10 +949,12 @@ LobbyStatus status() {
                 pe.last_pong.time_since_epoch().count() != 0
                     ? std::chrono::duration_cast<std::chrono::milliseconds>(now - pe.last_pong).count()
                     : -1;
-            if (routing::decide_route(g_st.force_relay, pe.present, pe.direct_ok, elapsed_ms) !=
-                routing::Route::RelayOnly) {
-                ++st.direct_peer_count;
-            }
+            const bool is_direct = routing::decide_route(g_st.force_relay, pe.present, pe.direct_ok, elapsed_ms) !=
+                                   routing::Route::RelayOnly;
+            if (is_direct) ++st.direct_peer_count;
+            st.peers[i].present = true;
+            st.peers[i].direct_p2p = is_direct;
+            st.peers[i].rtt_ms = is_direct ? pe.rtt_ms : -1;
         }
     }
     st.last_error = g_st.last_error;

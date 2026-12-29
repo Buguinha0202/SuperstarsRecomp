@@ -697,6 +697,7 @@ static overlay::Settings to_overlay(const PcMenuState& s) {
     for (size_t i = 0; i < kPcHotkeyCount; ++i) o.hotkey_bindings[i] = s.hotkey_bindings[i];
     o.fast_forward_mode = s.fast_forward_mode;
     o.fast_forward_speed = s.fast_forward_speed;
+    o.fast_forward_pad = s.fast_forward_pad;
     return o;
 }
 
@@ -734,6 +735,7 @@ static PcMenuState from_overlay(const overlay::Settings& o) {
     for (size_t i = 0; i < kPcHotkeyCount; ++i) s.hotkey_bindings[i] = o.hotkey_bindings[i];
     s.fast_forward_mode = o.fast_forward_mode;
     s.fast_forward_speed = o.fast_forward_speed;
+    s.fast_forward_pad = o.fast_forward_pad;
     return s;
 }
 
@@ -878,7 +880,8 @@ static void save_pc_settings() {
          << "\nhdr_saturation=" << g_pc_settings.hdr_saturation
          << "\nhdr_highlight_saturation=" << g_pc_settings.hdr_highlight_saturation
          << "\nfast_forward_mode=" << g_pc_settings.fast_forward_mode
-         << "\nfast_forward_speed=" << g_pc_settings.fast_forward_speed << '\n';
+         << "\nfast_forward_speed=" << g_pc_settings.fast_forward_speed
+         << "\nfast_forward_pad=" << g_pc_settings.fast_forward_pad << '\n';
     file << "keyboard_separate=" << g_pc_settings.keyboard_separate << '\n';
     for (size_t slot = 0; slot < 4; ++slot) {
         file << "player_device_" << slot << '=' << g_pc_settings.player_devices[slot] << '\n';
@@ -1028,6 +1031,8 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
             state.fast_forward_mode = std::clamp(value, 0, 1);
         else if (std::sscanf(line.c_str(), "fast_forward_speed=%d", &value) == 1)
             state.fast_forward_speed = std::clamp(value, 2, 4);
+        else if (std::sscanf(line.c_str(), "fast_forward_pad=%d", &value) == 1)
+            state.fast_forward_pad = std::clamp(value, 0, 3);
         else if (std::sscanf(line.c_str(), "frame_gen=%d", &value) == 1)
             state.frame_gen = value != 0;
         else if (std::sscanf(line.c_str(), "shader_precompile=%d", &value) == 1)
@@ -1126,7 +1131,7 @@ static void apply_loaded_pc_settings(const PcMenuState& state) {
     nx::nvn::set_hdr_sdr_eotf(state.hdr_sdr_eotf);
     nx::nvn::set_hdr_grading(state.hdr_exposure, state.hdr_contrast, state.hdr_shadows, state.hdr_saturation,
                              state.hdr_highlight_saturation);
-    set_fast_forward_config(state.fast_forward_mode, state.fast_forward_speed);
+    set_fast_forward_config(state.fast_forward_mode, state.fast_forward_speed, state.fast_forward_pad);
     const uint32_t nw = !state.fullscreen && state.width >= 640 ? uint32_t(state.width)
                                                                : uint32_t(GetSystemMetrics(SM_CXSCREEN));
     const uint32_t nh = !state.fullscreen && state.height >= 360 ? uint32_t(state.height)
@@ -1403,7 +1408,8 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     nx::nvn::set_hdr_sdr_eotf(g_pc_settings.hdr_sdr_eotf);
     nx::nvn::set_hdr_grading(g_pc_settings.hdr_exposure, g_pc_settings.hdr_contrast, g_pc_settings.hdr_shadows,
                              g_pc_settings.hdr_saturation, g_pc_settings.hdr_highlight_saturation);
-    set_fast_forward_config(g_pc_settings.fast_forward_mode, g_pc_settings.fast_forward_speed);
+    set_fast_forward_config(g_pc_settings.fast_forward_mode, g_pc_settings.fast_forward_speed,
+                            g_pc_settings.fast_forward_pad);
     if (g_fullscreen != g_pc_settings.fullscreen) toggle_fullscreen(g_window);
     else if (size_changed && !g_fullscreen) resize_window_client(g_window, g_pc_settings.width, g_pc_settings.height);
     if (topmost_changed && g_window)
@@ -1759,6 +1765,7 @@ static std::array<bool, kPcControlCount> g_previous_controller_state{};
 static std::atomic<bool> g_fast_forward_down{false};
 static std::atomic<int> g_fast_forward_mode{0};
 static std::atomic<int> g_fast_forward_speed{4};
+static std::atomic<int> g_fast_forward_pad{0};
 static nx::ff::FastForwardInputState g_fast_forward_state{};
 static void ensure_input_poller();
 
@@ -1770,9 +1777,10 @@ int fast_forward_speed() {
     return nx::ff::clamp_speed(g_fast_forward_speed.load(std::memory_order_relaxed));
 }
 
-void set_fast_forward_config(int mode, int speed) {
+void set_fast_forward_config(int mode, int speed, int pad_combo) {
     g_fast_forward_mode.store(mode == 1 ? 1 : 0, std::memory_order_relaxed);
     g_fast_forward_speed.store(nx::ff::clamp_speed(speed), std::memory_order_relaxed);
+    g_fast_forward_pad.store(nx::ff::clamp_pad_combo(pad_combo), std::memory_order_relaxed);
     if (mode != 1) g_fast_forward_state.force_off();
 }
 
@@ -2168,8 +2176,19 @@ static PlayerInputs sample_players_uncached() {
     auto key_focused = [focused](int vk) { return focused && vk > 0 && (GetAsyncKeyState(vk) & 0x8000); };
     const bool ff_key = !overlay::wants_keyboard() && !pc_menu_open() &&
                         key_focused(g_hotkey_bindings[3].load(std::memory_order_relaxed));
+    bool ff_pad = false;
+    const int ff_pad_combo = g_fast_forward_pad.load(std::memory_order_relaxed);
+    if (ff_pad_combo != 0 && !overlay::is_open() && !pc_menu_open()) {
+        for (size_t slot = 0; slot < 4; ++slot) {
+            if (present[slot] &&
+                nx::ff::pad_combo_down(physical[slot].buttons, ff_pad_combo, kStickL, kStickR, kL, kR, kZL, kZR)) {
+                ff_pad = true;
+                break;
+            }
+        }
+    }
     const bool ff_active = g_fast_forward_state.update(
-        ff_key, g_fast_forward_mode.load(std::memory_order_relaxed), fast_forward_allowed());
+        ff_key || ff_pad, g_fast_forward_mode.load(std::memory_order_relaxed), fast_forward_allowed());
     g_fast_forward_down.store(ff_active, std::memory_order_relaxed);
     if (focused && !overlay::wants_keyboard() && !pc_menu_open()) {
         for (size_t action = 0; action < kPcControlCount; ++action) {

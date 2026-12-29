@@ -83,6 +83,7 @@ struct Settings {
     std::array<int, kHotkeyCount> hotkey_bindings{};  // 0: Menu, 1: Screenshot, 2: Fullscreen, 3: Fast-forward
     int fast_forward_mode = 0;   // 0: Hold, 1: Toggle
     int fast_forward_speed = 4;  // 2, 3, or 4 (x speed)
+    int fast_forward_pad = 0;    // 0: Off, 1: L3+R3, 2: ZL+ZR, 3: L+R+ZL+ZR
 };
 
 // The physical button a preset gives an action.

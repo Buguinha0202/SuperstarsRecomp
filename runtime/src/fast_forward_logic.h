@@ -11,6 +11,20 @@ inline int clamp_speed(int speed) {
     return 4;
 }
 
+inline int clamp_pad_combo(int combo) { return std::clamp(combo, 0, 3); }
+
+// combo: 0=Off, 1=L3+R3, 2=ZL+ZR, 3=L+R+ZL+ZR
+inline bool pad_combo_down(uint64_t buttons, int combo,
+                           uint64_t lstick, uint64_t rstick,
+                           uint64_t l, uint64_t r, uint64_t zl, uint64_t zr) {
+    switch (clamp_pad_combo(combo)) {
+        case 1: return (buttons & (lstick | rstick)) == (lstick | rstick);
+        case 2: return (buttons & (zl | zr)) == (zl | zr);
+        case 3: return (buttons & (l | r | zl | zr)) == (l | r | zl | zr);
+        default: return false;
+    }
+}
+
 inline int64_t scale_timeout_ns(int64_t ns, bool ff_active, int speed) {
     if (!ff_active || ns <= 0) return ns;
     return std::max<int64_t>(1, ns / clamp_speed(speed));
