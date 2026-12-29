@@ -21,6 +21,7 @@
 #include "crash_recovery.h"
 #include "frametrace.h"
 #include "kernel.h"
+#include "mps_guards.h"
 #include "nvn/nvn_ultrawide.h"
 #include "nvn/nvn_vk.h"
 #include "platform.h"
@@ -237,6 +238,73 @@ void init_mps_physx_guards() {
         (unsigned long long)scb_set_kt,
         (unsigned long long)g_mps_px_set_kinematic_target,
         (unsigned long long)g_mps_rb_set_kinematic_lr);
+}
+
+Fn g_mps_ar_pop = nullptr;
+Fn g_mps_ar_prep = nullptr;
+Fn g_mps_ar_open = nullptr;
+Fn g_mps_ar_ready = nullptr;
+Fn g_mps_ar_finish = nullptr;
+
+void mps_async_reader_wrapper(CPU& c) {
+    nx::mps_guards::run_async_reader_wrapper(
+        c,
+        [](uint64_t a) { return ld_acq<uint8_t>(a); },
+        [](uint64_t a) { return ld_acq<uint32_t>(a); },
+        [](uint64_t a) { return ld<uint64_t>(a); },
+        []() { plat::yield(); },
+        g_mps_ar_pop, g_mps_ar_prep, g_mps_ar_open, g_mps_ar_ready, g_mps_ar_finish);
+}
+
+void init_mps_async_reader_guard() {
+    if (!game::kInfo.id || std::strcmp(game::kInfo.id, "mps") != 0) return;
+
+    const LoadedModule* main_lm = nullptr;
+    for (const LoadedModule& lm : g_modules) {
+        if (lm.info && lm.info->name && std::strcmp(lm.info->name, "main") == 0) {
+            main_lm = &lm;
+            break;
+        }
+    }
+    if (!main_lm || !main_lm->info || !main_lm->table) return;
+
+    const ModuleInfo* mi = main_lm->info;
+    const uint64_t base = main_lm->base;
+    const uint64_t text_start = mi->text;
+    const uint64_t text_end = mi->text + mi->text_size;
+
+    const mps_guards::AsyncReaderMatch m = mps_guards::scan_async_reader(
+        text_start, text_end,
+        [base](uint64_t off) { return ld<uint32_t>(base + off); },
+        [main_lm, text_start, text_end](uint64_t off) {
+            return off >= text_start && off < text_end && (off & 3) == 0 && main_lm->table[off >> 2] != nullptr;
+        });
+
+    if (!m.found) {
+        log("mps: async reader TOCTOU guard: pattern not found");
+        return;
+    }
+
+    g_mps_ar_pop = main_lm->table[m.pop_off >> 2];
+    g_mps_ar_prep = main_lm->table[m.prep_off >> 2];
+    g_mps_ar_open = main_lm->table[m.open_off >> 2];
+    g_mps_ar_ready = main_lm->table[m.ready_off >> 2];
+    g_mps_ar_finish = main_lm->table[m.finish_off >> 2];
+    if (!g_mps_ar_pop || !g_mps_ar_prep || !g_mps_ar_open || !g_mps_ar_ready || !g_mps_ar_finish ||
+        !main_lm->table[m.fn_off >> 2]) {
+        log("mps: async reader TOCTOU guard: missing function entry for matched offsets (fn=%llx)",
+            (unsigned long long)m.fn_off);
+        return;
+    }
+
+    main_lm->table[m.fn_off >> 2] = mps_async_reader_wrapper;
+    log("mps: async reader TOCTOU guard installed at main+%llx (pop=%llx prep=%llx open=%llx ready=%llx finish=%llx)",
+        (unsigned long long)m.fn_off,
+        (unsigned long long)m.pop_off,
+        (unsigned long long)m.prep_off,
+        (unsigned long long)m.open_off,
+        (unsigned long long)m.ready_off,
+        (unsigned long long)m.finish_off);
 }
 
 }  // namespace
@@ -756,6 +824,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
     log("linked: %zu to HLE, %zu across modules, %zu unresolved", hle, linked, missing);
     init_mps_uw_culling();
     init_mps_physx_guards();
+    init_mps_async_reader_guard();
 }
 
 namespace {
