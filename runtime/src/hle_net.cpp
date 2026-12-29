@@ -1584,7 +1584,7 @@ void sock_eventfd(CPU& c) {
     std::lock_guard lk(net::g_net_mu);
     const int fd = net::g_next_fd++;
     net::g_fds[fd] = {true, server, client, initval};
-    log("socket: EventFd -> fd=%d (tid=%lu)", fd, (unsigned long)GetCurrentThreadId());
+    log("socket: EventFd -> fd=%d (tid=%lld)", fd, (long long)plat::current_thread_id());
     if (fd >= 103 && fd <= 108) {
         backtrace(c);
         // Fallback stack scan in case frame pointers are omitted inside gRPC.

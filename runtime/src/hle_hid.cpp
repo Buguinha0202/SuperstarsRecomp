@@ -68,7 +68,7 @@ PadState read(unsigned player = 0) {
         read_pad(p);
         play::pad(p);
     }
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(__APPLE__)
     else read_pad_player(player, p);
 #endif  // NX_INPUT_FRAMES / NX_INPUT_REPLAY / NX_INPUT_RECORD (play.cpp)
     // While the in-game menu is open, only the menu receives pad input; the game sees neutral state.
@@ -92,7 +92,7 @@ std::array<uint64_t, 4> g_style_event{};
 std::array<std::atomic<bool>, 4> g_style_connected{{{true}, {false}, {false}, {false}}};
 
 void poll_npad_hotplug(CPU& c) {
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(__APPLE__)
     static uint64_t signal = find_symbol("_ZN2nn2os17SignalSystemEventEPNS0_15SystemEventTypeE");
     if (!signal) return;
     for (unsigned id = 0; id < 4; ++id) {
@@ -132,7 +132,7 @@ void GetNpadState(CPU& c) {
         std::lock_guard lk(m);
         if (seen.insert({id, hle_current_name()}).second) log("hid: reads id %#x via %s", id, hle_current_name());
     }
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(__APPLE__)
     if (id >= 4 || !player_connected(id)) return;
 #else
     if (id != 0) return;
@@ -173,7 +173,7 @@ void GetNpadStatesFullKey(CPU& c) {
     GetNpadState(c);  // the new sample, into out[0]
     const uint32_t id = ld<uint32_t>(id_ref);
     if (id >= histories.size()) { c.x[0] = 1; return; }
-#if (!defined(__linux__) || defined(__ANDROID__)) && !defined(_WIN32)
+#if (!defined(__linux__) || defined(__ANDROID__)) && !defined(_WIN32) && !defined(__APPLE__)
     if (id != 0) { c.x[0] = 1; return; }
 #endif
     auto& history = histories[id];
@@ -228,7 +228,7 @@ void GetNpadStyleSet(CPU& c) {
     poll_npad_hotplug(c);
     static int logged = 0;
     if (logged++ < 4) log("hid: GetNpadStyleSet id %#x", ld<uint32_t>(c.x[0]));
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(__APPLE__)
     c.x[0] = player_connected(ld<uint32_t>(c.x[0])) ? kStyleFullKey : 0;
 #else
     c.x[0] = ld<uint32_t>(c.x[0]) == 0 ? kStyleFullKey : 0;
@@ -306,7 +306,7 @@ void vibrate(uint32_t h, uint64_t value) {
     if (!rumble_on()) return;
     const unsigned player = (h >> 8) & 0xFF;
     if ((h & 0xFF) != kVibrationType || player >= 4) return;
-#if (!defined(__linux__) || defined(__ANDROID__)) && !defined(_WIN32)
+#if (!defined(__linux__) || defined(__ANDROID__)) && !defined(_WIN32) && !defined(__APPLE__)
     if (player != 0) return;
 #endif
     int side = (h >> 16 & 0xFF) ? 1 : 0;
@@ -336,7 +336,7 @@ void vibrate(uint32_t h, uint64_t value) {
         g_last_rumble[player][1] = high;
     }
     if (skip) return;
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(__APPLE__)
     plat::rumble_player(player, low, high);
     plat::rumble_player_hd(player, hd[0], hd[1]);  // Switch 2 controllers: the values as they are (HD rumble)
 #else
@@ -363,7 +363,7 @@ ServiceRegistrar r_hid("hid", [] {
 });
 void ShowControllerSupport(CPU& c) {                     // (ControllerSupportResultInfo*, const Arg&)
     int count = 1;
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(__APPLE__)
     const int max_players = c.x[1] ? std::clamp<int>(ld<int8_t>(c.x[1] + 1), 1, 4) : 4;
     while (count < max_players && player_connected(unsigned(count))) ++count;
 #endif
