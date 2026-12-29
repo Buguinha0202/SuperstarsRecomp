@@ -146,6 +146,7 @@ void apply_settings(const overlay::Settings& s, bool persist) {
     if (nw > 0 && nh > 0) nx::set_native_render_size(uint32_t(nw), uint32_t(nh));
     nx::set_game_language(s.game_language);
     nx::lobby::set_private_mode(s.online_mode == 1);
+    nx::lobby::set_force_relay(s.lobby_force_relay);
     nx::lobby::set_direct_peer(s.online_mode == 1 ? (s.private_ip[0] ? s.private_ip : "127.0.0.1") : "");
     if (s.lobby_server[0] != '\0') nx::lobby::set_server_address(s.lobby_server);
     set_memory_limit_gb(s.memory_limit_gb);

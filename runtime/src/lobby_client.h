@@ -41,6 +41,8 @@ void set_direct_peer(const std::string& ip);
 std::string direct_peer();
 void set_private_mode(bool enabled);
 bool private_mode();
+void set_force_relay(bool enabled);
+bool force_relay();
 
 // Room lifecycle (blocking up to ~1.5s on UDP RPC; safe to call from UI/worker).
 bool create_room(const std::string& host_name, bool is_private, int max_players, std::string& out_error);

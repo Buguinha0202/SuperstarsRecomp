@@ -113,6 +113,7 @@ bool load_settings(const std::string& path, Settings& s) {
         else if (std::sscanf(l, "controller_custom_mask=%u", &u) == 1) s.controller_custom_mask = u;
         else if (std::sscanf(l, "shader_precompile=%d", &v) == 1) s.shader_precompile = v != 0;
         else if (std::sscanf(l, "online_mode=%d", &v) == 1) s.online_mode = std::clamp(v, 0, 1);
+        else if (std::sscanf(l, "lobby_force_relay=%d", &v) == 1) s.lobby_force_relay = v != 0;
         else if (std::strncmp(l, "lobby_server=", 13) == 0) {
             std::string srv = l + 13;
             while (!srv.empty() && (srv.back() == '\r' || srv.back() == '\n' || srv.back() == ' ' || srv.back() == '\t'))
@@ -172,6 +173,7 @@ void save_settings(const std::string& path, const Settings& s) {
       << "\nkeyboard_separate=" << s.keyboard_separate
       << "\ncontroller_preset=" << s.controller_preset << "\nbutton_icons=" << s.button_icons
       << "\nonline_mode=" << s.online_mode
+      << "\nlobby_force_relay=" << s.lobby_force_relay
       << "\nlobby_server=" << s.lobby_server
       << "\nprivate_ip=" << (s.private_ip[0] ? s.private_ip : "127.0.0.1")
       << "\nmetrics_enabled=" << s.metrics_enabled

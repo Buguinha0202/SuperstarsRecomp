@@ -2093,8 +2093,20 @@ void controls(MenuContext& c, const Labels& l) {
             char id[128];
             std::snprintf(id, sizeof id, "%s###hotkey%zu", kHotkeyText[lang][1 + h], h);
             const bool waiting = c.capture_action == int(kControlCount + h);
-            const char* name = waiting ? t.press_key : c.host.key_name ? c.host.key_name(s.hotkey_bindings[h]) : "?";
-            if (rows::action(id, name, kHotkeyText[lang][5], true, waiting))
+            const char* key_label = c.host.key_name ? c.host.key_name(s.hotkey_bindings[h]) : "?";
+            char value_buf[96];
+            const char* name = waiting ? t.press_key : key_label;
+            const char* desc_text = kHotkeyText[lang][5];
+            if (h == 0) {
+                if (!waiting) {
+                    std::snprintf(value_buf, sizeof value_buf, "%s  /  + & -", key_label);
+                    name = value_buf;
+                }
+                desc_text = lang == 13
+                                ? "Pressione para redefinir a tecla (Esc cancela). No controle, aperte + e - (Start + Select) juntos."
+                                : "Press to rebind keyboard key (Esc cancels). On a gamepad, press + and - (Start + Select) together.";
+            }
+            if (rows::action(id, name, desc_text, true, waiting))
                 c.capture_action = int(kControlCount + h);
         }
         static constexpr const char* kFfModeLabel[14] = {
@@ -2330,6 +2342,11 @@ void online_tab(MenuContext& c) {
                          "Round-trip ping to the active Relay Server (auto-updated in-room). Click to retest.", true)) {
             nx::lobby::probe_relay_ping(true);
             ui::notify("Testing relay latency...");
+        }
+        if (rows::toggle("Force Relay (disable direct P2P)", &s.lobby_force_relay, false,
+                         "Send all Online Play traffic through the Relay Server instead of direct P2P. Enable if your router/NAT causes random disconnects.")) {
+            nx::lobby::set_force_relay(s.lobby_force_relay);
+            settings_changed(true);
         }
         if (cur_lob.in_room) {
             char rstat[96];

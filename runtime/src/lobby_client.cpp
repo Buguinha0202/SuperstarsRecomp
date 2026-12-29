@@ -2,6 +2,7 @@
 // Provides public room browsing, 6-char room codes, LDN relay, and virtual 10.114.0.x UDP tunneling
 // for Mario Party Superstars multiplayer without VPNs or port forwarding.
 #include "lobby_client.h"
+#include "lobby_routing.h"
 
 #include <nx/runtime.h>
 
@@ -144,6 +145,7 @@ struct State {
     bool srv_env_loaded = false;
     std::string direct_ip;
     bool private_mode = false;
+    bool force_relay = false;
 
     bool in_room = false;
     bool is_host = false;
@@ -200,6 +202,7 @@ struct State {
             }
         }
         if (const char* p = std::getenv("NX_LDN_PEER"); p && *p) direct_ip = p;
+        if (const char* fr = std::getenv("NX_LOBBY_FORCE_RELAY"); routing::env_truthy(fr)) force_relay = true;
     }
 
     void stop_worker() {
@@ -276,13 +279,14 @@ void send_p2p_pings() {
     PeerEndpoint snap[4]{};
     {
         std::lock_guard lk(g_st.mu);
-        if (!g_st.in_room || g_st.sock == kBadSock) return;
+        if (!g_st.in_room || g_st.sock == kBadSock || g_st.force_relay) return;
         s = g_st.sock;
         my_slot = g_st.slot;
         my_pub_ip = g_st.my_pub_ip_be;
         const auto now = std::chrono::steady_clock::now();
         for (int i = 0; i < 4; ++i) {
-            if (g_st.peers[i].direct_ok && (now - g_st.peers[i].last_pong >= std::chrono::seconds(5))) {
+            if (g_st.peers[i].direct_ok &&
+                (now - g_st.peers[i].last_pong >= std::chrono::milliseconds(routing::kP2pExpireMs))) {
                 g_st.peers[i].direct_ok = false;
             }
             snap[i] = g_st.peers[i];
@@ -350,7 +354,8 @@ void worker_loop() {
                 g_st.ka_ping_seq = ka_seq;
                 g_st.ka_ping_sent = now;
             }
-            if (g_st.in_room && now - last_p2p >= std::chrono::seconds(2)) {
+            if (g_st.in_room && !g_st.force_relay &&
+                now - last_p2p >= std::chrono::milliseconds(routing::kP2pPingIntervalMs)) {
                 last_p2p = now;
                 do_p2p = true;
             }
@@ -434,7 +439,7 @@ void worker_loop() {
             bool log_new = false;
             {
                 std::lock_guard lk(g_st.mu);
-                if (g_st.in_room && src_slot < 4 && src_slot != uint8_t(g_st.slot)) {
+                if (g_st.in_room && !g_st.force_relay && src_slot < 4 && src_slot != uint8_t(g_st.slot)) {
                     auto& pe = g_st.peers[src_slot];
                     pe.present = true;
                     pe.direct_addr = from;
@@ -714,6 +719,32 @@ void set_private_mode(bool enabled) {
 bool private_mode() {
     std::lock_guard lk(g_st.mu);
     return g_st.private_mode;
+}
+
+void set_force_relay(bool enabled) {
+    bool changed = false;
+    {
+        std::lock_guard lk(g_st.mu);
+        if (g_st.force_relay != enabled) {
+            g_st.force_relay = enabled;
+            changed = true;
+            if (enabled) {
+                for (auto& pe : g_st.peers) {
+                    pe.direct_ok = false;
+                    pe.logged_direct = false;
+                }
+            }
+        }
+    }
+    if (changed) {
+        log(enabled ? "lobby: direct P2P disabled (Force Relay enabled)" : "lobby: direct P2P re-enabled");
+    }
+}
+
+bool force_relay() {
+    std::lock_guard lk(g_st.mu);
+    g_st.init_env_locked();
+    return g_st.force_relay;
 }
 
 bool create_room(const std::string& host_name, bool is_private, int max_players, std::string& out_error) {
@@ -1039,24 +1070,27 @@ bool send_udp(uint8_t dst_slot, uint16_t src_port_be, uint16_t dst_port_be, cons
         seq = g_st.next_seq++;
         my_slot = uint8_t(g_st.slot);
         const auto now = std::chrono::steady_clock::now();
-        auto is_fresh = [&](const PeerEndpoint& pe) {
-            return pe.present && pe.direct_ok && (now - pe.last_pong < std::chrono::seconds(5));
-        };
-        auto is_degraded = [&](const PeerEndpoint& pe) {
-            return (now - pe.last_pong) >= std::chrono::seconds(3);
+        auto route_for = [&](const PeerEndpoint& pe) {
+            const int64_t elapsed_ms =
+                pe.last_pong.time_since_epoch().count() != 0
+                    ? std::chrono::duration_cast<std::chrono::milliseconds>(now - pe.last_pong).count()
+                    : -1;
+            return routing::decide_route(g_st.force_relay, pe.present, pe.direct_ok, elapsed_ms);
         };
         if (dst_slot < 4) {
-            if (is_fresh(g_st.peers[dst_slot])) {
+            const auto r = route_for(g_st.peers[dst_slot]);
+            if (r == routing::Route::DirectOnly || r == routing::Route::DirectWithRelayBackup) {
                 use_direct_single = true;
                 direct_single = g_st.peers[dst_slot].direct_addr;
-                backup_relay_single = is_degraded(g_st.peers[dst_slot]);
+                backup_relay_single = (r == routing::Route::DirectWithRelayBackup);
             }
         } else if (dst_slot == 0xFF) {
             for (int i = 0; i < 4; ++i) {
                 if (i == my_slot || !g_st.peers[i].present) continue;
-                if (is_fresh(g_st.peers[i])) {
+                const auto r = route_for(g_st.peers[i]);
+                if (r == routing::Route::DirectOnly || r == routing::Route::DirectWithRelayBackup) {
                     direct_bcast.push_back(g_st.peers[i].direct_addr);
-                    if (is_degraded(g_st.peers[i])) need_relay_bcast = true;
+                    if (r == routing::Route::DirectWithRelayBackup) need_relay_bcast = true;
                 } else {
                     need_relay_bcast = true;
                 }

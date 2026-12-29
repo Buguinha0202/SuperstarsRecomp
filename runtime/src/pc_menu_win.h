@@ -54,6 +54,7 @@ struct PcMenuState {
     int online_mode = 0;        // 0 Public (default server), 1 Private (custom / VPN IP)
     char lobby_server[96] = "";
     char private_ip[64] = "127.0.0.1";
+    bool lobby_force_relay = false;
     bool muted = false;
     bool mute_in_background = false;
     bool pause_in_background = false;
