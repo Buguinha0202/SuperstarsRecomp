@@ -1,4 +1,10 @@
 // nn::os::Fiber HLE backed by native Win32 Fibers (Windows) or POSIX ucontext (Linux) so NPLN/gRPC fibers context-switch cleanly on x86_64.
+#if defined(__APPLE__)
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
+#endif
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
 #include <nx/runtime.h>
 
 #include <algorithm>
