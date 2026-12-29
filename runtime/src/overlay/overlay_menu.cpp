@@ -2088,6 +2088,22 @@ void controls(MenuContext& c, const Labels& l) {
             {"Atalhos", "Menu no jogo", "Captura de tela", "Tela cheia", "Acelerar (Turbo)",
              "Pressione para redefinir este atalho (Esc cancela)."},
         };
+        static constexpr const char* kMenuHotkeyDesc[14] = {
+            "Press to rebind keyboard key (Esc cancels). On a gamepad, press + and - (Start + Select) together.",
+            "Premi per cambiare il tasto (Esc annulla). Sul controller, premi + e - (Start + Select) insieme.",
+            "Drücken zum Neubelegen (Esc bricht ab). Auf dem Controller + und - (Start + Select) zusammen drücken.",
+            "Appuyez pour modifier la touche (Échap annule). À la manette, appuyez sur + et - (Start + Select) ensemble.",
+            "Pulsa para reasignar la tecla (Esc cancela). En el mando, pulsa + y - (Start + Select) a la vez.",
+            "키를 다시 지정하려면 누르세요 (Esc 취소). 게임패드에서는 +와 - (Start + Select)를 함께 누르세요.",
+            "押してキーを変更します（Escでキャンセル）。コントローラーでは + と -（Start + Select）を同時に押します。",
+            "اضغط لإعادة تعيين المفتاح (Esc للإلغاء). على يد التحكم، اضغط + و - (Start + Select) معاً.",
+            "Нажмите для переназначения клавиши (Esc — отмена). На геймпаде нажмите + и - (Start + Select) одновременно.",
+            "Tuşu değiştirmek için basın (Esc iptal eder). Oyun kolunda + ve - (Start + Select) tuşlarına birlikte basın.",
+            "Druk om de toets te wijzigen (Esc annuleert). Druk op een controller + en - (Start + Select) tegelijk in.",
+            "点击以重新绑定按键（Esc 取消）。手柄上请同时按下 + 和 -（Start + Select）。",
+            "點擊以重新指定按鍵（Esc 取消）。手把上請同時按下 + 和 -（Start + Select）。",
+            "Pressione para redefinir a tecla (Esc cancela). No controle, aperte + e - (Start + Select) juntos.",
+        };
         rows::section(kHotkeyText[lang][0]);
         for (size_t h = 0; h < kHotkeyCount; ++h) {
             char id[128];
@@ -2102,9 +2118,7 @@ void controls(MenuContext& c, const Labels& l) {
                     std::snprintf(value_buf, sizeof value_buf, "%s  /  + & -", key_label);
                     name = value_buf;
                 }
-                desc_text = lang == 13
-                                ? "Pressione para redefinir a tecla (Esc cancela). No controle, aperte + e - (Start + Select) juntos."
-                                : "Press to rebind keyboard key (Esc cancels). On a gamepad, press + and - (Start + Select) together.";
+                desc_text = kMenuHotkeyDesc[lang];
             }
             if (rows::action(id, name, desc_text, true, waiting))
                 c.capture_action = int(kControlCount + h);
@@ -2343,29 +2357,123 @@ void online_tab(MenuContext& c) {
             nx::lobby::probe_relay_ping(true);
             ui::notify("Testing relay latency...");
         }
-        if (rows::toggle("Force Relay (disable direct P2P)", &s.lobby_force_relay, false,
-                         "Send all Online Play traffic through the Relay Server instead of direct P2P. Enable if your router/NAT causes random disconnects.")) {
+        const int lang = std::clamp(s.language, 0, 13);
+        static constexpr const char* kForceRelayLabel[14] = {
+            "Force Relay (disable direct P2P)",
+            "Forza Relay (disabilita P2P diretto)",
+            "Relay erzwingen (direktes P2P aus)",
+            "Forcer le Relay (désactiver le P2P direct)",
+            "Forzar Relay (desactivar P2P directo)",
+            "릴레이 강제 사용 (직접 P2P 끄기)",
+            "リレーを強制（直接 P2P を無効化）",
+            "فرض Relay (تعطيل P2P المباشر)",
+            "Только Relay (отключить прямой P2P)",
+            "Relay zorla (doğrudan P2P kapalı)",
+            "Relay forceren (directe P2P uit)",
+            "强制中继（禁用直连 P2P）",
+            "強制中繼（停用直連 P2P）",
+            "Forçar Relay (desativar P2P direto)",
+        };
+        static constexpr const char* kForceRelayDesc[14] = {
+            "Send all Online Play traffic through the Relay Server instead of direct P2P. Enable if your router/NAT causes random disconnects.",
+            "Invia tutto il traffico Online tramite il server Relay invece del P2P diretto. Attivalo se il router/NAT causa disconnessioni.",
+            "Leitet den gesamten Online-Verkehr über den Relay-Server statt direktes P2P. Bei NAT-/Router-Abbrüchen aktivieren.",
+            "Fait passer tout le trafic en ligne par le serveur Relay au lieu du P2P direct. Utile en cas de déconnexions NAT/routeur.",
+            "Envía todo el tráfico en línea por el servidor Relay en lugar de P2P directo. Actívalo si tu router/NAT causa desconexiones.",
+            "직접 P2P 대신 모든 온라인 트래픽을 릴레이 서버로 전송합니다. 공유기/NAT 때문에 연결이 끊기면 켜세요.",
+            "直接 P2P を使わず、すべてのオンライン通信をリレーサーバー経由にします。ルーター/NAT で切断される場合に有効にしてください。",
+            "إرسال كل حركة اللعب عبر الإنترنت من خلال خادم Relay بدلاً من P2P المباشر. فعّله عند حدوث انقطاعات بسبب الراوتر/NAT.",
+            "Направляет весь онлайн-трафик через Relay-сервер вместо прямого P2P. Включите, если роутер/NAT вызывает обрывы.",
+            "Tüm çevrimiçi trafiği doğrudan P2P yerine Relay sunucusundan gönderir. Yönlendirici/NAT kopmalarında açın.",
+            "Stuur al het online verkeer via de Relay-server in plaats van directe P2P. Schakel in als je router/NAT verbindingen verbreekt.",
+            "将所有联机流量经由中继服务器发送，而不使用直连 P2P。若路由器/NAT 导致频繁掉线请开启。",
+            "將所有連線流量經由中繼伺服器傳送，而不使用直連 P2P。若路由器/NAT 導致頻繁斷線請開啟。",
+            "Envia todo o tráfego do Online Play pelo servidor Relay em vez de P2P direto. Ative se o roteador/NAT causar quedas.",
+        };
+        static constexpr const char* kTransportLabel[14] = {
+            "Active transport", "Trasporto attivo", "Aktiver Transport", "Transport actif", "Transporte activo",
+            "활성 전송 방식", "現在の接続方式", "نوع الاتصال النشط", "Активный транспорт", "Etkin aktarım",
+            "Actief transport", "当前传输方式", "目前傳輸方式", "Transporte ativo",
+        };
+        static constexpr const char* kTransportDesc[14] = {
+            "Shows whether Online Play traffic uses Direct P2P or the Relay Server.",
+            "Mostra se il traffico Online usa P2P diretto o il server Relay.",
+            "Zeigt, ob der Online-Verkehr direktes P2P oder den Relay-Server nutzt.",
+            "Indique si le trafic en ligne utilise le P2P direct ou le serveur Relay.",
+            "Muestra si el tráfico en línea usa P2P directo o el servidor Relay.",
+            "온라인 트래픽이 직접 P2P를 사용하는지 릴레이 서버를 사용하는지 표시합니다.",
+            "オンライン通信が直接 P2P かリレーサーバー経由かを表示します。",
+            "يوضح ما إذا كان اللعب عبر الإنترنت يستخدم P2P المباشر أم خادم Relay.",
+            "Показывает, используется ли прямой P2P или Relay-сервер.",
+            "Çevrimiçi trafiğin doğrudan P2P mi yoksa Relay sunucusu mu kullandığını gösterir.",
+            "Toont of online verkeer directe P2P of de Relay-server gebruikt.",
+            "显示联机流量当前使用直连 P2P 还是中继服务器。",
+            "顯示連線流量目前使用直連 P2P 還是中繼伺服器。",
+            "Mostra se o Online Play está usando P2P direto ou o servidor Relay.",
+        };
+        static constexpr const char* kTransportForced[14] = {
+            "Forced Relay (P2P disabled)", "Relay forzato (P2P disattivo)", "Relay erzwungen (P2P aus)",
+            "Relay forcé (P2P désactivé)", "Relay forzado (P2P desactivado)", "강제 릴레이 (P2P 꺼짐)",
+            "強制リレー（P2P 無効）", "Relay قسري (P2P معطل)", "Только Relay (P2P откл.)",
+            "Zorunlu Relay (P2P kapalı)", "Geforceerde Relay (P2P uit)", "强制中继（已禁用 P2P）",
+            "強制中繼（已停用 P2P）", "Relay forçado (P2P desativado)",
+        };
+        static constexpr const char* kTransportAuto[14] = {
+            "Auto (Direct P2P + Relay fallback)", "Auto (P2P diretto + fallback Relay)",
+            "Auto (Direktes P2P + Relay-Fallback)", "Auto (P2P direct + secours Relay)",
+            "Auto (P2P directo + respaldo Relay)", "자동 (직접 P2P + 릴레이 전환)",
+            "自動（直接 P2P + リレー切替）", "تلقائي (P2P مباشر + احتياطي Relay)",
+            "Авто (прямой P2P + резерв Relay)", "Otomatik (Doğrudan P2P + Relay)",
+            "Auto (Directe P2P + Relay-fallback)", "自动（直连 P2P + 中继回退）",
+            "自動（直連 P2P + 中繼備援）", "Auto (P2P direto + fallback Relay)",
+        };
+        static constexpr const char* kTransportWaiting[14] = {
+            "Waiting for players...", "In attesa di giocatori...", "Warte auf Spieler...",
+            "En attente de joueurs...", "Esperando jugadores...", "플레이어 대기 중...",
+            "プレイヤーを待機中...", "بانتظار اللاعبين...", "Ожидание игроков...",
+            "Oyuncular bekleniyor...", "Wachten op spelers...", "等待玩家加入...",
+            "等待玩家加入...", "Aguardando jogadores...",
+        };
+        static constexpr const char* kTransportDirectFmt[14] = {
+            "Direct P2P (%d/%d)", "P2P diretto (%d/%d)", "Direktes P2P (%d/%d)", "P2P direct (%d/%d)",
+            "P2P directo (%d/%d)", "직접 P2P (%d/%d)", "直接 P2P (%d/%d)", "P2P مباشر (%d/%d)",
+            "Прямой P2P (%d/%d)", "Doğrudan P2P (%d/%d)", "Directe P2P (%d/%d)", "直连 P2P (%d/%d)",
+            "直連 P2P (%d/%d)", "P2P direto (%d/%d)",
+        };
+        static constexpr const char* kTransportMixedFmt[14] = {
+            "Mixed (%d/%d P2P, rest Relay)", "Misto (%d/%d P2P, resto Relay)", "Gemischt (%d/%d P2P, Rest Relay)",
+            "Mixte (%d/%d P2P, reste Relay)", "Mixto (%d/%d P2P, resto Relay)", "혼합 (%d/%d P2P, 나머지 릴레이)",
+            "混在（%d/%d P2P、残りリレー）", "مختلط (%d/%d P2P، الباقي Relay)",
+            "Смешанный (%d/%d P2P, ост. Relay)", "Karma (%d/%d P2P, diğerleri Relay)",
+            "Gemengd (%d/%d P2P, rest Relay)", "混合（%d/%d P2P，其余中继）",
+            "混合（%d/%d P2P，其餘中繼）", "Misto (%d/%d P2P, resto Relay)",
+        };
+        static constexpr const char* kTransportRelayFmt[14] = {
+            "Via Relay (%d)", "Via Relay (%d)", "Über Relay (%d)", "Via Relay (%d)", "Vía Relay (%d)",
+            "릴레이 경유 (%d)", "リレー経由 (%d)", "عبر Relay (%d)", "Через Relay (%d)",
+            "Relay üzerinden (%d)", "Via Relay (%d)", "经由中继 (%d)", "經由中繼 (%d)", "Via Relay (%d)",
+        };
+        if (rows::toggle(kForceRelayLabel[lang], &s.lobby_force_relay, false, kForceRelayDesc[lang])) {
             nx::lobby::set_force_relay(s.lobby_force_relay);
             settings_changed(true);
         }
-        char transport_val[96];
+        char transport_val[128];
         if (cur_lob.force_relay) {
-            std::snprintf(transport_val, sizeof transport_val, "Forced Relay (P2P disabled)");
+            std::snprintf(transport_val, sizeof transport_val, "%s", kTransportForced[lang]);
         } else if (!cur_lob.in_room) {
-            std::snprintf(transport_val, sizeof transport_val, "Auto (Direct P2P + Relay fallback)");
+            std::snprintf(transport_val, sizeof transport_val, "%s", kTransportAuto[lang]);
         } else if (cur_lob.total_peer_count == 0) {
-            std::snprintf(transport_val, sizeof transport_val, "Waiting for players...");
+            std::snprintf(transport_val, sizeof transport_val, "%s", kTransportWaiting[lang]);
         } else if (cur_lob.direct_peer_count == cur_lob.total_peer_count) {
-            std::snprintf(transport_val, sizeof transport_val, "Direct P2P (%d/%d)", cur_lob.direct_peer_count,
+            std::snprintf(transport_val, sizeof transport_val, kTransportDirectFmt[lang], cur_lob.direct_peer_count,
                           cur_lob.total_peer_count);
         } else if (cur_lob.direct_peer_count > 0) {
-            std::snprintf(transport_val, sizeof transport_val, "Mixed (%d/%d P2P, rest Relay)",
+            std::snprintf(transport_val, sizeof transport_val, kTransportMixedFmt[lang],
                           cur_lob.direct_peer_count, cur_lob.total_peer_count);
         } else {
-            std::snprintf(transport_val, sizeof transport_val, "Via Relay (%d peer(s))", cur_lob.total_peer_count);
+            std::snprintf(transport_val, sizeof transport_val, kTransportRelayFmt[lang], cur_lob.total_peer_count);
         }
-        rows::action("Active transport", transport_val,
-                     "Shows whether Online Play traffic uses Direct P2P or the Relay Server.", true);
+        rows::action(kTransportLabel[lang], transport_val, kTransportDesc[lang], true);
         if (cur_lob.in_room) {
             char rstat[96];
             std::snprintf(rstat, sizeof rstat, "%s (%s, %d/%d)", cur_lob.room_code.c_str(),

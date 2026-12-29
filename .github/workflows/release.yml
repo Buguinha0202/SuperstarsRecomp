@@ -14,12 +14,22 @@ on:
         description: 'Publish GitHub Release for this version'
         type: boolean
         default: false
+      target:
+        description: 'Target platform(s) to build (workflow_dispatch only)'
+        type: choice
+        default: 'all'
+        options:
+          - all
+          - windows-x64
+          - linux-x64
+          - macos-arm64
 
 permissions:
   contents: write
 
 jobs:
   windows-x64:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'windows-x64'
     runs-on: windows-latest
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -211,6 +221,7 @@ jobs:
           }
 
   linux-x64:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'linux-x64'
     runs-on: ubuntu-24.04
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -325,7 +336,8 @@ jobs:
           fi
 
   macos-arm64:
-    runs-on: macos-14
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'macos-arm64'
+    runs-on: macos-15
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       RYUBING_REV: 'a82350bb77'
