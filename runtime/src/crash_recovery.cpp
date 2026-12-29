@@ -432,9 +432,9 @@ bool http_post_json(const std::string&, const std::string&,
 }
 #endif
 
-fs::path session_lock_path() { return fs::path(plat::data_root()) / "session.lock"; }
-fs::path reports_dir_path() { return fs::path(plat::data_root()) / "crash_reports"; }
-fs::path backups_dir_path() { return fs::path(plat::data_root()) / "save_backups"; }
+fs::path session_lock_path() { return plat::u8path(plat::data_root()) / "session.lock"; }
+fs::path reports_dir_path() { return plat::u8path(plat::data_root()) / "crash_reports"; }
+fs::path backups_dir_path() { return plat::u8path(plat::data_root()) / "save_backups"; }
 
 void write_session_lock_locked() {
     if (!g_lock_armed) return;
@@ -504,7 +504,7 @@ LockData read_session_lock(const fs::path& p) {
 }
 
 std::string read_settings_summary_from_ini() {
-    const fs::path ini_path = fs::path(plat::data_root()) / "pc-settings.ini";
+    const fs::path ini_path = plat::u8path(plat::data_root()) / "pc-settings.ini";
     FILE* f = plat::fopen_utf8(plat::path_utf8(ini_path), "rb");
     if (!f) return "";
     std::string content;
@@ -911,7 +911,7 @@ CrashReportInfo create_bug_report(const std::string& settings_summary) {
         nro = g_active_nro;
         cached_settings = g_settings_summary;
     }
-    const fs::path log_path = fs::path(plat::data_root()) / "nx.log";
+    const fs::path log_path = plat::u8path(plat::data_root()) / "nx.log";
     const std::vector<std::string> tail = read_log_tail(log_path, 600);
     const std::string reason = nro.empty() ? "In-game bug report" : ("Issue in " + nro);
     const std::string effective_settings =

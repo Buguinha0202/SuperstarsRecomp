@@ -10,7 +10,6 @@
 #include <cstring>
 #include <filesystem>
 #include <string_view>
-static inline std::filesystem::path nx_u8path(std::string_view s) { return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size())); }
 #include <fstream>
 #include <functional>
 #include <mutex>
@@ -735,7 +734,7 @@ void speedrun_finish_course() {
     }
     const std::string& root = plat::data_root();
     if (!root.empty()) {
-        std::ofstream f(nx_u8path(root) / "speedrun_times.txt", std::ios::app);
+        std::ofstream f(plat::u8path(root) / "speedrun_times.txt", std::ios::app);
         if (f) f << line;
     }
     nx::log("speedrun: %s", line);
@@ -1095,7 +1094,7 @@ void draw_save_manager_modal(float h) {
             if (armed_import) {
                 std::filesystem::path backup_out;
                 std::string err;
-                if (profiles::import_save(nx_u8path(plat::data_root()), nx_u8path(g_save_import_dir),
+                if (profiles::import_save(plat::u8path(plat::data_root()), plat::u8path(g_save_import_dir),
                                           profiles::current(), backup_out, err)) {
                     import_armed_at = -10.0;
                     g_save_status_err = false;

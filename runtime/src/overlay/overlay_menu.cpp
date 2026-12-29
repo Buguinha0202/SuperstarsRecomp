@@ -1565,9 +1565,7 @@ void audio(MenuContext& c, const Labels& l) {
         const bool enter = ImGui::InputText("##player_name", name_buf, 11, ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
         if ((ImGui::Button("Save##player_name") || enter) && name_buf[0] != '\0') {
-            if (profiles::rename_current(std::filesystem::path(std::u8string_view(
-                                             reinterpret_cast<const char8_t*>(plat::data_root().data()),
-                                             plat::data_root().size())),
+            if (profiles::rename_current(plat::u8path(plat::data_root()),
                                          name_buf)) {
                 ui::notify("Player name saved (applies on next launch).");
             }

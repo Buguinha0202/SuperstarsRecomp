@@ -245,8 +245,7 @@ std::shared_ptr<Service> application_functions() {
             static const std::string ver = []() -> std::string {
 #if NX_GAME_LIBRARY
                 const std::string root = plat::data_root();
-                const std::filesystem::path p(
-                    std::u8string_view(reinterpret_cast<const char8_t*>(root.data()), root.size()));
+                const std::filesystem::path p = plat::u8path(root);
                 const auto info = launcher::inspect_output_dir(p, "", "");
                 if (!info.installed_version.empty() && info.installed_version.size() < 16)
                     return info.installed_version;

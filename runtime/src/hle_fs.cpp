@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <fstream>
 #include <string_view>
-static inline std::filesystem::path nx_u8path(std::string_view s) { return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size())); }
 #include <map>
 #include <memory>
 #include <mutex>
@@ -94,7 +93,7 @@ struct Dir {
 std::vector<std::pair<uint64_t, Dir>> g_dirs;
 uint64_t g_next = 1;
 
-fs::path data_root() { return nx_u8path(plat::data_root()); }
+fs::path data_root() { return plat::u8path(plat::data_root()); }
 
 std::string utf8(const fs::path& p) {
     auto s = p.u8string();
@@ -162,7 +161,7 @@ std::vector<fs::path> mod_paths(const std::string& guest) {
     std::vector<fs::path> v;
     auto [mnt, rest] = split(guest);
     if (g_rom_mounts.count(mnt))
-        for (const fs::path& r : mod_roots()) v.push_back(r / nx_u8path(rest));
+        for (const fs::path& r : mod_roots()) v.push_back(r / plat::u8path(rest));
     return v;
 }
 
@@ -178,7 +177,7 @@ fs::path resolve(const std::string& guest) {
             if (logged.insert(rest).second) log("mods: %s from %s", rest.c_str(), utf8(m).c_str());
             return m;
         }
-    return it->second / nx_u8path(rest);
+    return it->second / plat::u8path(rest);
 }
 
 void mount(const std::string& name, const fs::path& p) {
@@ -214,14 +213,14 @@ static fs::path resolve_romfs_root() {
     }
 
     if (!ini_romfs.empty() && !ini_copy) {
-        const fs::path custom = nx_u8path(ini_romfs);
+        const fs::path custom = plat::u8path(ini_romfs);
         if (fs::is_directory(custom, ec) && !ec) return custom;
     }
     if (fs::is_directory(bundled, ec) && !ec && !fs::is_empty(bundled, ec)) {
         return bundled;
     }
     if (!ini_romfs.empty()) {
-        const fs::path custom = nx_u8path(ini_romfs);
+        const fs::path custom = plat::u8path(ini_romfs);
         if (fs::is_directory(custom, ec) && !ec) return custom;
     }
     return bundled;
@@ -617,11 +616,11 @@ NX_HLE("_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", DeleteDirectoryRecursively);
 
 void add_virtual_file(const std::string& path, std::string data) {
     std::lock_guard lk(g_fs);
-    g_virtual[virtual_key(nx_u8path(path))] = std::move(data);
+    g_virtual[virtual_key(plat::u8path(path))] = std::move(data);
 }
 
 std::string read_game_file(const std::string& relative_to_romfs) {
-    FILE* f = plat::fopen_utf8(utf8(data_root() / "extract" / "romfs" / nx_u8path(relative_to_romfs)), "rb");
+    FILE* f = plat::fopen_utf8(utf8(data_root() / "extract" / "romfs" / plat::u8path(relative_to_romfs)), "rb");
     if (!f) return {};
     std::string s;
     char buf[65536];

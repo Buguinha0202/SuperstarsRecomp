@@ -341,9 +341,9 @@ void log(const char* fmt, ...) {
 #endif
         std::string file = path ? path : def;
         // Keep the previous session's log (a problem report should survive reopening the game or updater).
-        const std::filesystem::path lock_p = std::filesystem::path(plat::data_root()) / "session.lock";
-        const std::filesystem::path log_p(file);
-        const std::filesystem::path prev_p(file + ".prev");
+        const std::filesystem::path lock_p = plat::u8path(plat::data_root()) / "session.lock";
+        const std::filesystem::path log_p = plat::u8path(file);
+        const std::filesystem::path prev_p = plat::u8path(file + ".prev");
         std::error_code ec;
         const auto prev_sz = std::filesystem::file_size(prev_p, ec);
         const bool has_rich_prev = !ec && prev_sz > 1024;
@@ -748,7 +748,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
         uint64_t size = ((mi->bss + mi->bss_size) + 0xFFF) & ~0xFFFull;
         if (!commit(mi->base, size)) fatal("cannot commit module %s", mi->name);
         std::string path = data_dir + "/" + mi->name + ".bin";
-        std::ifstream f(path, std::ios::binary);
+        std::ifstream f(plat::u8path(path), std::ios::binary);
         if (!f) fatal("missing %s (run tools/nso2bin.py)", path.c_str());
         f.read(reinterpret_cast<char*>(mi->base), std::streamsize(image));
         if (uint64_t(f.gcount()) != image) fatal("%s: expected %llx bytes", path.c_str(), (unsigned long long)image);

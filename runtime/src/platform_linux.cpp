@@ -37,7 +37,6 @@
 #include <deque>
 #include <filesystem>
 #include <string_view>
-static inline std::filesystem::path nx_u8path(std::string_view s) { return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size())); }
 #include <fstream>
 #include <functional>
 #include <mutex>
@@ -266,8 +265,8 @@ std::string clean_linux_root(std::string s) {
 }
 
 bool linux_paths_same(const std::string& a, const std::string& b) {
-    const auto pa = nx_u8path(clean_linux_root(a)).lexically_normal();
-    const auto pb = nx_u8path(clean_linux_root(b)).lexically_normal();
+    const auto pa = u8path(clean_linux_root(a)).lexically_normal();
+    const auto pb = u8path(clean_linux_root(b)).lexically_normal();
     std::error_code ec;
     if (std::filesystem::exists(pa, ec) && std::filesystem::exists(pb, ec)) {
         const bool eq = std::filesystem::equivalent(pa, pb, ec);
@@ -277,7 +276,7 @@ bool linux_paths_same(const std::string& a, const std::string& b) {
 }
 
 std::filesystem::path linux_pointer_path() {
-    return nx_u8path(default_data_root()) / "data_root.txt";
+    return u8path(default_data_root()) / "data_root.txt";
 }
 
 }  // namespace
@@ -319,7 +318,7 @@ std::string data_root() {
             line = clean_linux_root(std::move(line));
             if (!line.empty()) {
                 std::error_code ec;
-                const auto p = nx_u8path(line);
+                const auto p = u8path(line);
                 if (std::filesystem::is_directory(p, ec) || (std::filesystem::create_directories(p, ec) && !ec)) {
                     g_data_root_value = std::move(line);
                     return g_data_root_value;
@@ -345,11 +344,11 @@ bool set_data_root(const std::string& path) {
         g_data_root_value = def;
         return true;
     }
-    const auto target = nx_u8path(cleaned);
+    const auto target = u8path(cleaned);
     if (!std::filesystem::is_directory(target, ec) && (!std::filesystem::create_directories(target, ec) || ec))
         return false;
     std::filesystem::create_directories(ptr.parent_path(), ec);
-    const auto tmp = nx_u8path(ptr.string() + ".tmp");
+    const auto tmp = u8path(ptr.string() + ".tmp");
     {
         std::ofstream f(tmp, std::ios::trunc);
         if (!f) return false;
@@ -772,7 +771,7 @@ void open_folder(const std::string& path) {
 void reveal_file(const std::string& path) {
     if (path.empty()) return;
     std::error_code ec;
-    const auto p = nx_u8path(path);
+    const auto p = u8path(path);
     const auto dir = std::filesystem::is_directory(p, ec) ? p : p.parent_path();
     if (!dir.empty()) open_folder(dir.string());
 }
