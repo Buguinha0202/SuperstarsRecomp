@@ -26,6 +26,7 @@
 #include "mps_guards.h"
 #include "nvn/nvn_ultrawide.h"
 #include "nvn/nvn_vk.h"
+#include "overlay/overlay.h"
 #include "platform.h"
 
 namespace nx {
@@ -63,6 +64,8 @@ uint64_t g_uw_cull_effect_lr = 0;
 uint64_t g_mps_px_set_kinematic_target = 0;
 uint64_t g_mps_rb_set_kinematic_lr = 0;
 uint64_t g_mps_get_bone_translation = 0;
+uint64_t g_mps_connect_internet_run = 0;
+uint64_t g_mps_connect_internet_yield = 0;
 
 bool is_guest_vol(uint64_t vol) {
     if (!vol) return false;
@@ -315,6 +318,36 @@ void init_mps_model_guards() {
     g_mps_get_bone_translation = find_symbol("_ZN3bex5Model18GetBoneTranslationEPKc");
     log("mps: bex::Model::GetBoneTranslation guard: target=%llx",
         (unsigned long long)g_mps_get_bone_translation);
+}
+
+void init_mps_connect_internet_guard() {
+    if (!game::kInfo.id || std::strcmp(game::kInfo.id, "mps") != 0) return;
+    const uint64_t ctor = find_symbol("_ZN2hs20ConnectInternetFiberC1Ea");
+    if (!ctor) return;
+    const LoadedModule* main_lm = nullptr;
+    for (const LoadedModule& lm : g_modules) {
+        if (lm.info && lm.info->name && std::strcmp(lm.info->name, "main") == 0) {
+            main_lm = &lm;
+            break;
+        }
+    }
+    if (!main_lm || !main_lm->info || ctor < main_lm->base) return;
+    const uint64_t base = main_lm->base;
+    const uint64_t text_start = main_lm->info->text;
+    const uint64_t text_end = main_lm->info->text + main_lm->info->text_size;
+    const auto m = nx::mps_guards::scan_connect_internet_fiber(
+        base, ctor - base, text_start, text_end,
+        [base](uint64_t off) { return ld<uint32_t>(base + off); },
+        [](uint64_t addr) { return ld<uint64_t>(addr); });
+    if (!m.found) {
+        log("mps: hs::ConnectInternetFiber guard: pattern not found (ctor=%llx)",
+            (unsigned long long)(ctor - base));
+        return;
+    }
+    g_mps_connect_internet_run = base + m.run_off;
+    g_mps_connect_internet_yield = base + m.yield_off;
+    log("mps: hs::ConnectInternetFiber guard: run=main+%llx yield=main+%llx",
+        (unsigned long long)m.run_off, (unsigned long long)m.yield_off);
 }
 
 }  // namespace
@@ -590,6 +623,21 @@ void call(CPU& c, uint64_t t) {
             })) [[unlikely]] {
         return;
     }
+    if (g_mps_connect_internet_run && t == g_mps_connect_internet_run) [[unlikely]] {
+        nx::mps_guards::run_connect_internet_guard(
+            c, g_mps_connect_internet_yield,
+            [](uint64_t addr) { return ld<uint32_t>(addr); },
+            [](uint64_t addr, uint8_t v) { st<uint8_t>(addr, v); },
+            [](uint64_t addr, uint32_t v) { st<uint32_t>(addr, v); },
+            [](CPU& cpu, uint64_t target) { call(cpu, target); },
+            [] {
+                log("mps: blocked Nintendo Switch Online internet connection attempt (use Online Play in Party Plaza)");
+                const bool pt = (overlay::menu_language() == 13);
+                overlay::notify(pt ? "O online oficial da Nintendo não está disponível. Use Online Play no Party Plaza (Relay Server)."
+                                   : "Nintendo Switch Online isn't available. Use Online Play in Party Plaza (Relay Server).");
+            });
+        return;
+    }
     const size_t fast_n = g_fast_count.load(std::memory_order_acquire);
     for (size_t k = 0; k < fast_n; k++) {
         const FastSlot* s = g_fast[k].load(std::memory_order_acquire);
@@ -841,6 +889,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
     init_mps_physx_guards();
     init_mps_async_reader_guard();
     init_mps_model_guards();
+    init_mps_connect_internet_guard();
 }
 
 namespace {

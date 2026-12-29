@@ -233,4 +233,112 @@ inline bool guard_null_get_bone_translation(CPU& c, uint64_t t, uint64_t target_
     return false;
 }
 
+struct ConnectInternetMatch {
+    bool found = false;
+    uint64_t run_off = 0;
+    uint64_t yield_off = 0;
+};
+
+template <typename ReadInsn, typename ReadU64>
+inline ConnectInternetMatch scan_connect_internet_fiber(uint64_t base, uint64_t ctor_off, uint64_t text_start,
+                                                        uint64_t text_end, ReadInsn&& read_insn,
+                                                        ReadU64&& read_u64) {
+    if (ctor_off < text_start || ctor_off + 0x20 > text_end) return {};
+    const uint64_t ctor_end = std::min(text_end, ctor_off + 0x60);
+
+    // Decode: adrp xR, #page ; ldr xR, [xR, #imm] ; add xR, xR, #0x10 (vtable pointer written to [x20]/[x0]).
+    for (uint64_t p = ctor_off; p + 12 <= ctor_end; p += 4) {
+        const uint32_t i0 = read_insn(p);
+        if ((i0 & 0x9F000000u) != 0x90000000u) continue;  // adrp
+        const uint32_t rd = i0 & 0x1Fu;
+        const int64_t immlo = (i0 >> 29) & 0x3u;
+        const int64_t immhi = int64_t(int32_t(i0 << 8) >> 13);
+        const int64_t page_delta = ((immhi << 2) | immlo) << 12;
+        const uint64_t page = ((base + p) & ~0xFFFull) + uint64_t(page_delta);
+
+        uint64_t got_addr = 0;
+        uint64_t vtable_addr = 0;
+        for (uint64_t q = p + 4; q < std::min(ctor_end, p + 24); q += 4) {
+            const uint32_t insn = read_insn(q);
+            // ldr xRd, [xRd, #uimm12*8]
+            if (!got_addr && (insn & 0xFFC00000u) == 0xF9400000u &&
+                ((insn >> 5) & 0x1Fu) == rd && (insn & 0x1Fu) == rd) {
+                const uint64_t imm = uint64_t((insn >> 10) & 0xFFFu) * 8;
+                got_addr = page + imm;
+                vtable_addr = read_u64(got_addr);
+                continue;
+            }
+            // add xRd, xRd, #0x10
+            if (got_addr && vtable_addr && (insn & 0xFFFFFC00u) == 0x91004000u &&
+                ((insn >> 5) & 0x1Fu) == rd && (insn & 0x1Fu) == rd) {
+                vtable_addr += 0x10;
+                break;
+            }
+        }
+        if (!vtable_addr) continue;
+
+        // Inspect vtable slots [0x10..0x28] for Run(): waits on [x0+0x10] == 1 via bl yield.
+        for (uint64_t slot_off : {0x18ull, 0x10ull, 0x20ull, 0x28ull}) {
+            const uint64_t fn_addr = read_u64(vtable_addr + slot_off);
+            if (fn_addr < base + text_start || fn_addr + 0x30 > base + text_end) continue;
+            const uint64_t fn_off = fn_addr - base;
+
+            bool saw_ldr_10 = false;
+            bool saw_cmp_1 = false;
+            uint64_t yield_off = 0;
+            bool saw_loop_cmp = false;
+            bool saw_bne_back = false;
+            for (uint64_t k = 0; k < 0x38; k += 4) {
+                const uint32_t insn = read_insn(fn_off + k);
+                if (!saw_ldr_10) {
+                    // ldr w?, [x0, #0x10]
+                    if ((insn & 0xFFFFFFE0u) == 0xB9401000u) saw_ldr_10 = true;
+                    continue;
+                }
+                if (!saw_cmp_1) {
+                    // cmp w?, #1
+                    if ((insn & 0xFFFFFC1Fu) == 0x7100041Fu) saw_cmp_1 = true;
+                    continue;
+                }
+                if (!yield_off) {
+                    if (decode_bl(insn, fn_off + k, text_start, text_end, yield_off)) continue;
+                } else if (!saw_loop_cmp) {
+                    if ((insn & 0xFFFFFC1Fu) == 0x7100041Fu) saw_loop_cmp = true;
+                } else {
+                    // b.ne backward
+                    if ((insn & 0xFF00001Fu) == 0x54000001u) {
+                        int32_t imm19 = int32_t((insn >> 5) & 0x7FFFFu);
+                        if (imm19 & 0x40000) imm19 -= 0x80000;
+                        if (imm19 < 0 && imm19 >= -8) {
+                            saw_bne_back = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (saw_ldr_10 && saw_cmp_1 && yield_off && saw_loop_cmp && saw_bne_back) {
+                return ConnectInternetMatch{true, fn_off, yield_off};
+            }
+        }
+    }
+    return {};
+}
+
+template <typename ReadU32, typename WriteU8, typename WriteU32, typename CallFn, typename NotifyFn>
+inline void run_connect_internet_guard(CPU& c, uint64_t yield_addr, ReadU32&& ld_u32, WriteU8&& st_u8,
+                                       WriteU32&& st_u32, CallFn&& call_fn, NotifyFn&& on_blocked,
+                                       uint32_t max_yields = 60000) {
+    const uint64_t self = c.x[0];
+    if (!self) return;
+    uint32_t yields = 0;
+    while (ld_u32(self + 0x10) != 1 && yields < max_yields) {
+        if (c.unwinding) return;
+        call_fn(c, yield_addr);
+        ++yields;
+    }
+    st_u8(self + 0x14, 0);   // connected = false
+    st_u32(self + 0x10, 2);  // state = done
+    on_blocked();
+}
+
 }  // namespace nx::mps_guards
