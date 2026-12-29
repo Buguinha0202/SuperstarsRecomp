@@ -337,7 +337,7 @@ jobs:
 
   macos-arm64:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'macos-arm64'
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       RYUBING_REV: 'a82350bb77'
