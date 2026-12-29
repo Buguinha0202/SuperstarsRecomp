@@ -35,6 +35,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "crash_diagnostics.h"
 #include "platform.h"
 #include "user_profiles.h"
 
@@ -695,7 +696,8 @@ void prune_old_entries(const fs::path& dir, const std::string& prefix, bool dire
 CrashReportInfo build_and_save_report(bool is_crash, const std::string& version, const std::string& gpu,
                                       const std::string& driver, const std::string& nro, const std::string& reason,
                                       const std::string& settings_summary,
-                                      const std::vector<std::string>& raw_tail_lines) {
+                                      const std::vector<std::string>& raw_tail_lines,
+                                      const std::string& extra_context = {}) {
     CrashReportInfo info;
     info.is_crash = is_crash;
     info.version = version.empty() ? current_version_string() : sanitize_text(version);
@@ -709,7 +711,11 @@ CrashReportInfo build_and_save_report(bool is_crash, const std::string& version,
     const std::vector<std::string> collapsed_all = collapse_consecutive_duplicates(raw_tail_lines);
     const std::vector<std::string> breadcrumbs = extract_breadcrumbs(collapsed_all, 20);
     info.breadcrumbs_text = join_newest_lines(breadcrumbs, 0);
-    std::vector<std::string> saved_tail = collapsed_all;
+    std::vector<std::string> saved_tail;
+    saved_tail.reserve(collapsed_all.size());
+    for (const std::string& line : collapsed_all) {
+        if (!diag::is_noisy_nvn_counter_line(line)) saved_tail.push_back(line);
+    }
     if (saved_tail.size() > 200) {
         saved_tail.erase(saved_tail.begin(), saved_tail.begin() + (saved_tail.size() - 200));
     }
@@ -741,6 +747,10 @@ CrashReportInfo build_and_save_report(bool is_crash, const std::string& version,
     }
     file_ss << "--- Sanitized Log Tail (" << saved_tail.size() << " lines, duplicates collapsed) ---\n";
     for (const std::string& line : saved_tail) file_ss << line << "\n";
+    if (!extra_context.empty()) {
+        file_ss << "\n" << extra_context;
+        if (extra_context.back() != '\n') file_ss << "\n";
+    }
     info.report_text = file_ss.str();
 
     if (FILE* f = plat::fopen_utf8(info.report_path, "wb")) {
@@ -901,6 +911,90 @@ void dismiss_pending_crash() {
     g_has_pending_crash = false;
 }
 
+std::string collect_previous_crash_context() {
+    constexpr size_t kMaxContextLines = 120;
+    constexpr size_t kMaxContextBytes = 12000;
+    std::string out;
+    size_t lines_used = 0;
+
+    auto append_block = [&](const std::string& header, const std::vector<std::string>& lines) {
+        if (lines.empty() || lines_used >= kMaxContextLines || out.size() >= kMaxContextBytes) return;
+        std::string block = header + "\n";
+        for (const std::string& line : lines) {
+            if (lines_used >= kMaxContextLines) break;
+            if (out.size() + block.size() + line.size() + 1 > kMaxContextBytes) break;
+            block += line;
+            block.push_back('\n');
+            ++lines_used;
+        }
+        out += block;
+    };
+
+    const fs::path prev_log = plat::u8path(plat::data_root()) / "nx.log.prev";
+    std::error_code ec;
+    if (fs::is_regular_file(prev_log, ec) && !ec) {
+        const std::vector<std::string> prev_tail = read_log_tail(prev_log, 400);
+        bool has_crash = false;
+        for (const std::string& line : prev_tail) {
+            if (diag::line_has_crash_marker(line)) {
+                has_crash = true;
+                break;
+            }
+        }
+        if (has_crash) {
+            std::vector<std::string> collapsed = collapse_consecutive_duplicates(prev_tail);
+            std::vector<std::string> filtered;
+            filtered.reserve(collapsed.size());
+            for (const std::string& line : collapsed) {
+                if (!diag::is_noisy_nvn_counter_line(line)) filtered.push_back(line);
+            }
+            if (filtered.size() > 80) {
+                filtered.erase(filtered.begin(), filtered.begin() + (filtered.size() - 80));
+            }
+            append_block("--- Previous Session Crash Context (nx.log.prev) ---", filtered);
+        }
+    }
+
+    const fs::path rdir = reports_dir_path();
+    ec.clear();
+    if (fs::is_directory(rdir, ec) && !ec) {
+        const auto now = fs::file_time_type::clock::now();
+        fs::path newest_path;
+        fs::file_time_type newest_time{};
+        bool found = false;
+        for (const auto& entry : fs::directory_iterator(rdir, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string name = plat::path_utf8(entry.path().filename());
+            if (name.rfind("crash_", 0) != 0 || name.size() < 10 || name.substr(name.size() - 4) != ".txt") continue;
+            const auto wt = entry.last_write_time(ec);
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            const auto age = now - wt;
+            if (age > std::chrono::minutes(15)) continue;
+            if (!found || wt > newest_time) {
+                found = true;
+                newest_time = wt;
+                newest_path = entry.path();
+            }
+        }
+        if (found) {
+            std::vector<std::string> crash_lines = read_log_tail(newest_path, 60);
+            std::vector<std::string> filtered;
+            filtered.reserve(crash_lines.size());
+            for (const std::string& line : crash_lines) {
+                if (!diag::is_noisy_nvn_counter_line(line)) filtered.push_back(line);
+            }
+            append_block("--- Previous Session Crash Context (" + plat::path_utf8(newest_path.filename()) + ") ---",
+                         filtered);
+        }
+    }
+
+    return out;
+}
+
 CrashReportInfo create_bug_report(const std::string& settings_summary) {
     std::string ver, gpu, drv, nro, cached_settings;
     {
@@ -917,7 +1011,8 @@ CrashReportInfo create_bug_report(const std::string& settings_summary) {
     const std::string effective_settings =
         !settings_summary.empty() ? settings_summary
                                   : (!cached_settings.empty() ? cached_settings : read_settings_summary_from_ini());
-    return build_and_save_report(false, ver, gpu, drv, nro, reason, effective_settings, tail);
+    const std::string prev_crash = collect_previous_crash_context();
+    return build_and_save_report(false, ver, gpu, drv, nro, reason, effective_settings, tail, prev_crash);
 }
 
 std::string report_endpoint_url() {

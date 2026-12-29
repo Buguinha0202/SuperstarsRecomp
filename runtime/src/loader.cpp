@@ -19,6 +19,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "crash_diagnostics.h"
 #include "crash_recovery.h"
 #include "frametrace.h"
 #include "kernel.h"
@@ -453,12 +454,8 @@ std::string describe(uint64_t addr) {
         if (s.imported || s.type != 2 || s.value > off) continue;
         if (!best || s.value > best->value) best = &s;
     }
-    if (best && off - best->value < 0x10000)
-        snprintf(buf, sizeof buf, "%s+%llx (%s+%llx)", m->info->name, (unsigned long long)off, best->name,
-                 (unsigned long long)(off - best->value));
-    else
-        snprintf(buf, sizeof buf, "%s+%llx", m->info->name, (unsigned long long)off);
-    return buf;
+    return diag::format_symbol_offset(m->info->name, off, best ? best->name : nullptr, best ? best->value : 0,
+                                      best ? best->size : 0);
 }
 
 void backtrace(CPU& c);
