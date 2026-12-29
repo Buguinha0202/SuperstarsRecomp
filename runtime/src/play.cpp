@@ -27,6 +27,10 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <unistd.h>
 #else
 #include <sys/uio.h>
 #include <unistd.h>
@@ -45,6 +49,11 @@ bool safe_read(uint64_t addr, void* out, size_t n) {
 #ifdef _WIN32
     SIZE_T got = 0;
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(addr), out, n, &got) && got == n;
+#elif defined(__APPLE__)
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), static_cast<vm_address_t>(addr), static_cast<vm_size_t>(n),
+                             reinterpret_cast<vm_address_t>(out), &got) == KERN_SUCCESS &&
+           got == static_cast<vm_size_t>(n);
 #else
     iovec local{out, n}, remote{reinterpret_cast<void*>(addr), n};
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == ssize_t(n);
@@ -65,6 +74,25 @@ std::vector<Range> readable(uint64_t lo, uint64_t hi) {
         uint64_t b = uint64_t(mi.BaseAddress), e = b + mi.RegionSize;
         if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && mi.Protect)
             v.push_back({std::max(a, b), std::min(e, hi)});
+        a = e;
+    }
+#elif defined(__APPLE__)
+    mach_vm_address_t a = lo;
+    while (a < hi) {
+        mach_vm_size_t sz = 0;
+        vm_region_basic_info_data_64_t info{};
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64,
+                           reinterpret_cast<vm_region_info_t>(&info), &cnt, &obj) != KERN_SUCCESS)
+            break;
+        if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), obj);
+        const uint64_t b = uint64_t(a), e = b + uint64_t(sz);
+        if (e <= b || b >= hi) break;
+        if (info.protection & VM_PROT_READ) {
+            const uint64_t rlo = std::max<uint64_t>(lo, b), rhi = std::min<uint64_t>(hi, e);
+            if (rlo < rhi) v.push_back({rlo, rhi});
+        }
         a = e;
     }
 #else
