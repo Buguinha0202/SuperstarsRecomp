@@ -343,6 +343,7 @@ void prep_progress(uint64_t done, uint64_t total, bool visible, int kind);
 bool present_ui_frame();
 uint64_t gpu_vram_bytes();
 bool gpu_is_integrated();
+bool gpu_is_d3d12_wrapper();
 void gpu_sync_and_trim();
 bool debug_snapshots_pending();  // NX_SNAP_*: this submit recorded snapshots (it is then waited for)
 

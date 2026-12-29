@@ -2061,6 +2061,78 @@ void page_quit() {
     rows::end();
 }
 
+void dzn_warning_dialog(float w, float h, float k) {
+    static bool checked = false;
+    static bool should_open = false;
+    const fs::path marker = u8(plat::data_root()) / "dzn_warning_seen";
+    if (!checked) {
+        if (nvn::gpu_is_d3d12_wrapper()) {
+            checked = true;
+            if (!file(marker)) should_open = true;
+        }
+    }
+    if (should_open) {
+        ImGui::OpenPopup("##dzn_warning");
+        should_open = false;
+    }
+
+    const int lang = std::clamp(overlay::menu_language(), 0, 13);
+    const bool pt = (lang == 13);
+    const char* title = pt ? "Driver Vulkan de compatibilidade detectado" : "Vulkan Compatibility Wrapper Detected";
+    const char* body =
+        pt ? "O Windows selecionou o wrapper Microsoft Direct3D12 / Dozen (vulkan_dzn.dll) em vez do driver Vulkan "
+             "nativo da sua GPU. Isso costuma causar travamentos ou crashes durante o jogo.\n\n"
+             "Recomendação: instale ou atualize o driver oficial da AMD/Intel/NVIDIA ou desinstale o pacote "
+             "\"Pacote de Compatibilidade OpenCL, OpenGL e Vulkan\" da Microsoft Store."
+           : "Windows selected the Microsoft Direct3D12 / Dozen (vulkan_dzn.dll) compatibility wrapper instead of "
+             "your GPU's native Vulkan driver. This frequently causes crashes or freezes in-game.\n\n"
+             "Recommended: install or update the official AMD/Intel/NVIDIA Vulkan driver, or uninstall the "
+             "\"OpenCL, OpenGL, and Vulkan Compatibility Pack\" from the Microsoft Store.";
+    const char* dismiss = pt ? "Entendi" : "Got it";
+
+    const ui::Theme& th = ui::theme();
+    ImGui::SetNextWindowPos({w * 0.5f, h * 0.5f}, ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(w * 0.85f, 680 * k), 0}, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {28 * k, 24 * k});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8 * k);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImGui::ColorConvertU32ToFloat4(th.card));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(th.warn));
+    const bool open = ImGui::BeginPopupModal(
+        "##dzn_warning", nullptr,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    if (open) {
+        ImGui::PushFont(ui::title());
+        ImGui::SetWindowFontScale(0.62f);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.warn));
+        ImGui::TextUnformatted(title);
+        ImGui::PopStyleColor();
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::PopFont();
+        ImGui::Dummy({0, 8 * k});
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(th.text));
+        ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - 28 * k);
+        ImGui::TextUnformatted(body);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::Dummy({0, 18 * k});
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(th.accent));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(th.accent2));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(th.accent));
+        if (ImGui::Button(dismiss, {0, 44 * k})) {
+            if (FILE* f = plat::fopen_utf8(str(marker), "wb")) {
+                std::fwrite("1\n", 1, 2, f);
+                std::fclose(f);
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor(3);
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
+
 void low_vram_warning_dialog(float w, float h, float k) {
     struct LowVramText {
         const char* title;
@@ -3227,6 +3299,7 @@ void mps_screen(float w, float h) {
     g->mps_open_profiles = false;
     profile_dialog(open_prof);
     low_vram_warning_dialog(w, h, k);
+    dzn_warning_dialog(w, h, k);
     ultrawide_warning_dialog(w, h, k);
     update_available_dialog(w, h, k);
     ImGui::End();
@@ -3477,6 +3550,7 @@ void screen(float w, float h) {
                               {pl.plus, lt(LtPlayHint)}};
     ui::hints(dl, w * 0.5f, h - margin * 0.7f, 34 * k, hints, 5);
     low_vram_warning_dialog(w, h, k);
+    dzn_warning_dialog(w, h, k);
     ultrawide_warning_dialog(w, h, k);
     if (!is_mps()) unsupported_language_warning_dialog(w, h, k);
     update_available_dialog(w, h, k);

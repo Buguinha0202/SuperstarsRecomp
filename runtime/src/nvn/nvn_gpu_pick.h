@@ -13,9 +13,13 @@ struct GpuCandidate {
     int type = 0;  // VkPhysicalDeviceType: 1 integrated, 2 discrete, 3 virtual, 4 CPU
 };
 
+// True for Windows' Direct3D12 / Dozen Vulkan compatibility wrapper (vulkan_dzn.dll), which is unstable with NVN.
+bool is_d3d12_wrapper_gpu(const std::string& name);
+
 // The device to use for NX_GPU = `want`:
-//   null or ""   the first discrete GPU, else the first integrated one, else device 0;
-//   "discrete"   the first discrete GPU;  "integrated": the first integrated one;
+//   null or ""   the first discrete non-wrapper GPU, else integrated non-wrapper, else any non-wrapper,
+//                else discrete wrapper, else integrated wrapper, else device 0;
+//   "discrete"   the first discrete GPU (preferring non-wrapper);  "integrated": the first integrated one (preferring non-wrapper);
 //   "<n>"        device n (one or two digits; longer numbers such as "3050" are name parts);
 //   other text   the first device whose name contains it (case-insensitive), e.g. "nvidia", "intel", "3050".
 // A `want` nothing matches falls back to the default, and `matched` is false then (the caller logs it).

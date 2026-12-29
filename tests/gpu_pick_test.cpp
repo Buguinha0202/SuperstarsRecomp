@@ -56,6 +56,31 @@ int main() {
     EXPECT(other, nullptr, 0, true);
     EXPECT(none, "discrete", 0, true);
 
+    // Windows D3D12 / Dozen compatibility wrapper (vulkan_dzn.dll) is deprioritized behind native drivers.
+    const std::vector<GpuCandidate> dzn_first = {
+        {"Microsoft Direct3D12 (AMD Radeon(TM) Graphics)", 1},
+        {"AMD Radeon(TM) Graphics", 1}};
+    EXPECT(dzn_first, nullptr, 1, true);
+    EXPECT(dzn_first, "integrated", 1, true);
+    EXPECT(dzn_first, "0", 0, true);  // explicit index still allowed
+    EXPECT(dzn_first, "direct3d12", 0, true);  // explicit name still allowed
+
+    const std::vector<GpuCandidate> dzn_discrete = {
+        {"Dozen Mesa 25.3 (RTX 4060)", 2},
+        {"Intel(R) UHD Graphics", 1}};
+    EXPECT(dzn_discrete, nullptr, 1, true);  // native integrated beats Dozen discrete
+    EXPECT(dzn_discrete, "discrete", 0, true);  // explicit discrete falls back to wrapper if none native
+
+    const std::vector<GpuCandidate> dzn_only = {{"Microsoft Direct3D12 (AMD Radeon(TM) Graphics)", 1}};
+    EXPECT(dzn_only, nullptr, 0, true);
+
+    if (!nx::nvn::is_d3d12_wrapper_gpu("Microsoft Direct3D12 (AMD Radeon(TM) Graphics)") ||
+        !nx::nvn::is_d3d12_wrapper_gpu("Dozen Mesa 25.3.0-devel") ||
+        nx::nvn::is_d3d12_wrapper_gpu("AMD Radeon(TM) Graphics")) {
+        std::printf("FAIL: is_d3d12_wrapper_gpu mismatch\n");
+        g_failed++;
+    }
+
     std::printf("gpu_pick_test: %s\n", g_failed ? "FAILED" : "all passed");
     return g_failed ? 1 : 0;
 }

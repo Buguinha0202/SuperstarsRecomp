@@ -15,9 +15,27 @@ std::string lower(std::string s) {
     return s;
 }
 
-size_t first_of_type(const std::vector<GpuCandidate>& gpus, int type) {
+}  // namespace
+
+bool is_d3d12_wrapper_gpu(const std::string& name) {
+    const std::string l = lower(name);
+    return l.find("microsoft direct3d12") != std::string::npos || l.find("dozen") != std::string::npos;
+}
+
+namespace {
+
+size_t first_of_type(const std::vector<GpuCandidate>& gpus, int type, bool allow_wrapper) {
+    for (size_t k = 0; k < gpus.size(); k++) {
+        if (gpus[k].type != type) continue;
+        if (!allow_wrapper && is_d3d12_wrapper_gpu(gpus[k].name)) continue;
+        return k;
+    }
+    return SIZE_MAX;
+}
+
+size_t first_non_wrapper(const std::vector<GpuCandidate>& gpus) {
     for (size_t k = 0; k < gpus.size(); k++)
-        if (gpus[k].type == type) return k;
+        if (!is_d3d12_wrapper_gpu(gpus[k].name)) return k;
     return SIZE_MAX;
 }
 
@@ -26,17 +44,22 @@ size_t first_of_type(const std::vector<GpuCandidate>& gpus, int type) {
 size_t pick_gpu(const std::vector<GpuCandidate>& gpus, const char* want, bool& matched) {
     matched = true;
     if (gpus.empty()) return 0;
-    size_t fallback = first_of_type(gpus, 2);
-    if (fallback == SIZE_MAX) fallback = first_of_type(gpus, 1);
+    size_t fallback = first_of_type(gpus, 2, false);
+    if (fallback == SIZE_MAX) fallback = first_of_type(gpus, 1, false);
+    if (fallback == SIZE_MAX) fallback = first_non_wrapper(gpus);
+    if (fallback == SIZE_MAX) fallback = first_of_type(gpus, 2, true);
+    if (fallback == SIZE_MAX) fallback = first_of_type(gpus, 1, true);
     if (fallback == SIZE_MAX) fallback = 0;
     const std::string w = want ? lower(want) : "";
     if (w.empty()) return fallback;
     size_t k = SIZE_MAX;
-    if (w == "discrete")
-        k = first_of_type(gpus, 2);
-    else if (w == "integrated")
-        k = first_of_type(gpus, 1);
-    else if (w.size() <= 2 && std::isdigit(static_cast<unsigned char>(w[0]))) {  // an index; "3050" is a name part
+    if (w == "discrete") {
+        k = first_of_type(gpus, 2, false);
+        if (k == SIZE_MAX) k = first_of_type(gpus, 2, true);
+    } else if (w == "integrated") {
+        k = first_of_type(gpus, 1, false);
+        if (k == SIZE_MAX) k = first_of_type(gpus, 1, true);
+    } else if (w.size() <= 2 && std::isdigit(static_cast<unsigned char>(w[0]))) {  // an index; "3050" is a name part
         char* end = nullptr;
         unsigned long n = std::strtoul(w.c_str(), &end, 10);
         if (end && !*end && n < gpus.size()) k = size_t(n);

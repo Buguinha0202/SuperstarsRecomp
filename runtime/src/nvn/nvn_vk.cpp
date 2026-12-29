@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "crash_recovery.h"
+#include "nvn_gpu_pick.h"
 #include "nvn_vk.h"
 #include "overlay/overlay.h"
 #include "nvn_pipeline.h"
@@ -57,7 +58,8 @@ VkExtent2D g_sc_extent{};
 VkExtent2D g_sc_current{};  // the surface's currentExtent when the swapchain was made (SUBOPTIMAL: did it change?)
 VkSurfaceTransformFlagBitsKHR g_sc_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 VkFormat g_sc_format = VK_FORMAT_B8G8R8A8_UNORM;
-std::atomic<bool> g_sc_hdr{false};  // the swapchain is RGBA16F scRGB (hdr_wanted and the surface offers it): nvn_hdr.cpp
+std::atomic<bool> g_sc_hdr{false};
+std::atomic<bool> g_gpu_is_d3d12_wrapper{false};  // the swapchain is RGBA16F scRGB (hdr_wanted and the surface offers it): nvn_hdr.cpp
 VkFormat g_sc_sdr_format = VK_FORMAT_B8G8R8A8_UNORM;  // the format without HDR (the fallback when the HDR pass fails)
 bool g_colorspace_ext = false;  // VK_EXT_swapchain_colorspace is enabled (asked for only with hdr_wanted)
 bool g_fse_ext = false;         // VK_EXT_full_screen_exclusive disallowed on Windows to keep borderless in DWM
@@ -739,6 +741,12 @@ bool init() {
         g_descriptor_pools.push_back(p);
     log("nvn/vk: %s, Vulkan %u.%u, queue family %u", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
         VK_API_VERSION_MINOR(props.apiVersion), g_family);
+    const bool is_dzn = is_d3d12_wrapper_gpu(props.deviceName) || is_d3d12_wrapper_gpu(driver_desc);
+    g_gpu_is_d3d12_wrapper.store(is_dzn, std::memory_order_relaxed);
+    if (is_dzn)
+        log("nvn/vk: WARNING: Microsoft Direct3D12 / Dozen (vulkan_dzn.dll) compatibility wrapper selected (%s / %s); "
+            "install the native GPU Vulkan driver or uninstall the Windows OpenCL/OpenGL/Vulkan Compatibility Pack",
+            props.deviceName, driver_desc.c_str());
     crash_recovery::set_gpu_info(props.deviceName, driver_desc.c_str());
     g_failed = false;
     g_ready = true;
@@ -1519,6 +1527,10 @@ bool gpu_is_integrated() {
     VkPhysicalDeviceProperties props{};
     p_vkGetPhysicalDeviceProperties(g_physical, &props);
     return props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+}
+
+bool gpu_is_d3d12_wrapper() {
+    return g_gpu_is_d3d12_wrapper.load(std::memory_order_relaxed);
 }
 
 bool g_fg_has_crop = false;
