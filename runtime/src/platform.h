@@ -114,7 +114,7 @@ struct PadState {
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 void read_pad(PadState& p);  // player 1
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32) || defined(__APPLE__)
 std::array<std::string, 4> controller_names();
 bool player_connected(unsigned player);
 void read_pad_player(unsigned player, PadState& p);

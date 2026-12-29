@@ -82,9 +82,9 @@ int count_mps_nro_dlls(const fs::path& dir) {
         if (!e.is_regular_file(ec)) continue;
         const auto name = e.path().filename().u8string();
         std::string n(reinterpret_cast<const char*>(name.data()), name.size());
-        if (n == "mps_nros.dll" || n == "libmps_nros.so" ||
+        if (n == "mps_nros.dll" || n == "libmps_nros.so" || n == "libmps_nros.dylib" || n == "mps_nros.dylib" ||
             ((n.rfind("mps_minigames", 0) == 0 || n.rfind("libmps_minigames", 0) == 0) &&
-             (e.path().extension() == ".dll" || e.path().extension() == ".so")))
+             (e.path().extension() == ".dll" || e.path().extension() == ".so" || e.path().extension() == ".dylib")))
             ++count;
     }
     return count;

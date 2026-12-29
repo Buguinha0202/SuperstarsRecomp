@@ -184,19 +184,21 @@ if(NX_TESTS AND NOT ANDROID)
 endif()
 
 # The game code library (nx/gamelib.h): the program holds the runtime only and loads the recompiled modules from
-# <game>_game.dll / lib<game>_game.so, built from the player's own files. So the program builds, and can ship, without
-# any generated code. OFF: one program with the game code linked in, as before (Android and macOS stay that way).
-if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# <game>_game.dll / lib<game>_game.so / lib<game>_game.dylib, built from the player's own files. So the program
+# builds, and can ship, without any generated code. OFF: one program with the game code linked in (Android).
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
     set(NX_GAME_LIBRARY_DEFAULT ON)
 else()
     set(NX_GAME_LIBRARY_DEFAULT OFF)
 endif()
 option(NX_GAME_LIBRARY "Load the game code from a library of its own" ${NX_GAME_LIBRARY_DEFAULT})
-if(NX_GAME_LIBRARY AND (ANDROID OR APPLE))
-    message(FATAL_ERROR "NX_GAME_LIBRARY is for Windows and Linux")
+if(NX_GAME_LIBRARY AND ANDROID)
+    message(FATAL_ERROR "NX_GAME_LIBRARY is not supported on Android")
 endif()
 if(WIN32)
     set(NX_GAMELIB_FILE "${NX_GAME}_game.dll")
+elseif(APPLE)
+    set(NX_GAMELIB_FILE "lib${NX_GAME}_game.dylib")
 else()
     set(NX_GAMELIB_FILE "lib${NX_GAME}_game.so")
 endif()
@@ -267,6 +269,9 @@ if(NX_GAME_LIBRARY)
         # The C++ runtime as DLLs (libc++.dll, libunwind.dll, next to the program), shared with it: the runtime throws
         # LongJmp, the recompiled code catches it. A map for tools/symbolize.py, like the program's.
         target_link_options(${NX_GAME}_game PRIVATE "-Wl,-Map,$<TARGET_FILE_DIR:${NX_GAME}_game>/${NX_GAME}_game.map")
+    elseif(APPLE)
+        target_compile_options(${NX_GAME}_game PRIVATE -fvisibility=hidden)
+        target_link_options(${NX_GAME}_game PRIVATE -Wl,-undefined,error)
     elseif(NOT WIN32)
         target_compile_options(${NX_GAME}_game PRIVATE -fvisibility=hidden)
         target_link_options(${NX_GAME}_game PRIVATE -Wl,-Bsymbolic -Wl,--no-undefined)
@@ -434,7 +439,7 @@ if(NX_GAME_LIBRARY)
     list(APPEND NX_RUNTIME_SOURCES runtime/src/launcher/launcher.cpp runtime/src/launcher/game_version.cpp
          runtime/src/launcher/updates.cpp runtime/src/launcher/workshop.cpp runtime/src/launcher/test_pad.cpp
          runtime/src/launcher/update_core.c runtime/src/launcher/update_crypto.c)
-    if(NOT WIN32)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND NX_RUNTIME_SOURCES runtime/src/launcher/update_appimage.c)  # (an AppImage updates itself)
     endif()
 endif()
@@ -463,13 +468,45 @@ if(ANDROID)
     # The glue's ANativeActivity_onCreate must be exported. 16 KB page alignment: Android 15+ devices with 16 KB pages.
     target_link_options(${NX_GAME} PRIVATE -u ANativeActivity_onCreate -Wl,-z,max-page-size=16384)
 elseif(APPLE)
-    # macOS: SDL3 (window, input, audio) and the Vulkan loader + MoltenVK from Homebrew
-    # (brew install sdl3 vulkan-headers vulkan-loader molten-vk shaderc).
-    find_package(SDL3 REQUIRED CONFIG)
-    find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS /opt/homebrew/include /usr/local/include)
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_mac.cpp runtime/src/memguard_mac.cpp)
+    # macOS (Apple silicon): SDL3 (window, input, audio) and the Vulkan loader + MoltenVK.
+    # NX_SDL_BUNDLED builds SDL3 statically from its release tarball (CI/portable package); OFF uses Homebrew SDL3.
+    find_package(Threads REQUIRED)
+    option(NX_SDL_BUNDLED "Build SDL3 from source and link it statically" OFF)
+    if(NX_SDL_BUNDLED)
+        include(FetchContent)
+        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+        set(SDL_STATIC ON CACHE BOOL "" FORCE)
+        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(SDL3
+            URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
+            URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+        FetchContent_MakeAvailable(SDL3)
+        if(NOT TARGET SDL3::SDL3)
+            add_library(SDL3::SDL3 ALIAS SDL3-static)
+        endif()
+    else()
+        find_package(SDL3 REQUIRED CONFIG)
+    endif()
+    # vk_gen.{h,cpp} require Vulkan headers matching tools/gen_vk.py (1.4.357).
+    if(DEFINED ENV{VULKAN_SDK})
+        set(NX_VULKAN_INCLUDE "$ENV{VULKAN_SDK}/include")
+    else()
+        include(FetchContent)
+        FetchContent_Declare(VulkanHeaders
+            GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+            GIT_TAG v1.4.357
+            GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(VulkanHeaders)
+        set(NX_VULKAN_INCLUDE "${vulkanheaders_SOURCE_DIR}/include")
+    endif()
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_mac.cpp runtime/src/platform_linux_input.cpp
+                   runtime/src/memguard_mac.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src third_party/imgui "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
-    target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} SDL3::SDL3)
+    target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden)
     # The executable loads near 0x1_0000_0000, below the guest ranges (0x40_0000_0000 and up). The game runs on its
     # own thread with a 64 MiB stack (platform_mac.cpp), so the main thread's stack size does not matter.

@@ -60,7 +60,7 @@
 #include "imgui.h"
 #include "launcher/update_core.h"
 #include "launcher/update_crypto.h"
-#if !defined(_WIN32)
+#if defined(__linux__)
 #include "launcher/update_appimage.h"
 #endif
 #include "overlay/option_rows.h"
@@ -77,14 +77,16 @@ namespace {
 namespace rows = overlay::rows;
 namespace ui = overlay::ui;
 
-#if defined(_WIN32)
-bool appimage() { return false; }
-#else
+#if defined(__linux__)
 bool appimage() { return appimage_path() != nullptr; }  // (only when $APPIMAGE is this program's own)
+#else
+bool appimage() { return false; }
 #endif
 const char* suffix() {
 #if defined(_WIN32)
     return "-Windows-x64.zip";
+#elif defined(__APPLE__)
+    return "-macOS-arm64.tar.gz";
 #else
     return appimage() ? "-Linux-x64.AppImage" : "-Linux-x64.tar.gz";
 #endif
@@ -185,10 +187,10 @@ bool allowed_url(const std::string& url) {
 std::string managed_by() {
     std::string m = env("SUPERWONDERS_MANAGED");
     if (!m.empty() && m != "0") return m;
-#if defined(_WIN32)
-    const fs::path dir = prog();
-#else
+#if defined(__linux__)
     const fs::path dir = appimage() ? u8(appimage_path()).parent_path() : prog();
+#else
+    const fs::path dir = prog();
 #endif
     const fs::path up = dir.parent_path();
     auto has = [](const char* d, const char* name) {
@@ -404,7 +406,7 @@ std::vector<std::string> read_journal() {
 // At start: finish or undo an install (post_update.c in Savage Wind).
 void tidy_at_start() {
     std::error_code ec;
-#if !defined(_WIN32)
+#if defined(__linux__)
     if (appimage() && appimage_has_old()) {  // (this is the new version, running: the old file goes)
         appimage_remove_old();
         log("update: the update to %s finished; removed the previous AppImage", NX_VERSION_STRING);
@@ -526,7 +528,7 @@ bool apply_now() {
         std::lock_guard lk(g.lock);
         rel = g.rel;
     }
-#if !defined(_WIN32)
+#if defined(__linux__)
     if (appimage()) {
         if (!allowed_url(rel.zip_url)) return fail("the release's file isn't on GitHub: " + std::string(rel.zip_url));
         std::error_code ec;
@@ -709,7 +711,7 @@ void worker(bool apply) {
     if (apply) restart = apply_now();
     if (restart) {
         // The new version's launcher (--config): it finishes the update and builds the game code if it needs to.
-#if !defined(_WIN32)
+#if defined(__linux__)
         if (appimage()) {
             UpdateProblem p{};
             appimage_relaunch(&p);  // (returns only if it couldn't)

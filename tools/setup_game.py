@@ -76,6 +76,10 @@ def system_font():
     if WIN:
         paths = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", f)
                  for f in ("arial.ttf", "segoeui.ttf")]
+    elif sys.platform == "darwin":
+        paths = ["/System/Library/Fonts/Supplemental/Arial.ttf",
+                 "/System/Library/Fonts/SFNS.ttf",
+                 "/Library/Fonts/Arial.ttf"]
     else:
         paths = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                  "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",

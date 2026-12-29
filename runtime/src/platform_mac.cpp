@@ -3,18 +3,19 @@
 //
 // Cocoa owns the main thread: main() starts the game (nx::boot) on its own thread and then runs the SDL event loop.
 // Anything that touches the window (creating it, its Metal view) is done there; the game's threads ask for it and
-// wait. Input is sampled on the main thread into a snapshot read_pad() copies.
+// wait. Input and player settings live in platform_linux_input.cpp (shared SDL3 host layer via platform_linux.h).
 //
-// Data: NX_DATA_ROOT or games/<game>'s pc_data_root ("private/<game>"): analysis/{main,sdk}.bin, extract/romfs, user/.
-// Settings: NX_<KEY> environment variables, as on Windows.
+// Data: NX_DATA_ROOT, portable <exe_dir>/data (when <exe_dir>/game-build exists), or
+// ~/Library/Application Support/SuperstarsRecomp. Settings: <data root>/pc-settings.ini and NX_<KEY> env vars.
 #include <dlfcn.h>
-#include <pthread.h>
-#include <cstdlib>
+#include <mach-o/dyld.h>
 #include <mach/thread_switch.h>
+#include <pthread.h>
 #include <pthread/qos.h>
 #include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -24,9 +25,11 @@
 #include <cerrno>
 #include <climits>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -44,8 +47,12 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "crash_recovery.h"
 #include "kernel.h"
+#include "nvn/nvn_vk.h"
+#include "overlay/overlay.h"
 #include "platform.h"
+#include "platform_linux.h"
 
 namespace nx {
 void boot();
@@ -80,16 +87,56 @@ void run_on_main(std::function<void()> fn) {
     cv.wait(lk, [&] { return done; });
 }
 
-SDL_Window* g_window = nullptr;
 SDL_MetalView g_view = nullptr;
 void* g_layer = nullptr;  // CAMetalLayer*
 std::atomic<bool> g_minimized{false};
 std::atomic<uint32_t> g_pixel_w{0}, g_pixel_h{0};
+std::vector<std::string> g_program_args;
 
-std::mutex g_pad_lock;
-PadState g_pad;
+std::string mac_self_exe() {
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    if (sz == 0) return {};
+    std::string buf(sz, '\0');
+    if (_NSGetExecutablePath(buf.data(), &sz) != 0) return {};
+    buf.resize(std::strlen(buf.c_str()));
+    char real[PATH_MAX];
+    if (realpath(buf.c_str(), real)) return std::string(real);
+    return buf;
+}
+
+std::mutex g_data_root_mutex;
+bool g_has_data_root_override = false;
+bool g_data_root_loaded = false;
+std::string g_data_root_value;
+
+std::string clean_mac_root(std::string s) {
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+
+bool mac_paths_same(const std::string& a, const std::string& b) {
+    const auto pa = u8path(clean_mac_root(a)).lexically_normal();
+    const auto pb = u8path(clean_mac_root(b)).lexically_normal();
+    std::error_code ec;
+    if (std::filesystem::exists(pa, ec) && std::filesystem::exists(pb, ec)) {
+        const bool eq = std::filesystem::equivalent(pa, pb, ec);
+        if (!ec) return eq;
+    }
+    return pa == pb;
+}
+
+std::filesystem::path mac_pointer_path() { return u8path(default_data_root()) / "data_root.txt"; }
 
 }  // namespace
+
+namespace linux_host {
+SDL_Window* g_window = nullptr;
+SDL_AudioStream* g_stream = nullptr;
+}  // namespace linux_host
+using linux_host::g_stream;
+using linux_host::g_window;
 
 // ---- memory ---------------------------------------------------------------------------------------------------
 
@@ -163,11 +210,16 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
 }
 
 void exit_thread() { pthread_exit(nullptr); }
-void exit_process(int code) { _exit(code); }
+void exit_process(int code) {
+    if (code == 0) nx::crash_recovery::on_clean_exit();
+    nx::nvn::flush_pipeline_cache();
+    _exit(code);
+}
 
 void sleep_ns(int64_t ns) {
     timespec ts{time_t(ns / 1000000000), long(ns % 1000000000)};
-    nanosleep(&ts, nullptr);
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+    }
 }
 
 // macOS sched_yield drops the caller to priority 0 for a while: measured 20-180 us per call on the M1, and Wonder's
@@ -185,10 +237,6 @@ void yield() {
         thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
 }
 bool wait_vblank() { return false; }
-bool fast_forward() { return false; }
-int fast_forward_speed() { return 4; }
-void set_fast_forward_config(int, int) {}
-bool paused() { return false; }
 void set_thread_name(const char* name) { pthread_setname_np(name); }  // Darwin: the calling thread only
 
 int64_t current_thread_id() {
@@ -234,16 +282,87 @@ bool make_dirs(const std::string& path) {
 
 void log_line(const char* line) { std::fprintf(stderr, "%s\n", line); }
 
-std::string default_data_root() { return nx::game::kInfo.pc_data_root; }
-
-std::string data_root() {
-    const char* r = std::getenv("NX_DATA_ROOT");
-    return r ? r : default_data_root();
+std::string default_data_root() {
+    static const std::string def = [] {
+        const std::string self = mac_self_exe();
+        const size_t slash = self.rfind('/');
+        const std::string dir = slash == std::string::npos ? std::string() : self.substr(0, slash);
+        std::error_code ec;
+        if (!dir.empty() && std::filesystem::is_directory(dir + "/game-build", ec)) return dir + "/data";
+        if (const char* home = std::getenv("HOME"); home && *home)
+            return std::string(home) + "/Library/Application Support/SuperstarsRecomp";
+        return std::string(nx::game::kInfo.pc_data_root);
+    }();
+    return def;
 }
 
-bool set_data_root(const std::string&) { return false; }
+// Where the player's data lives (saves, settings, the game set up from their files), first found:
+//   1. In-process override from set_data_root()
+//   2. NX_DATA_ROOT
+//   3. <default_data_root()>/data_root.txt (saved custom output folder)
+//   4. default_data_root()
+std::string data_root() {
+    std::lock_guard lk(g_data_root_mutex);
+    if (g_has_data_root_override) return g_data_root_value;
+    if (const char* r = std::getenv("NX_DATA_ROOT"); r && *r) return std::string(r);
+    if (!g_data_root_loaded) {
+        g_data_root_loaded = true;
+        std::ifstream f(mac_pointer_path());
+        std::string line;
+        if (std::getline(f, line)) {
+            line = clean_mac_root(std::move(line));
+            if (!line.empty()) {
+                std::error_code ec;
+                const auto p = u8path(line);
+                if (std::filesystem::is_directory(p, ec) || (std::filesystem::create_directories(p, ec) && !ec)) {
+                    g_data_root_value = std::move(line);
+                    return g_data_root_value;
+                }
+            }
+        }
+        g_data_root_value.clear();
+    }
+    if (!g_data_root_value.empty()) return g_data_root_value;
+    return default_data_root();
+}
 
-void reload_pc_settings() {}
+bool set_data_root(const std::string& path) {
+    const std::string cleaned = clean_mac_root(path);
+    const std::string def = default_data_root();
+    const std::filesystem::path ptr = mac_pointer_path();
+    std::error_code ec;
+    if (cleaned.empty() || mac_paths_same(cleaned, def)) {
+        std::filesystem::remove(ptr, ec);
+        std::lock_guard lk(g_data_root_mutex);
+        g_has_data_root_override = true;
+        g_data_root_loaded = true;
+        g_data_root_value = def;
+        return true;
+    }
+    const auto target = u8path(cleaned);
+    if (!std::filesystem::is_directory(target, ec) && (!std::filesystem::create_directories(target, ec) || ec))
+        return false;
+    std::filesystem::create_directories(ptr.parent_path(), ec);
+    const auto tmp = u8path(ptr.string() + ".tmp");
+    {
+        std::ofstream f(tmp, std::ios::trunc);
+        if (!f) return false;
+        f << cleaned << '\n';
+        if (!f.flush()) return false;
+    }
+    std::filesystem::rename(tmp, ptr, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    std::lock_guard lk(g_data_root_mutex);
+    g_has_data_root_override = true;
+    g_data_root_loaded = true;
+    g_data_root_value = cleaned;
+    return true;
+}
+
+void reload_pc_settings() { linux_host::reload_player_settings(); }
 
 std::string setting(const std::string& key) {
     std::string env = "NX_";
@@ -263,6 +382,8 @@ void* create_window() {
     run_on_main([] {
         if (g_window) return;
         int w = 1280, h = 720;
+        bool full = false;
+        linux_host::initial_window(w, h, full);
         std::string r = setting("resolution");
         if (!r.empty()) std::sscanf(r.c_str(), "%dx%d", &w, &h);
         g_window = SDL_CreateWindow(nx::game::kInfo.title, w, h,
@@ -273,6 +394,7 @@ void* create_window() {
             return;
         }
         if (!headless()) SDL_RaiseWindow(g_window);  // without an app bundle it does not come to the front
+        if (setting("fullscreen").empty() ? full : setting("fullscreen") != "0") SDL_SetWindowFullscreen(g_window, true);
         g_view = SDL_Metal_CreateView(g_window);
         g_layer = SDL_Metal_GetLayer(g_view);
         int pw = 0, ph = 0;
@@ -287,96 +409,27 @@ uint64_t window_generation() { return 1; }
 bool window_minimized() { return g_minimized; }
 
 void shader_compile_progress(uint64_t, uint64_t, bool) {}
-void overlay_game_interval(int) {}
-void overlay_game_speed(double) {}
-void overlay_presented(uint64_t) {}
+void overlay_game_interval(int interval) { overlay::game_interval(interval); }
+void overlay_game_speed(double percent) { overlay::game_speed(percent); }
+void overlay_presented(uint64_t now_ns) { overlay::presented(now_ns); }
 
 void window_size(uint32_t& w, uint32_t& h) {
-    w = g_pixel_w;
-    h = g_pixel_h;
+    if (g_window) {
+        w = g_pixel_w;
+        h = g_pixel_h;
+        return;
+    }
+    int width = 1280, height = 720;
+    bool fullscreen = false;
+    linux_host::initial_window(width, height, fullscreen);
+    const std::string resolution = setting("resolution");
+    if (!resolution.empty()) std::sscanf(resolution.c_str(), "%dx%d", &width, &height);
+    w = uint32_t(std::max(0, width));
+    h = uint32_t(std::max(0, height));
 }
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
-
-// ---- input: first SDL gamepad + keyboard (sampled on the main thread) -----------------------------------------
-
-static void sample_input() {
-    PadState p;
-    static SDL_Gamepad* pad = nullptr;
-    if (!pad) {
-        int n = 0;
-        SDL_JoystickID* ids = SDL_GetGamepads(&n);
-        if (ids && n > 0) pad = SDL_OpenGamepad(ids[0]);
-        SDL_free(ids);
-    }
-    if (pad && !SDL_GamepadConnected(pad)) {
-        SDL_CloseGamepad(pad);
-        pad = nullptr;
-    }
-    if (pad) {
-        // SDL names buttons by position (south/east/...); Nintendo's A is the east button, B the south one.
-        struct Map {
-            SDL_GamepadButton b;
-            uint64_t bit;
-        };
-        static const Map map[] = {
-            {SDL_GAMEPAD_BUTTON_EAST, kA},           {SDL_GAMEPAD_BUTTON_SOUTH, kB},
-            {SDL_GAMEPAD_BUTTON_NORTH, kX},          {SDL_GAMEPAD_BUTTON_WEST, kY},
-            {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kL},  {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kR},
-            {SDL_GAMEPAD_BUTTON_START, kPlus},       {SDL_GAMEPAD_BUTTON_BACK, kMinus},
-            {SDL_GAMEPAD_BUTTON_LEFT_STICK, kStickL}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kStickR},
-            {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kLeft},   {SDL_GAMEPAD_BUTTON_DPAD_UP, kUp},
-            {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kRight}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kDown},
-        };
-        for (const Map& m : map)
-            if (SDL_GetGamepadButton(pad, m.b)) p.buttons |= m.bit;
-        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000) p.buttons |= kZL;
-        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000) p.buttons |= kZR;
-        auto axis = [&](SDL_GamepadAxis a, bool invert) {
-            int v = SDL_GetGamepadAxis(pad, a);
-            if (v > -7849 && v < 7849) return 0;
-            v = std::clamp(v, -kStickMax, kStickMax);
-            return invert ? -v : v;
-        };
-        p.lx = axis(SDL_GAMEPAD_AXIS_LEFTX, false);
-        p.ly = axis(SDL_GAMEPAD_AXIS_LEFTY, true);  // SDL: down is positive; Horizon: up is positive
-        p.rx = axis(SDL_GAMEPAD_AXIS_RIGHTX, false);
-        p.ry = axis(SDL_GAMEPAD_AXIS_RIGHTY, true);
-    }
-    // Keyboard: WASD / arrows move, Space A, Shift B (run), J X, K Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -.
-    if (g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS)) {
-        const bool* k = SDL_GetKeyboardState(nullptr);
-        if (k[SDL_SCANCODE_A] || k[SDL_SCANCODE_LEFT]) p.lx = -kStickMax, p.buttons |= kLeft;
-        if (k[SDL_SCANCODE_D] || k[SDL_SCANCODE_RIGHT]) p.lx = kStickMax, p.buttons |= kRight;
-        if (k[SDL_SCANCODE_W] || k[SDL_SCANCODE_UP]) p.ly = kStickMax, p.buttons |= kUp;
-        if (k[SDL_SCANCODE_S] || k[SDL_SCANCODE_DOWN]) p.ly = -kStickMax, p.buttons |= kDown;
-        if (k[SDL_SCANCODE_SPACE]) p.buttons |= kA;
-        if (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT]) p.buttons |= kB;
-        if (k[SDL_SCANCODE_J]) p.buttons |= kX;
-        if (k[SDL_SCANCODE_K]) p.buttons |= kY;
-        if (k[SDL_SCANCODE_Q]) p.buttons |= kL;
-        if (k[SDL_SCANCODE_E]) p.buttons |= kR;
-        if (k[SDL_SCANCODE_Z]) p.buttons |= kZL;
-        if (k[SDL_SCANCODE_C]) p.buttons |= kZR;
-        if (k[SDL_SCANCODE_RETURN]) p.buttons |= kPlus;
-        if (k[SDL_SCANCODE_ESCAPE]) p.buttons |= kMinus;
-    }
-    std::lock_guard lk(g_pad_lock);
-    g_pad = p;
-}
-
-void rumble(float, float) {}  // not yet on this platform
-
-void read_pad(PadState& p) {
-    std::lock_guard lk(g_pad_lock);
-    p.buttons |= g_pad.buttons;
-    if (g_pad.lx) p.lx = g_pad.lx;
-    if (g_pad.ly) p.ly = g_pad.ly;
-    if (g_pad.rx) p.rx = g_pad.rx;
-    if (g_pad.ry) p.ry = g_pad.ry;
-    input_script(p);
-}
 
 // ---- audio: SDL3 stream, s16 stereo 48 kHz, fed from the queue of submitted buffers ----------------------------
 
@@ -387,7 +440,6 @@ struct Pending {
     void* ctx;
 };
 AudioDone g_done = nullptr;
-SDL_AudioStream* g_stream = nullptr;
 std::mutex g_audio;
 std::deque<Pending> g_pending;
 
@@ -456,11 +508,15 @@ void audio_pause(bool paused) {
 
 void* vulkan_get_instance_proc_addr() {
     static void* gipa = [] {
-        if (!SDL_Vulkan_LoadLibrary(nullptr)) {
-            log_line(SDL_GetError());
-            return static_cast<void*>(nullptr);
-        }
-        return reinterpret_cast<void*>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+        void* p = nullptr;
+        run_on_main([&] {
+            if (!SDL_Vulkan_LoadLibrary(nullptr)) {
+                log_line(SDL_GetError());
+                return;
+            }
+            p = reinterpret_cast<void*>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+        });
+        return p;
     }();
     return gipa;
 }
@@ -479,6 +535,124 @@ int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface
     return r;
 }
 
+// ---- the launcher's helpers (platform.h) ----------------------------------------------------------------------
+
+void pick_folder(const std::string& title, const std::string& start, std::function<void(std::string)> done) {
+    auto* cb = new std::function<void(std::string)>(std::move(done));
+    run_on_main([cb, title, start] {
+        SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, linux_host::g_window);
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str());
+        if (!start.empty()) SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, start.c_str());
+        SDL_ShowFileDialogWithProperties(
+            SDL_FILEDIALOG_OPENFOLDER,
+            [](void* user, const char* const* list, int) {
+                auto* f = static_cast<std::function<void(std::string)>*>(user);
+                (*f)(list && list[0] ? std::string(list[0]) : std::string());
+                delete f;
+            },
+            cb, props);
+        SDL_DestroyProperties(props);
+    });
+}
+
+void pick_file(const std::string& title, const std::string& filter_name, const std::string& filter_spec,
+               const std::string& start, std::function<void(std::string)> done) {
+    struct Ctx {
+        std::function<void(std::string)> cb;
+        std::string name, spec, start;
+    };
+    auto* ctx = new Ctx{std::move(done), filter_name, filter_spec, start};
+    run_on_main([ctx, title] {
+        std::string sdl_spec = ctx->spec;
+        std::string cleaned;
+        for (size_t i = 0; i < sdl_spec.size(); ++i) {
+            if (sdl_spec[i] == '*' && i + 1 < sdl_spec.size() && sdl_spec[i + 1] == '.') {
+                ++i;
+                continue;
+            }
+            cleaned.push_back(sdl_spec[i]);
+        }
+        ctx->spec = cleaned;
+        const SDL_DialogFileFilter filters[] = {{ctx->name.c_str(), ctx->spec.c_str()}};
+        SDL_ShowOpenFileDialog(
+            [](void* user, const char* const* list, int) {
+                auto* c = static_cast<Ctx*>(user);
+                c->cb(list && list[0] ? std::string(list[0]) : std::string());
+                delete c;
+            },
+            ctx, linux_host::g_window, ctx->spec.empty() ? nullptr : filters, ctx->spec.empty() ? 0 : 1,
+            ctx->start.empty() ? nullptr : ctx->start.c_str(), false);
+    });
+}
+
+void pick_image(const std::function<void(std::string)>& done) {
+    auto* cb = new std::function<void(std::string)>(done);
+    run_on_main([cb] {
+        static const SDL_DialogFileFilter filters[] = {{"Images", "jpg;jpeg;png"}};
+        SDL_ShowOpenFileDialog(
+            [](void* user, const char* const* list, int) {
+                auto* f = static_cast<std::function<void(std::string)>*>(user);
+                (*f)(list && list[0] ? std::string(list[0]) : std::string());
+                delete f;
+            },
+            cb, linux_host::g_window, filters, 1, nullptr, false);
+    });
+}
+
+void open_folder(const std::string& path) {
+    if (path.rfind("http", 0) == 0) {  // (a web page)
+        SDL_OpenURL(path.c_str());
+        return;
+    }
+    make_dirs(path);
+    SDL_OpenURL(("file://" + path).c_str());
+}
+
+void reveal_file(const std::string& path) {
+    if (path.empty()) return;
+    std::error_code ec;
+    const auto p = u8path(path);
+    const auto dir = std::filesystem::is_directory(p, ec) ? p : p.parent_path();
+    if (!dir.empty()) open_folder(dir.string());
+}
+
+std::vector<std::string> program_args() { return g_program_args; }
+
+bool upgrade_button_font(const std::string& out_path) {
+    const std::string self = mac_self_exe();
+    if (self.empty()) return false;
+    const auto exe_dir = std::filesystem::path(self).parent_path();
+    std::error_code ec;
+    const auto script = exe_dir / "game-build" / "tools" / "fonts" / "make_button_font.py";
+    if (!std::filesystem::is_regular_file(script, ec)) return false;
+    const auto bundled_py = exe_dir / "game-build" / "python" / "bin" / "python3";
+    const std::string py = std::filesystem::is_regular_file(bundled_py, ec) ? bundled_py.string() : std::string("python3");
+    std::string base;
+    for (const char* cand : {"/System/Library/Fonts/Supplemental/Arial.ttf",
+                             "/System/Library/Fonts/SFNS.ttf",
+                             "/Library/Fonts/Arial.ttf"}) {
+        if (std::filesystem::is_regular_file(cand, ec)) {
+            base = cand;
+            break;
+        }
+    }
+    if (base.empty()) return false;
+    const pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        const std::string script_s = script.string();
+        char* const argv[] = {const_cast<char*>(py.c_str()), const_cast<char*>(script_s.c_str()),
+                              const_cast<char*>("--base"), const_cast<char*>(base.c_str()),
+                              const_cast<char*>("--out"), const_cast<char*>(out_path.c_str()), nullptr};
+        execvp(py.c_str(), argv);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 }  // namespace nx::plat
 
 // ---- crash handler and entry ----------------------------------------------------------------------------------
@@ -489,7 +663,11 @@ void crash_handler(int sig, siginfo_t* info, void* uc) {
     if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // write_watch.cpp
     const auto* m = static_cast<ucontext_t*>(uc)->uc_mcontext;
     Dl_info d{};
+#if defined(__aarch64__)
     uint64_t pc = m->__ss.__pc;
+#else
+    uint64_t pc = m->__ss.__rip;
+#endif
     dladdr(reinterpret_cast<void*>(pc), &d);
     nx::log("CRASH: signal %d at %s+%llx, data address %llx", sig, d.dli_fname ? d.dli_fname : "?",
             (unsigned long long)(pc - uint64_t(d.dli_fbase)), (unsigned long long)uint64_t(info->si_addr));
@@ -513,7 +691,11 @@ void game_thread() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    nx::plat::g_program_args.clear();
+    for (int i = 1; i < argc; ++i)
+        if (argv[i]) nx::plat::g_program_args.emplace_back(argv[i]);
+
     struct sigaction sa{};
     sa.sa_sigaction = crash_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
@@ -526,8 +708,12 @@ int main() {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+    nx::log("platform: macOS, SDL video driver %s", SDL_GetCurrentVideoDriver());
 
+    nx::plat::make_dirs(nx::plat::data_root());
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine
+    nx::plat::linux_host::load_player_settings();
+    nx::plat::linux_host::sample_input();
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps Cocoa's
     // event loop.
@@ -535,6 +721,11 @@ int main() {
 
     using namespace nx::plat;
     for (;;) {
+        if (g_window) {
+            const bool wanted = nx::overlay::enabled() && nx::overlay::wants_mouse();
+            if (wanted && !SDL_TextInputActive(g_window)) SDL_StartTextInput(g_window);
+            else if (!wanted && SDL_TextInputActive(g_window)) SDL_StopTextInput(g_window);
+        }
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
@@ -549,14 +740,17 @@ int main() {
             case SDL_EVENT_WINDOW_SHOWN:
                 g_minimized = false;
                 break;
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                linux_host::set_window_focused(true);
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                linux_host::set_window_focused(false);
+                break;
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
                 g_pixel_w = uint32_t(e.window.data1), g_pixel_h = uint32_t(e.window.data2);
                 break;
-            case SDL_EVENT_KEY_DOWN:
-                if (e.key.scancode == SDL_SCANCODE_F11 && g_window)
-                    SDL_SetWindowFullscreen(g_window, !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN));
-                break;
             default:
+                linux_host::handle_event(e);
                 break;
             }
         }
@@ -566,7 +760,8 @@ int main() {
             work.swap(g_main_work);
         }
         for (auto& fn : work) fn();
-        sample_input();
+        linux_host::run_posted();
+        linux_host::sample_input();
         SDL_Delay(2);
     }
 }

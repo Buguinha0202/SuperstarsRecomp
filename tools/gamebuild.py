@@ -15,6 +15,7 @@ import concurrent.futures
 import glob
 import hashlib
 import os
+import platform
 import re
 import shutil
 import struct
@@ -26,8 +27,40 @@ GAME = "mps"
 APP_NAME = "Mario Party Superstars Recomp"
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIN = os.name == "nt"
-LIB = f"{GAME}_game.dll" if WIN else f"lib{GAME}_game.so"
-NRO_LIB = f"{GAME}_nros.dll" if WIN else f"lib{GAME}_nros.so"
+MAC = sys.platform == "darwin"
+WARN = ["-Wno-unused-label", "-Wno-unused-value", "-Wno-parentheses-equality", "-Wno-unused-variable",
+        "-Wno-unused-but-set-variable", "-Wno-constant-logical-operand", "-Wno-unused-function"]
+
+
+def platform_lib_names(win, mac, game=GAME):
+    if win:
+        return f"{game}_game.dll", f"{game}_nros.dll", ".dll"
+    if mac:
+        return f"lib{game}_game.dylib", f"lib{game}_nros.dylib", ".dylib"
+    return f"lib{game}_game.so", f"lib{game}_nros.so", ".so"
+
+
+def platform_build_flags(win, mac, machine=""):
+    if win:
+        return (
+            ["-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v2", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"],
+            ["-shared"],
+        )
+    if mac:
+        m = (machine or platform.machine()).lower()
+        arch = ["-march=armv8.2-a+crypto"] if m in ("arm64", "aarch64") else ["-march=x86-64-v2"]
+        return (
+            ["-DNDEBUG", "-std=c++20", *WARN, *arch, "-fPIC", "-fvisibility=hidden", "-fno-strict-aliasing"],
+            ["-dynamiclib", "-Wl,-undefined,error"],
+        )
+    return (
+        ["-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v2", "-fPIC", "-fvisibility=hidden",
+         "-fno-semantic-interposition"],
+        ["-shared", "-Wl,-Bsymbolic", "-Wl,--no-undefined"],
+    )
+
+
+LIB, NRO_LIB, LIB_EXT = platform_lib_names(WIN, MAC, GAME)
 MODULES = (
     ("main", "0x4000000000"),
     ("subsdk0", "0x4002000000"),
@@ -46,15 +79,7 @@ ROMFS_HSBD01_BUILD_IDS = {
     "B401EC730990FE1907D7D2F64B731E723E4940B1": ("1.1.0", 110),
     "489289761BB3174E88B6B617B98C206B0192EB1C": ("1.1.1", 111),
 }
-WARN = ["-Wno-unused-label", "-Wno-unused-value", "-Wno-parentheses-equality", "-Wno-unused-variable",
-        "-Wno-unused-but-set-variable", "-Wno-constant-logical-operand", "-Wno-unused-function"]
-if WIN:
-    BASE_CXXFLAGS = ["-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v2", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"]
-    LDFLAGS = ["-shared"]
-else:
-    BASE_CXXFLAGS = ["-DNDEBUG", "-std=gnu++20", *WARN, "-march=x86-64-v2", "-fPIC", "-fvisibility=hidden",
-                     "-fno-semantic-interposition"]
-    LDFLAGS = ["-shared", "-Wl,-Bsymbolic", "-Wl,--no-undefined"]
+BASE_CXXFLAGS, LDFLAGS = platform_build_flags(WIN, MAC, platform.machine())
 OPT_MAIN = ["-O2", "-fno-slp-vectorize", "-fno-vectorize"]
 OPT_O1 = ["-O1"]
 OPT_O0 = ["-O0"]
@@ -246,6 +271,8 @@ def default_data_root():
     if r:
         return r
     if WIN and os.path.isfile(os.path.join(os.path.dirname(HERE), f"{GAME}.exe")):
+        return os.path.join(os.path.dirname(HERE), "data")
+    if not WIN and os.path.isfile(os.path.join(os.path.dirname(HERE), GAME)):
         return os.path.join(os.path.dirname(HERE), "data")
     raise SystemExit("error: no data root: pass --data-root (or set NX_DATA_ROOT)")
 
@@ -574,7 +601,7 @@ def prepare_nro_batches(nro_paths):
         batches.append((NRO_LIB, "nros", core))
     for i in range(0, len(minigames), NRO_BATCH_SIZE):
         idx = i // NRO_BATCH_SIZE + 1
-        dll = f"{GAME}_minigames_{idx}.dll" if WIN else f"lib{GAME}_minigames_{idx}.so"
+        dll = f"{GAME}_minigames_{idx}.dll" if WIN else f"lib{GAME}_minigames_{idx}{LIB_EXT}"
         batches.append((dll, f"minigames_{idx}", minigames[i:i + NRO_BATCH_SIZE]))
     all_items = [(stem, p) for _, _, items in batches for stem, p, _ in items]
     return batches, all_items
@@ -677,8 +704,9 @@ def compile_and_link_all(kit, batches, gen, obj, game_dir, work, jobs, done_befo
 def build(a):
     kit = Kit()
     if not kit.cxx:
+        hint = "run `xcode-select --install` in Terminal to install Apple Command Line Tools" if MAC else f"install LLVM or include game-build/toolchain in {APP_NAME}"
         raise SystemExit(
-            f"error: no C++ compiler (clang++) found: install LLVM or include game-build/toolchain in {APP_NAME}"
+            f"error: no C++ compiler (clang++) found: {hint}"
         )
     exefs = os.path.abspath(a.exefs)
     romfs = os.path.abspath(a.romfs) if getattr(a, "romfs", None) else None

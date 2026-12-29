@@ -24,7 +24,13 @@ extern const nx::ModuleInfo nx_module_sdk;
 #elif defined(_WIN32)
 #include <windows.h>
 #else
+#include <climits>
+#include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -61,6 +67,17 @@ std::string program_dir() {
     std::string s(size_t(len), '\0');
     WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), len, nullptr, nullptr);
     return s.empty() ? "." : s;
+#elif defined(__APPLE__)
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    if (sz == 0) return ".";
+    std::string buf(sz, '\0');
+    if (_NSGetExecutablePath(buf.data(), &sz) != 0) return ".";
+    buf.resize(std::strlen(buf.c_str()));
+    char real[PATH_MAX];
+    const std::string s = realpath(buf.c_str(), real) ? std::string(real) : buf;
+    const size_t slash = s.find_last_of('/');
+    return slash == std::string::npos ? "." : s.substr(0, slash);
 #else
     char buf[4096];
     ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);

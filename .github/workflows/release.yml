@@ -1,4 +1,4 @@
-name: Build Releases (Windows & Linux / Steam Deck)
+name: Build Releases (Windows, Linux / Steam Deck & macOS Apple Silicon)
 
 on:
   push:
@@ -179,7 +179,7 @@ jobs:
             $body = "### Release Notes`n- Maintenance and stability updates for **v$ver**."
           }
           $notes = @'
-          ## SuperstarsRecomp v__VER__ (Windows x64 & Linux / Steam Deck)
+          ## SuperstarsRecomp v__VER__ (Windows x64, Linux / Steam Deck & macOS arm64 Beta)
 
           Native PC static recompilation of **Mario Party Superstars** (v1.0.0 / v1.1.0 / v1.1.1) powered by a Vulkan NVN backend, with built-in HD launcher, Online Lobby & Relay multiplayer, and full **RecompLauncher** support.
 
@@ -318,6 +318,121 @@ jobs:
             gh release upload "$TAG" "$APPIMAGE" "$TARGZ" --clobber
           else
             ARGS=(release create "$TAG" "$APPIMAGE" "$TARGZ" --title "SuperstarsRecomp v${VER}")
+            if [ "${{ steps.ver.outputs.prerelease }}" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh "${ARGS[@]}"
+          fi
+
+  macos-arm64:
+    runs-on: macos-14
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      RYUBING_REV: 'a82350bb77'
+      NSTOOL_TAG: 'v1.9.2'
+      PBS_TAG: '20261026'
+      PBS_PY: 'cpython-3.12.16+20261026-aarch64-apple-darwin-install_only.tar.gz'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            V="${TAG#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            V="${{ inputs.version }}"
+            V="${V#v}"
+            TAG="v$V"
+          else
+            V="$(tr -d '\r\n' < VERSION)"
+            TAG="v$V"
+          fi
+          PRE="false"
+          if [[ "$V" =~ -(alpha|beta|rc) ]]; then PRE="true"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+          echo "Building macOS arm64 version=$V tag=$TAG prerelease=$PRE"
+
+      - name: Install macOS build dependencies (Homebrew)
+        shell: bash
+        run: |
+          brew install cmake ninja molten-vk vulkan-loader glslang
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download Ryubing, build nstool, and fetch relocatable CPython
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/deps private/third_party/ryubing /tmp/py_bundle
+          curl -fsSL --retry 3 --retry-delay 5 -o /tmp/deps/ryubing.tar.gz \
+            "https://codeberg.org/Software_arch/Ryubing/archive/${RYUBING_REV}.tar.gz"
+          tar -xzf /tmp/deps/ryubing.tar.gz -C private/third_party/ryubing --strip-components=1
+
+          if git clone --recursive --depth 1 --branch "${NSTOOL_TAG}" https://github.com/jakcron/nstool.git /tmp/deps/nstool-src; then
+            make -C /tmp/deps/nstool-src -j"$(sysctl -n hw.ncpu)" || echo "warning: nstool build failed; continuing without bundled nstool"
+            if [ -f /tmp/deps/nstool-src/nstool ]; then
+              cp /tmp/deps/nstool-src/nstool /tmp/deps/nstool
+              chmod +x /tmp/deps/nstool
+            fi
+          fi
+
+          curl -fsSL --retry 3 -o /tmp/deps/python.tar.gz \
+            "https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/${PBS_PY}"
+          tar -xzf /tmp/deps/python.tar.gz -C /tmp/py_bundle --strip-components=1
+          PYTHONDONTWRITEBYTECODE=1 /tmp/py_bundle/bin/python3 -m pip install -q --no-warn-script-location --no-compile \
+            capstone==5.0.9 lz4==4.4.5 zstandard==0.25.0 fonttools==4.68.0
+          rm -rf /tmp/py_bundle/lib/python3.12/test /tmp/py_bundle/lib/python3.12/idlelib /tmp/py_bundle/lib/python3.12/tkinter /tmp/py_bundle/share
+
+      - name: Publish self-contained osx-arm64 spirv_harness translator
+        shell: bash
+        run: |
+          dotnet publish tools/maxwell/spirv_harness/SpirvHarness.csproj \
+            -c Release -r osx-arm64 --self-contained true \
+            -p:DebugType=None -p:DebugSymbols=false \
+            -o /tmp/mps_translator
+
+      - name: Build macOS Apple Silicon (arm64) release archive
+        shell: bash
+        env:
+          TRANSLATOR: /tmp/mps_translator
+          NSTOOL: /tmp/deps/nstool
+          PYTHON_BUNDLE: /tmp/py_bundle
+          VERSION: ${{ steps.ver.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          chmod +x tools/macos/package.sh
+          bash tools/macos/package.sh
+
+      - name: Upload macOS workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SuperstarsRecomp-v${{ steps.ver.outputs.version }}-macOS-arm64
+          path: build/dist/SuperstarsRecomp-v${{ steps.ver.outputs.version }}-macOS-arm64.tar.gz
+
+      - name: Attach macOS arm64 asset to GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}"
+          VER="${{ steps.ver.outputs.version }}"
+          TARGZ="build/dist/SuperstarsRecomp-v${VER}-macOS-arm64.tar.gz"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$TARGZ" --clobber
+          else
+            ARGS=(release create "$TAG" "$TARGZ" --title "SuperstarsRecomp v${VER}")
             if [ "${{ steps.ver.outputs.prerelease }}" = "true" ]; then
               ARGS+=(--prerelease)
             fi

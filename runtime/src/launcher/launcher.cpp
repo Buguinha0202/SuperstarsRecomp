@@ -20,6 +20,10 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <climits>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -61,7 +65,18 @@ bool file(const fs::path& p) {
     std::error_code ec;
     return fs::is_regular_file(p, ec);
 }
-#if !defined(_WIN32)
+#if defined(__APPLE__)
+fs::path self_exe_path() {
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    if (sz == 0) return {};
+    std::string buf(sz, '\0');
+    if (_NSGetExecutablePath(buf.data(), &sz) != 0) return {};
+    buf.resize(std::strlen(buf.c_str()));
+    char real[PATH_MAX];
+    return fs::path(realpath(buf.c_str(), real) ? std::string(real) : buf);
+}
+#elif !defined(_WIN32)
 fs::path self_exe_path() {
     std::error_code ec;
     fs::path p = fs::read_symlink("/proc/self/exe", ec);

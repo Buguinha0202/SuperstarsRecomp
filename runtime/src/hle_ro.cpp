@@ -12,7 +12,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #elif defined(__linux__) || defined(__APPLE__)
+#include <climits>
 #include <dlfcn.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #if defined(__linux__)
 #include <unistd.h>
 #endif
@@ -155,6 +159,29 @@ void ensure_nro_lib() {
         if (slash != std::string::npos) dir.resize(slash + 1);
         if (!dir.empty()) search_dirs.push_back(std::move(dir));
     }
+#elif defined(__APPLE__)
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    if (sz > 0) {
+        std::string buf(sz, '\0');
+        if (_NSGetExecutablePath(buf.data(), &sz) == 0) {
+            buf.resize(std::strlen(buf.c_str()));
+            char real[PATH_MAX];
+            std::string dir = realpath(buf.c_str(), real) ? std::string(real) : buf;
+            const size_t slash = dir.find_last_of('/');
+            if (slash != std::string::npos) dir.resize(slash + 1);
+            if (!dir.empty()) search_dirs.push_back(std::move(dir));
+        }
+    }
+#endif
+#if defined(__APPLE__)
+    constexpr const char* kNroExt = ".dylib";
+    constexpr const char* kNroLib1 = "libmps_nros.dylib";
+    constexpr const char* kNroLib2 = "mps_nros.dylib";
+#else
+    constexpr const char* kNroExt = ".so";
+    constexpr const char* kNroLib1 = "libmps_nros.so";
+    constexpr const char* kNroLib2 = "mps_nros.so";
 #endif
     auto is_regular = [](const std::string& p) {
         std::error_code ec;
@@ -164,8 +191,8 @@ void ensure_nro_lib() {
         load_nro_so(env, &host);
     } else {
         for (const std::string& dir : search_dirs) {
-            const std::string p1 = dir + "libmps_nros.so";
-            const std::string p2 = dir + "mps_nros.so";
+            const std::string p1 = dir + kNroLib1;
+            const std::string p2 = dir + kNroLib2;
             if (is_regular(p1)) {
                 load_nro_so(p1, &host);
                 break;
@@ -185,7 +212,7 @@ void ensure_nro_lib() {
             if (!e.is_regular_file(ec)) continue;
             const std::string fn = e.path().filename().string();
             if ((fn.rfind("libmps_minigames", 0) == 0 || fn.rfind("mps_minigames", 0) == 0) &&
-                e.path().extension() == ".so") {
+                e.path().extension() == kNroExt) {
                 if (std::find(loaded_names.begin(), loaded_names.end(), fn) == loaded_names.end()) {
                     loaded_names.push_back(fn);
                     extras.push_back(e.path().string());
