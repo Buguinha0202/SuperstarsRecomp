@@ -15,6 +15,7 @@
 
 #include <nx/game.h>
 
+#include "fast_forward_logic.h"
 #include "kernel_state.h"
 #include "platform.h"
 
@@ -133,7 +134,8 @@ static bool block(std::unique_lock<std::recursive_mutex>& lk, KThread* self, int
         self->cv.wait(lk, [&] { return self->wake; });
         return true;
     }
-    auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout_ns);
+    const int64_t scaled = nx::ff::scale_timeout_ns(timeout_ns, plat::fast_forward(), plat::fast_forward_speed());
+    auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(scaled);
     return self->cv.wait_until(lk, until, [&] { return self->wake; });
 }
 
@@ -366,7 +368,8 @@ static uint32_t svc_wait_synchronization(CPU& c, uint64_t handles, int32_t count
             if (objs[i]->signaled()) return i;
         return -1;
     };
-    auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout < 0 ? 0 : timeout);
+    const int64_t scaled = timeout < 0 ? 0 : nx::ff::scale_timeout_ns(timeout, plat::fast_forward(), plat::fast_forward_speed());
+    auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(scaled);
     KThread* self = t_self;
     self->wait_handles.clear();
     for (int i = 0; i < count; i++) self->wait_handles.push_back(ld<uint32_t>(handles + 4 * i));
@@ -607,7 +610,7 @@ void svc(CPU& c, uint32_t imm, uint64_t pc) {
         case 0x0B: {  // SleepThread(ns)
             int64_t ns = int64_t(c.x[0]);
             if (ns > 0) {
-                plat::sleep_ns(ns);
+                plat::sleep_ns(nx::ff::scale_timeout_ns(ns, plat::fast_forward(), plat::fast_forward_speed()));
                 return;
             }
             // Yield (0, -1, -2). On the Switch a thread yielding in a loop only takes time nobody else wants; here

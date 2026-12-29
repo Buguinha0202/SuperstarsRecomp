@@ -33,6 +33,17 @@ int main() {
     assert(clamp_speed(4) == 4);
     assert(clamp_speed(10) == 4);
 
+    // Timeout / sleep scaling.
+    using nx::ff::scale_timeout_ns;
+    assert(scale_timeout_ns(16'000'000, false, 4) == 16'000'000);
+    assert(scale_timeout_ns(16'000'000, true, 2) == 8'000'000);
+    assert(scale_timeout_ns(15'000'000, true, 3) == 5'000'000);
+    assert(scale_timeout_ns(16'000'000, true, 4) == 4'000'000);
+    assert(scale_timeout_ns(0, true, 4) == 0);
+    assert(scale_timeout_ns(-1, true, 4) == -1);
+    assert(scale_timeout_ns(1, true, 4) == 1);
+    std::puts("[PASS] scale_timeout_ns");
+
     // 4x at 240/180/120/90 guest FPS must never drop below ~58 FPS.
     const double fps_4x_240 = simulate_display_fps(4, 4'166'667ull);
     const double fps_4x_180 = simulate_display_fps(4, 5'555'556ull);

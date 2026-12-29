@@ -11,6 +11,11 @@ inline int clamp_speed(int speed) {
     return 4;
 }
 
+inline int64_t scale_timeout_ns(int64_t ns, bool ff_active, int speed) {
+    if (!ff_active || ns <= 0) return ns;
+    return std::max<int64_t>(1, ns / clamp_speed(speed));
+}
+
 // Decides whether the *next* guest frame should skip GPU replay/present during Fast-Forward so that
 // the display stays at ~60 FPS across 2x/3x/4x speeds and varying CPU frame rates instead of collapsing to ~30 FPS.
 struct FastForwardPacer {
@@ -52,9 +57,9 @@ struct FastForwardPacer {
         if (must_present_cadence || last_present_ns == 0) return false;
 
         const uint64_t elapsed_since_present = now_ns > last_present_ns ? (now_ns - last_present_ns) : 0;
-        // Present the next frame if skipping it would push the interval past 60 Hz (~16.7-19 ms).
-        if (elapsed_since_present + ewma_frame_ns >= 13'500'000ull) return false;
-        if (elapsed_since_present + ewma_frame_ns * 2 > 19'000'000ull) return false;
+        // Present the next frame if skipping it would push the interval past 60 Hz (~16.7-20 ms).
+        if (elapsed_since_present + ewma_frame_ns >= 15'000'000ull) return false;
+        if (elapsed_since_present + ewma_frame_ns * 2 > 20'000'000ull) return false;
         return true;
     }
 };
