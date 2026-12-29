@@ -121,6 +121,33 @@ std::map<uint32_t, uint32_t> int_texture_kinds(const ShaderInfo* s) {
     return it == r.kinds.end() ? std::map<uint32_t, uint32_t>{} : it->second;
 }
 
+uint32_t int_storage_image_format(uint32_t fmt, uint32_t kind) {
+    const bool is_sint = (kind == 2);
+    switch (fmt) {
+        case 1: return is_sint ? 21u : 30u;   // Rgba32f -> Rgba32i / Rgba32ui
+        case 2:                               // Rgba16f
+        case 10:                              // Rgba16
+        case 16: return is_sint ? 22u : 31u;  // Rgba16Snorm -> Rgba16i / Rgba16ui
+        case 3: return is_sint ? 24u : 33u;   // R32f -> R32i / R32ui
+        case 4:                               // Rgba8
+        case 5: return is_sint ? 23u : 32u;   // Rgba8Snorm -> Rgba8i / Rgba8ui
+        case 6: return is_sint ? 25u : 35u;   // Rg32f -> Rg32i / Rg32ui
+        case 7:                               // Rg16f
+        case 12:                              // Rg16
+        case 17: return is_sint ? 26u : 36u;  // Rg16Snorm -> Rg16i / Rg16ui
+        case 8: return 0u;                    // R11fG11fB10f -> Unknown
+        case 9:                               // R16f
+        case 14:                              // R16
+        case 19: return is_sint ? 28u : 38u;  // R16Snorm -> R16i / R16ui
+        case 11: return is_sint ? 0u : 34u;   // Rgb10A2 -> Unknown / Rgb10a2ui
+        case 13:                              // Rg8
+        case 18: return is_sint ? 27u : 37u;  // Rg8Snorm -> Rg8i / Rg8ui
+        case 15:                              // R8
+        case 20: return is_sint ? 29u : 39u;  // R8Snorm -> R8i / R8ui
+        default: return fmt;                  // Unknown (0) or already-integer formats stay unchanged
+    }
+}
+
 bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t, uint32_t>& kinds,
                         std::vector<uint32_t>& out) {
     if (in.size() < 5 || kinds.empty()) return false;
@@ -219,6 +246,9 @@ bool patch_int_textures(const std::vector<uint32_t>& in, const std::map<uint32_t
         if (auto it = new_image.find(key); it != new_image.end()) return it->second;
         std::vector<uint32_t> ops = image_ops[float_image];
         ops[0] = int_type(kind == 2 ? 1 : 0);
+        if (ops.size() >= 7 && ops[5] == 2) {
+            ops[6] = int_storage_image_format(ops[6], kind);
+        }
         uint32_t id;
         if (auto it = images.find(ops); it != images.end()) {
             id = it->second, ok &= reuse_ok(id);
