@@ -73,7 +73,7 @@ std::shared_ptr<Service> profile() {
         push_uid(c);
         c.push<uint64_t>(0);
         char name[0x20] = {};
-        std::memcpy(name, user().name.data(), std::min(user().name.size(), sizeof(name) - 1));
+        profiles::write_profile_nickname(user().name, name, sizeof(name));
         for (char ch : name) c.push<char>(ch);
     };
     s->cmds[0] = [base](IpcCtx& c) {  // Get(out UserData buffer) -> ProfileBase

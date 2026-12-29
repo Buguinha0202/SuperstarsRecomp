@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nx::profiles {
@@ -17,6 +19,9 @@ struct Database {
     bool valid = true;
 };
 const User& current();
+std::string sanitize_profile_name(std::string_view raw);
+std::string effective_profile_name(std::string_view raw);
+void write_profile_nickname(std::string_view raw, char* out, size_t out_size);
 bool rename_current(const std::filesystem::path& root, const std::string& new_name);
 Database load(const std::filesystem::path& root);
 bool save(const std::filesystem::path& root, const Database& db);

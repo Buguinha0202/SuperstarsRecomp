@@ -22,28 +22,69 @@ namespace {
 constexpr uint64_t legacy_hi = 0x4E58485553455231ull;
 std::filesystem::path path(const std::filesystem::path& root) { return root / "user" / "profiles.txt"; }
 
-std::string sanitize_profile_name(const char* raw) {
-    if (!raw || !*raw) return {};
-    std::string out;
-    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(raw); *p; ++p) {
-        if (*p >= 0x20 && *p != 0x7F) out.push_back(static_cast<char>(*p));
+bool decode_and_strip_utf8(std::string_view raw, std::string& cleaned, bool* saw_ctrl = nullptr) {
+    cleaned.clear();
+    if (saw_ctrl) *saw_ctrl = false;
+    cleaned.reserve(raw.size());
+    const size_t n = raw.size();
+    size_t i = 0;
+    while (i < n) {
+        const auto b0 = static_cast<unsigned char>(raw[i]);
+        if (b0 < 0x80u) {
+            if (b0 < 0x20u || b0 == 0x7Fu) {
+                if (saw_ctrl) *saw_ctrl = true;
+            } else {
+                cleaned.push_back(static_cast<char>(b0));
+            }
+            ++i;
+        } else if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1 >= n) return false;
+            const auto b1 = static_cast<unsigned char>(raw[i + 1]);
+            if ((b1 & 0xC0u) != 0x80u) return false;
+            cleaned.append(raw.substr(i, 2));
+            i += 2;
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 2 >= n) return false;
+            const auto b1 = static_cast<unsigned char>(raw[i + 1]);
+            const auto b2 = static_cast<unsigned char>(raw[i + 2]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xE0u && b1 < 0xA0u) return false;
+            if (b0 == 0xEDu && b1 > 0x9Fu) return false;
+            cleaned.append(raw.substr(i, 3));
+            i += 3;
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 3 >= n) return false;
+            const auto b1 = static_cast<unsigned char>(raw[i + 1]);
+            const auto b2 = static_cast<unsigned char>(raw[i + 2]);
+            const auto b3 = static_cast<unsigned char>(raw[i + 3]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xF0u && b1 < 0x90u) return false;
+            if (b0 == 0xF4u && b1 > 0x8Fu) return false;
+            cleaned.append(raw.substr(i, 4));
+            i += 4;
+        } else {
+            return false;
+        }
     }
-    while (!out.empty() && out.front() == ' ') out.erase(out.begin());
-    while (!out.empty() && out.back() == ' ') out.pop_back();
-    if (out.size() > 31) {
-        size_t len = 31;
-        while (len > 0 && (static_cast<unsigned char>(out[len]) & 0xC0u) == 0x80u) --len;
-        out.resize(len);
-        while (!out.empty() && out.back() == ' ') out.pop_back();
+    return true;
+}
+
+void truncate_valid_utf8_and_trim(std::string& s, size_t max_bytes) {
+    while (!s.empty() && s.front() == ' ') s.erase(s.begin());
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    if (s.size() > max_bytes) {
+        size_t len = max_bytes;
+        while (len > 0 && (static_cast<unsigned char>(s[len]) & 0xC0u) == 0x80u) --len;
+        s.resize(len);
+        while (!s.empty() && s.back() == ' ') s.pop_back();
     }
-    return out;
 }
 
 std::string default_profile_name() {
 #if defined(_WIN32)
     for (const char* env : {"COMPUTERNAME", "USERNAME"}) {
         const std::string raw = plat::getenv_utf8(env);
-        if (std::string name = sanitize_profile_name(raw.c_str()); !name.empty()) return name;
+        if (std::string name = sanitize_profile_name(raw); !name.empty()) return name;
     }
 #else
     char host[256] = {};
@@ -52,11 +93,39 @@ std::string default_profile_name() {
         if (std::string name = sanitize_profile_name(host); !name.empty()) return name;
     }
     for (const char* env : {"USER", "LOGNAME"}) {
-        if (std::string name = sanitize_profile_name(std::getenv(env)); !name.empty()) return name;
+        if (const char* v = std::getenv(env); v && *v) {
+            if (std::string name = sanitize_profile_name(v); !name.empty()) return name;
+        }
     }
 #endif
-    return "Player";
+    return effective_profile_name({});
 }
+}
+std::string sanitize_profile_name(std::string_view raw) {
+    if (raw.empty()) return {};
+    std::string out;
+    if (!decode_and_strip_utf8(raw, out)) return {};
+    truncate_valid_utf8_and_trim(out, 31);
+    return out;
+}
+std::string effective_profile_name(std::string_view raw) {
+    std::string name = sanitize_profile_name(raw);
+    return name.empty() ? std::string("Player") : name;
+}
+void write_profile_nickname(std::string_view raw, char* out, size_t out_size) {
+    if (!out || out_size == 0) return;
+    std::memset(out, 0, out_size);
+    if (out_size == 1) return;
+    std::string name = effective_profile_name(raw);
+    const size_t max_bytes = out_size - 1;
+    if (max_bytes < 31 && name.size() > max_bytes) {
+        truncate_valid_utf8_and_trim(name, max_bytes);
+        if (name.empty()) {
+            static constexpr std::string_view kFallback = "Player";
+            name = std::string(kFallback.substr(0, std::min(max_bytes, kFallback.size())));
+        }
+    }
+    std::memcpy(out, name.data(), name.size());
 }
 const User& current() {
     static User selected = [] {
@@ -67,11 +136,16 @@ const User& current() {
 }
 bool rename_current(const std::filesystem::path& root, const std::string& new_name) {
     if (new_name.empty() || new_name.size() > 31) return false;
+    std::string cleaned;
+    bool has_ctrl = false;
+    if (!decode_and_strip_utf8(new_name, cleaned, &has_ctrl) || has_ctrl) return false;
+    truncate_valid_utf8_and_trim(cleaned, 31);
+    if (cleaned.empty()) return false;
     Database db = load(root);
     if (!db.valid || db.users.empty() || db.selected >= db.users.size()) return false;
-    db.users[db.selected].name = new_name;
+    db.users[db.selected].name = cleaned;
     if (!save(root, db)) return false;
-    const_cast<User&>(current()).name = new_name;
+    const_cast<User&>(current()).name = cleaned;
     return true;
 }
 Database load(const std::filesystem::path& root) {
@@ -102,8 +176,9 @@ Database load(const std::filesystem::path& root) {
     for (size_t i = 0; i < count; ++i) {
         User u;
         if (!(f >> std::hex >> u.hi >> u.lo >> std::dec >> std::quoted(u.name) >> std::quoted(u.icon)) ||
-            (!u.hi && !u.lo) || u.name.empty() || u.name.size() > 31 || u.icon.size() > 4096)
+            (!u.hi && !u.lo) || u.icon.size() > 4096)
             return invalid();
+        u.name = effective_profile_name(u.name);
         for (const auto& old : users) if (old.lo == u.lo && old.hi == u.hi) return invalid();
         users.push_back(std::move(u));
     }
