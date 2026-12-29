@@ -1076,8 +1076,8 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
     if (game_language_version < 2 && (state.game_language == 8 || state.game_language == 10))
         state.game_language = 0;
     if (nx::game::kInfo.id && std::strcmp(nx::game::kInfo.id, "mps") == 0) {
-        // Mario Party Superstars uses Bezel Engine SDR rendering with fixed-texel PCF shadows.
-        state.hdr = 0;
+        // Mario Party Superstars uses Bezel Engine fixed-texel PCF shadows (keep shadow_scale at 1x).
+        // HDR is supported via Auto-HDR / inverse tone mapping in hdr_present.frag (default remains off).
         state.shadow_scale = 1;
     }
     if (state.aspect_ratio >= 0) {

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <vector>
 
+#include <nx/game.h>
 #include "nvn_vk.h"
 #include "overlay/overlay.h"
 #include "platform.h"
@@ -176,7 +177,7 @@ bool make_pipeline(VkFormat format) {
         if (p_vkCreateDescriptorSetLayout(d, &dli, nullptr, &g.set_layout) != VK_SUCCESS) return false;
     }
     if (!g.layout) {
-        VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+        VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pli.setLayoutCount = 1, pli.pSetLayouts = &g.set_layout;
         pli.pushConstantRangeCount = 1, pli.pPushConstantRanges = &push;
@@ -372,9 +373,9 @@ void hdr_clear_source(VkCommandBuffer cb, float r, float gr, float b) {
     p_vkCmdClearColorImage(cb, g.source.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &rr);
 }
 
-bool hdr_record(VkCommandBuffer cb, uint32_t index) {
+bool hdr_record(VkCommandBuffer cb, uint32_t index, bool src_is_srgb) {
     if (!hdr_active() || index >= g.framebuffers.size()) return false;
-    // The overlay first, on the source: in the same linear SDR range as the game's UI, so it comes out at
+    // The overlay first, on the source: in the same range as the game's UI, so it comes out at
     // paper white like the rest of the SDR picture. Its render pass takes and leaves the image PRESENT_SRC.
     transition(cb, g.source, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     overlay::record(cb, index, g.overlay_images, g.source.format, g.extent);
@@ -393,10 +394,18 @@ bool hdr_record(VkCommandBuffer cb, uint32_t index) {
     static const int eotf_env = [] { const char* e = std::getenv("NX_HDR_SDR_EOTF"); return e && e[0] ? std::atoi(e) : -1; }();
     const int eotf_mode = eotf_env >= 0 ? std::min(eotf_env, 2) : g_setting_eotf.load();
     const float eotf = eotf_mode == 1 ? 2.2f : eotf_mode == 2 ? 2.4f : 0.0f;
-    const float push[8] = {paper / 80.0f, peak / paper, kGainAt100 * float(highlights_percent()) / 100.0f,
-                           // 1.0: no decode. The game draws into the window textures through sRGB views, the GPU encodes on
-                           // write; this image is float, nothing encodes, so what is in it is already linear.
-                           float(start_percent()) / 100.0f, 1.0f, 1.0f / kEncodeScale, eotf, 0.0f};
+    const bool is_mps = (std::strcmp(nx::game::kInfo.id, "mps") == 0);
+    const float exposure = float(exposure_percent()) / 100.0f;
+    const float contrast = float(contrast_percent()) / 100.0f;
+    const float shadows = 2.0f - float(shadows_percent()) / 100.0f;
+    const float saturation = float(saturation_percent()) / 100.0f;
+    const float hi_sat = float(highlight_saturation_percent()) / 100.0f;
+    const float push[16] = {
+        paper / 80.0f, peak / paper, kGainAt100 * float(highlights_percent()) / 100.0f, float(start_percent()) / 100.0f,
+        src_is_srgb ? 1.0f : 0.0f, 1.0f / kEncodeScale, eotf, is_mps ? 1.0f : 0.0f,
+        exposure, contrast, shadows, saturation,
+        hi_sat, 0.0f, 0.0f, 0.0f,
+    };
 
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rb.renderPass = g.render_pass, rb.framebuffer = g.framebuffers[index], rb.renderArea = {{0, 0}, g.extent};

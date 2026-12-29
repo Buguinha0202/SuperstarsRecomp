@@ -158,7 +158,7 @@ GpuImage* hdr_source();  // where the blit writes in HDR mode (the swapchain's s
 void hdr_clear_source(VkCommandBuffer cb, float r, float g, float b);  // nothing to blit: a plain colour
 // The overlay onto hdr_source(), then hdr_source() -> swapchain image `index`, left PRESENT_SRC. False: nothing was
 // recorded on the swapchain image.
-bool hdr_record(VkCommandBuffer cb, uint32_t index);
+bool hdr_record(VkCommandBuffer cb, uint32_t index, bool src_is_srgb = false);
 void hdr_release();  // before the swapchain is destroyed
 void hold_frame_cap(int fps);  // a lower cap for a moment (0: release); the setting is untouched
 int held_frame_cap();          // the hold in force, 0: none

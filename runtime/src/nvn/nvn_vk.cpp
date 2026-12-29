@@ -1437,7 +1437,7 @@ static void present_overlay_frame() {
     bool hdr = g_sc_hdr && hdr_source();
     if (hdr) {
         hdr_clear_source(g_cb, 0.035f, 0.024f, 0.07f);
-        hdr = hdr_record(g_cb, index);
+        hdr = hdr_record(g_cb, index, false);
     }
     if (!hdr) {
         transition(g_cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1812,7 +1812,12 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     }
     if (hdr_dst) {
         if (!in) hdr_clear_source(g_cb, 0.0f, 0.0f, 0.0f);  // nothing presented yet: black, not the last frame
-        if (!hdr_record(g_cb, index)) transition(g_cb, swap_dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);  // with the overlay
+        // Direct blit from an _SRGB window texture to RGBA16F hdr_source hardware-decodes sRGB -> linear.
+        // FSR 1 / NIS / CAS / FSR 3 / DLSS and present-time FXAA/SMAA write sRGB-encoded values into R8G8B8A8_UNORM
+        // g_out, so their blit to RGBA16F stays sRGB-encoded and hdr_present.frag decodes it when src_is_srgb == true.
+        const bool src_is_srgb =
+            in && (upscaled || in->format == VK_FORMAT_R8G8B8A8_UNORM || in->format == VK_FORMAT_B8G8R8A8_UNORM);
+        if (!hdr_record(g_cb, index, src_is_srgb)) transition(g_cb, swap_dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);  // with the overlay
     } else {
         if (!drawn) transition(g_cb, dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         gpu_checkpoint(g_cb, "present_overlay");

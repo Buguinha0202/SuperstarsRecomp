@@ -1414,8 +1414,7 @@ void video(MenuContext& c, const Labels& l) {
                      "save VRAM on 4 GB GPUs at the cost of softer texture detail. Applies on next launch."))
         settings_changed(true), ui::notify(l.restart_low_vram);
 #if !defined(__ANDROID__) && !defined(__APPLE__)
-    if (!is_mps) hdr_rows(s, lang);
-    else s.hdr = 0;
+    hdr_rows(s, lang);
 #endif
     rows::section(kCommon[lang][2]);
     const char* vsync_names[] = {"On", "Fast", "Adaptive", "Off"};
@@ -1424,7 +1423,7 @@ void video(MenuContext& c, const Labels& l) {
         if (s.frame_cap != 60) s.frame_cap = 60;
         if (rows::toggle("Frame Generation (2x 120 fps)", &s.frame_gen, kDefaults.frame_gen,
                          "GPU optical-flow 2x frame interpolation (60 -> 120 fps without speeding up gameplay). "
-                         "Recommended for 120 Hz+ monitors; automatically yields on heavy frames to preserve 60 fps."))
+                         "Recommended for 120 Hz+ monitors; automatically yields on heavy frames or when HDR output is active."))
             settings_changed(true);
     } else {
         const char* caps[] = {"30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "240 fps"};

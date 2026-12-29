@@ -265,8 +265,12 @@ GpuImage* image_of(uint64_t guest) {
     img->nvn_format = t->format;
     // HDR output (nvn_hdr.cpp): the window's textures hold linear light above 1.0. The game's sRGB views of them are
     // refused by view_format (RGBA16F is 8 bytes, a view is 4), so draws land in the float image without an encode.
-    if (t->window && hdr_output() && (img->format == VK_FORMAT_R8G8B8A8_SRGB || img->format == VK_FORMAT_R8G8B8A8_UNORM ||
-                                      img->format == VK_FORMAT_B8G8R8A8_SRGB || img->format == VK_FORMAT_B8G8R8A8_UNORM)) {
+    // HDR output (nvn_hdr.cpp): Wonder upgrades window textures to RGBA16F so RenoDX values above 1.0 survive.
+    // MPS keeps its native 8-bit sRGB window textures so FXAA/SMAA/FSR 1/FSR 3/DLSS stay active with Auto-HDR.
+    const bool upgrade_hdr_window = std::strcmp(nx::game::kInfo.id, "mps") != 0;
+    if (upgrade_hdr_window && t->window && hdr_output() &&
+        (img->format == VK_FORMAT_R8G8B8A8_SRGB || img->format == VK_FORMAT_R8G8B8A8_UNORM ||
+         img->format == VK_FORMAT_B8G8R8A8_SRGB || img->format == VK_FORMAT_B8G8R8A8_UNORM)) {
         log("nvn/hdr: window texture %ux%u: format %#x made RGBA16F", t->width, t->height, t->format);
         img->format = VK_FORMAT_R16G16B16A16_SFLOAT;
     }
