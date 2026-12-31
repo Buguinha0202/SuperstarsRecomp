@@ -1,6 +1,6 @@
 <div align="center">
 
-# SuperstarsRecomp
+# SuperstarsRecomp — Mario Party Superstars Recompiled (PC Port)
 
 **A native PC (Windows, Linux / Steam Deck & macOS Apple Silicon Beta) static recompilation of *Mario Party Superstars* (Nintendo Switch)**
 
