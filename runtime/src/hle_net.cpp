@@ -2,6 +2,7 @@
 #include "hle_net.h"
 #include "lan_unicast.h"
 #include "lobby_client.h"
+#include "openpak_client.h"
 #include "platform.h"
 
 #include <nx/runtime.h>
@@ -64,7 +65,7 @@ bool online_enabled() {
         const char* e = std::getenv("NX_ONLINE_MODE");
         return e && std::strcmp(e, "1") == 0;
     }();
-    return env_on;
+    return env_on || openpak::is_active();
 }
 
 namespace {
@@ -365,6 +366,9 @@ bool resolve_host_ipv4(const std::string& host, uint32_t& out_ipv4_be) {
 }  // namespace
 
 std::string redirect_target_host(const std::string& host, bool& is_nat) {
+    if (openpak::is_active()) {
+        return openpak::redirect_target_host(host, is_nat);
+    }
     const std::string low = lower_ascii(host);
     is_nat = false;
     const bool is_nintendo =

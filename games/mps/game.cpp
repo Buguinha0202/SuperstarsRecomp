@@ -1,9 +1,11 @@
 // Mario Party Superstars (01006FE013472000, 1.0.0 / 1.1.0 / 1.1.1): game integration for SuperstarsRecomp.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -13,6 +15,7 @@
 #include <nx/runtime.h>
 #include "discord_rpc.h"
 #include "lobby_client.h"
+#include "openpak_client.h"
 #include "nvn/nvn_ultrawide.h"
 #include "overlay/overlay.h"
 #include "recomp_achievements.h"
@@ -136,8 +139,38 @@ void mps_nfp_list_devices(CPU& c) {
     c.x[0] = 0;
 }
 void mps_friends_list(CPU& c) {
-    // GetFriendList(int* outCount, Friend* out, ...) -> Result
-    if (c.x[0]) st<int32_t>(c.x[0], 0);
+    // GetFriendList(int* outCount, Friend* out, const Uid& uid, int offset, int count, const FriendFilter&) -> Result
+    int32_t written = 0;
+    if (openpak::is_active() && c.x[1]) {
+        const int32_t offset = int32_t(c.x[3]);
+        const int32_t max_cnt = int32_t(c.x[4]);
+        if (offset >= 0 && max_cnt > 0) {
+            constexpr size_t kFriendSize = 0x200;
+            constexpr uint64_t kTitleId = 0x01006FE013472000ULL;
+            auto friends = openpak::get_friends();
+            auto* base = reinterpret_cast<uint8_t*>(c.x[1]);
+            const int64_t now_ts = std::time(nullptr);
+            for (size_t i = size_t(offset); i < friends.size() && written < max_cnt; ++i) {
+                uint8_t* entry = base + size_t(written) * kFriendSize;
+                std::memset(entry, 0, kFriendSize);
+                const auto& f = friends[i];
+                const uint64_t uid_hi = 1;
+                std::memcpy(entry + 0x00, &f.pid, sizeof(uint64_t));
+                std::memcpy(entry + 0x08, &uid_hi, sizeof(uint64_t));
+                std::memcpy(entry + 0x10, &f.pid, sizeof(uint64_t));
+                const size_t nlen = std::min<size_t>(f.username.size(), 32);
+                std::memcpy(entry + 0x18, f.username.data(), nlen);
+                std::memcpy(entry + 0x40, &kTitleId, sizeof(uint64_t));
+                std::memcpy(entry + 0x48, &kTitleId, sizeof(uint64_t));
+                std::memcpy(entry + 0x50, &now_ts, sizeof(int64_t));
+                std::memcpy(entry + 0x58, &f.presence_status, sizeof(uint32_t));
+                entry[0x5C] = f.same_app ? 1 : 0;
+                entry[0x128] = 1;
+                ++written;
+            }
+        }
+    }
+    if (c.x[0]) st<int32_t>(c.x[0], written);
     c.x[0] = 0;
 }
 void mps_friends_nodata(CPU& c) {
@@ -290,7 +323,7 @@ void mps_check_version_over(CPU& c) {
 
 void mps_set_menu_net_type(CPU& c) {
     // hs::GameWork::SetMenuNetType(this=x0, GW_NET_TYPE type=w1): 0=Offline, 1=Local, 2=Online
-    if (uint32_t(c.x[1]) == 2u) {
+    if (uint32_t(c.x[1]) == 2u && !openpak::is_active()) {
         c.x[1] = 1u;
     }
     if (const uint64_t real_fn = find_symbol("_ZN2hs8GameWork14SetMenuNetTypeENS_11GW_NET_TYPEE")) {
@@ -302,10 +335,14 @@ void mps_hsmn00_push_state(CPU& c) {
     // hsmn00::SequenceHsmn00::PushState(this=x0, STATE_MAIN state=w1): 2=Offline, 3=Local, 4=Online
     const uint32_t st = uint32_t(c.x[1]);
     if (st == 4u) {
-        overlay::set_online_mode(0);
-        c.x[1] = 3u;
-        log("mps: Online Play selected -> redirecting to Local lobby UI (Relay Server %s:%u)",
-            lobby::server_host().c_str(), unsigned(lobby::server_port()));
+        if (openpak::is_active()) {
+            log("mps: Online Play selected -> using OpenPak Online");
+        } else {
+            overlay::set_online_mode(0);
+            c.x[1] = 3u;
+            log("mps: Online Play selected -> redirecting to Local lobby UI (Relay Server %s:%u)",
+                lobby::server_host().c_str(), unsigned(lobby::server_port()));
+        }
     } else if (st == 3u) {
         overlay::set_online_mode(1);
         log("mps: Local Play selected -> using Local / Private LAN mode");
@@ -317,7 +354,7 @@ void mps_hsmn00_push_state(CPU& c) {
 
 void mps_header_telop_ctor(CPU& c) {
     // hsmn00::UIMenuHeaderTelop(this=x0, TYPE type=w1): 0=Local Play, 1=Online Play
-    if (uint32_t(c.x[1]) == 0u && !lobby::private_mode()) {
+    if (uint32_t(c.x[1]) == 0u && !openpak::is_active() && !lobby::private_mode()) {
         c.x[1] = 1u;
     }
     if (const uint64_t real_fn = find_symbol("_ZN6hsmn0017UIMenuHeaderTelopC1ENS0_4TYPEE")) {

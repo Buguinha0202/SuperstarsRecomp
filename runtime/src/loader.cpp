@@ -22,6 +22,7 @@
 #include "crash_diagnostics.h"
 #include "crash_recovery.h"
 #include "frametrace.h"
+#include "hle_net.h"
 #include "kernel.h"
 #include "mps_guards.h"
 #include "nvn/nvn_ultrawide.h"
@@ -753,7 +754,7 @@ void call(CPU& c, uint64_t t) {
             })) [[unlikely]] {
         return;
     }
-    if (g_mps_connect_internet_run && t == g_mps_connect_internet_run) [[unlikely]] {
+    if (g_mps_connect_internet_run && t == g_mps_connect_internet_run && !net::online_enabled()) [[unlikely]] {
         nx::mps_guards::run_connect_internet_guard(
             c, g_mps_connect_internet_yield,
             [](uint64_t addr) { return ld<uint32_t>(addr); },
