@@ -89,6 +89,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
 uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, uint64_t image_src, uint64_t image_size);
 void unload_dynamic_module(CPU& c, uint64_t base);
 uint64_t find_symbol(const char* name);  // 0 when not found
+void poll_mps_achievements();
 const LoadedModule* module_at(uint64_t addr);
 std::string describe(uint64_t addr);  // "sdk+0x1234 (symbol+0x10)"
 

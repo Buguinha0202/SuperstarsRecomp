@@ -28,6 +28,7 @@
 #include "nvn/nvn_vk.h"
 #include "overlay/overlay.h"
 #include "platform.h"
+#include "recomp_achievements.h"
 
 namespace nx {
 
@@ -66,6 +67,135 @@ uint64_t g_mps_rb_set_kinematic_lr = 0;
 uint64_t g_mps_get_bone_translation = 0;
 uint64_t g_mps_connect_internet_run = 0;
 uint64_t g_mps_connect_internet_yield = 0;
+uint64_t g_mps_game_work_got = 0;
+uint64_t g_mps_save_data_mgr_got = 0;
+uint32_t g_mps_ach_offset = 0;
+uint32_t g_mps_bgm_offset = 0;
+bool g_mps_ach_ready = false;
+bool g_mps_ach_baseline = false;
+uint64_t g_mps_last_sd = 0;
+uint64_t g_mps_last_ach = 0;
+uint8_t g_mps_last_bgm = 0;
+
+bool is_guest_heap(uint64_t addr, uint64_t size = 8) {
+    const uint64_t end = kHeapBase + heap_size();
+    return addr >= kHeapBase && addr + size <= end;
+}
+
+bool is_guest_ptr(uint64_t addr, uint64_t size = 8) {
+    if (!addr) return false;
+    return is_guest_heap(addr, size) || module_at(addr) != nullptr;
+}
+
+bool decode_adrp(uint32_t insn, uint64_t pc_off, uint64_t& out_page, int& out_rd) {
+    if ((insn & 0x9F000000u) != 0x90000000u) return false;
+    const uint32_t immlo = (insn >> 29) & 0x3u;
+    const uint32_t immhi = (insn >> 5) & 0x7FFFFu;
+    int64_t imm = int64_t((immhi << 2) | immlo);
+    if (imm & (1ll << 20)) imm -= (1ll << 21);
+    out_page = (pc_off & ~0xFFFull) + uint64_t(imm << 12);
+    out_rd = int(insn & 0x1Fu);
+    return true;
+}
+
+bool scan_adrp_ldr_x(uint64_t base, uint64_t fn_off, uint64_t max_bytes, uint64_t& out_got_addr) {
+    for (uint64_t d = 0; d + 8 <= max_bytes; d += 4) {
+        const uint32_t i0 = ld<uint32_t>(base + fn_off + d);
+        const uint32_t i1 = ld<uint32_t>(base + fn_off + d + 4);
+        uint64_t page = 0;
+        int rd = -1;
+        if (!decode_adrp(i0, fn_off + d, page, rd)) continue;
+        // ldr xN, [xM, #imm12*8] where xM == rd
+        if ((i1 & 0xFFC00000u) == 0xF9400000u) {
+            const int rn = int((i1 >> 5) & 0x1Fu);
+            if (rn == rd) {
+                const uint64_t imm = uint64_t((i1 >> 10) & 0xFFFu) * 8ull;
+                out_got_addr = base + page + imm;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool scan_ldrb_offset(uint64_t base, uint64_t fn_off, uint64_t max_bytes, uint32_t& out_off) {
+    for (uint64_t d = 0; d + 4 <= max_bytes; d += 4) {
+        const uint32_t insn = ld<uint32_t>(base + fn_off + d);
+        if ((insn & 0xFFC00000u) == 0x39400000u) {
+            const uint32_t imm = (insn >> 10) & 0xFFFu;
+            if (imm >= 0x400u && imm < 0x1000u) {
+                out_off = imm;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool scan_ldr_w_high_offset(uint64_t base, uint64_t fn_off, uint64_t max_bytes, uint32_t& out_off) {
+    for (uint64_t d = 0; d + 4 <= max_bytes; d += 4) {
+        const uint32_t insn = ld<uint32_t>(base + fn_off + d);
+        if ((insn & 0xFFC00000u) == 0xB9400000u) {
+            const uint32_t imm = ((insn >> 10) & 0xFFFu) * 4u;
+            if (imm >= 0x800u && imm < 0x4000u) {
+                out_off = imm;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void init_mps_achievement_hooks() {
+    g_mps_ach_ready = false;
+    g_mps_ach_baseline = false;
+    g_mps_last_sd = 0;
+    g_mps_last_ach = 0;
+    g_mps_last_bgm = 0;
+    if (!game::kInfo.id || std::strcmp(game::kInfo.id, "mps") != 0) return;
+
+    const LoadedModule* main_lm = nullptr;
+    for (const LoadedModule& lm : g_modules) {
+        if (lm.info && lm.info->name && std::strcmp(lm.info->name, "main") == 0) {
+            main_lm = &lm;
+            break;
+        }
+    }
+    if (!main_lm || !main_lm->info) return;
+    const uint64_t base = main_lm->base;
+
+    const uint64_t load_user = find_symbol("_ZN2hs8GameWork13LoadUserParamEv");
+    const uint64_t on_flag_ach =
+        find_symbol("_ZN2hs9UnlockMgr13OnFlagAchieveENS_12GW_PLAYER_IDENS_6unlock17UnlockFlagAchieveE");
+    const uint64_t unlock_bgm = find_symbol("_ZN2hs11SaveDataMgr17UnlockOriginalBgmEiNS_11GW_BOARD_NOE");
+    if (!load_user || !on_flag_ach || !unlock_bgm) {
+        log("achievements: MPS symbols missing (load_user=%llx on_ach=%llx unlock_bgm=%llx)",
+            (unsigned long long)load_user, (unsigned long long)on_flag_ach, (unsigned long long)unlock_bgm);
+        return;
+    }
+
+    uint64_t sdm_got = 0;
+    uint64_t gw_got = 0;
+    uint32_t ach_off = 0;
+    uint32_t bgm_off = 0;
+    const bool ok_sdm = scan_adrp_ldr_x(base, load_user - base, 0x80, sdm_got);
+    const bool ok_gw = scan_adrp_ldr_x(base, on_flag_ach - base, 0xC0, gw_got);
+    const bool ok_ach = scan_ldr_w_high_offset(base, on_flag_ach - base, 0xE0, ach_off);
+    const bool ok_bgm = scan_ldrb_offset(base, unlock_bgm - base, 0x20, bgm_off);
+    if (!ok_sdm || !ok_gw || !ok_ach || !ok_bgm) {
+        log("achievements: MPS pattern scan failed (sdm=%d gw=%d ach=%d bgm=%d)",
+            int(ok_sdm), int(ok_gw), int(ok_ach), int(ok_bgm));
+        return;
+    }
+
+    g_mps_save_data_mgr_got = sdm_got;
+    g_mps_game_work_got = gw_got;
+    g_mps_ach_offset = ach_off;
+    g_mps_bgm_offset = bgm_off;
+    g_mps_ach_ready = true;
+    log("achievements: MPS hooks ready (gw_got=main+%llx sdm_got=main+%llx ach=+0x%x bgm=+0x%x)",
+        (unsigned long long)(gw_got - base), (unsigned long long)(sdm_got - base), ach_off, bgm_off);
+}
 
 bool is_guest_vol(uint64_t vol) {
     if (!vol) return false;
@@ -890,6 +1020,61 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
     init_mps_async_reader_guard();
     init_mps_model_guards();
     init_mps_connect_internet_guard();
+    init_mps_achievement_hooks();
+}
+
+void poll_mps_achievements() {
+    if (!g_mps_ach_ready) return;
+    if (!is_guest_ptr(g_mps_game_work_got) || !is_guest_ptr(g_mps_save_data_mgr_got)) return;
+    const uint64_t gw_slot = ld<uint64_t>(g_mps_game_work_got);
+    const uint64_t sdm_slot = ld<uint64_t>(g_mps_save_data_mgr_got);
+    if (!is_guest_ptr(gw_slot) || !is_guest_ptr(sdm_slot)) return;
+    const uint64_t gw = ld<uint64_t>(gw_slot);
+    const uint64_t sdm = ld<uint64_t>(sdm_slot);
+    if (!is_guest_heap(gw, g_mps_ach_offset + 8) || !is_guest_heap(sdm, 16)) return;
+    const uint64_t sd = ld<uint64_t>(sdm + 8);
+    if (!is_guest_heap(sd, g_mps_bgm_offset + 1)) return;
+
+    const uint64_t ach = ld<uint64_t>(gw + g_mps_ach_offset);
+    const uint8_t bgm = ld<uint8_t>(sd + g_mps_bgm_offset) & 0x1Fu;
+
+    if (!g_mps_ach_baseline) {
+        // Wait for the initial save-load window to settle so we don't snapshot zeros before LoadUserParam runs.
+        if (ach != 0 || bgm != 0 || !achievements::in_save_load_window()) {
+            g_mps_ach_baseline = true;
+            g_mps_last_sd = sd;
+            g_mps_last_ach = ach;
+            g_mps_last_bgm = bgm;
+            achievements::on_save_loaded(ach, bgm);
+        }
+        return;
+    }
+
+    if (sd != g_mps_last_sd) {
+        g_mps_last_sd = sd;
+        g_mps_last_ach = ach;
+        g_mps_last_bgm = bgm;
+        achievements::on_save_loaded(ach, bgm);
+        return;
+    }
+
+    if (ach == g_mps_last_ach && bgm == g_mps_last_bgm) return;
+
+    const uint64_t ach_added = ach & ~g_mps_last_ach;
+    const uint8_t bgm_added = uint8_t(bgm & ~g_mps_last_bgm);
+    int ach_bits = 0;
+    for (uint64_t x = ach_added; x; x &= (x - 1)) ++ach_bits;
+
+    g_mps_last_ach = ach;
+    g_mps_last_bgm = bgm;
+
+    // A sudden burst of unlocks (or any change during a save-load window) is treated as already-earned save data.
+    if (achievements::in_save_load_window() || ach_bits >= 3) {
+        achievements::on_save_loaded(ach, bgm);
+        return;
+    }
+    if (ach_added) achievements::on_live_achieve_mask(ach);
+    if (bgm_added) achievements::on_live_boards_mask(bgm);
 }
 
 namespace {

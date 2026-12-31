@@ -27,6 +27,7 @@
 
 #include "crash_recovery.h"
 #include "platform.h"
+#include "recomp_achievements.h"
 #include "user_profiles.h"
 #include "frametrace.h"
 #include "play.h"
@@ -322,6 +323,9 @@ void GetEntryType(CPU& c) {  // (DirectoryEntryType* out, path)
 void OpenFile(CPU& c) {  // (FileHandle* out, path, int mode: 1 read, 2 write, 4 append)
     std::lock_guard lk(g_fs);
     std::string guest = cstr(c.x[1]);
+    if (guest.find("hs_save_data") != std::string::npos) {
+        achievements::mark_save_loading();
+    }
     fs::path p = resolve(guest);
     int mode = int(c.x[2]);
     if (const std::string* v = find_virtual(p)) {  // served from memory, through a temporary file

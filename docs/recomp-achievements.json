@@ -1,0 +1,502 @@
+{
+  "format": 1,
+  "game": "superstarsrecomp",
+  "source": "events",
+  "versions": ">=0.8.0",
+  "achievements": [
+    {
+      "id": 1,
+      "title": "Peach's Birthday Cake",
+      "description": "Complete a full match on Peach's Birthday Cake",
+      "points": 10,
+      "type": "progression",
+      "event": "board_peach_birthday_cake",
+      "icon": "castle:pink"
+    },
+    {
+      "id": 2,
+      "title": "Space Land",
+      "description": "Complete a full match on Space Land",
+      "points": 10,
+      "type": "progression",
+      "event": "board_space_land",
+      "icon": "rocket:blue"
+    },
+    {
+      "id": 3,
+      "title": "Woody Woods",
+      "description": "Complete a full match on Woody Woods",
+      "points": 10,
+      "type": "progression",
+      "event": "board_woody_woods",
+      "icon": "leaf:orange"
+    },
+    {
+      "id": 4,
+      "title": "Yoshi's Tropical Island",
+      "description": "Complete a full match on Yoshi's Tropical Island",
+      "points": 10,
+      "type": "progression",
+      "event": "board_yoshi_tropical_island",
+      "icon": "leaf:green"
+    },
+    {
+      "id": 5,
+      "title": "Horror Land",
+      "description": "Complete a full match on Horror Land",
+      "points": 10,
+      "type": "progression",
+      "event": "board_horror_land",
+      "icon": "ghost:purple"
+    },
+    {
+      "id": 6,
+      "title": "Grand Tour Champion",
+      "description": "Complete a full match on all 5 boards",
+      "points": 25,
+      "type": "win",
+      "event": "all_5_boards_cleared",
+      "icon": "crown:gold"
+    },
+    {
+      "id": 7,
+      "title": "Star Collector",
+      "description": "Get 3 or more Stars during an adventure",
+      "points": 10,
+      "event": "ach_star_collector",
+      "icon": "star:gold"
+    },
+    {
+      "id": 8,
+      "title": "Celestial Compiler",
+      "description": "Get 5 or more Stars during an adventure",
+      "points": 25,
+      "event": "ach_celestial_compiler",
+      "icon": "star:orange"
+    },
+    {
+      "id": 9,
+      "title": "Galaxy Builder",
+      "description": "Get 7 or more Stars during an adventure",
+      "points": 50,
+      "event": "ach_galaxy_builder",
+      "icon": "sparkles:gold"
+    },
+    {
+      "id": 10,
+      "title": "Coin Collector",
+      "description": "Get 100 or more coins during an adventure",
+      "points": 10,
+      "event": "ach_coin_collector",
+      "icon": "coins:gold"
+    },
+    {
+      "id": 11,
+      "title": "Coin Enthusiast",
+      "description": "Get 150 or more coins during an adventure",
+      "points": 25,
+      "event": "ach_coin_enthusiast",
+      "icon": "coins:orange"
+    },
+    {
+      "id": 12,
+      "title": "Coin Tycoon",
+      "description": "Get 200 or more coins during an adventure",
+      "points": 50,
+      "event": "ach_coin_tycoon",
+      "icon": "gem:gold"
+    },
+    {
+      "id": 13,
+      "title": "Troublemaker",
+      "description": "Land on an Event Space 30 times",
+      "points": 10,
+      "event": "ach_troublemaker",
+      "icon": "dice:blue"
+    },
+    {
+      "id": 14,
+      "title": "Challenge Seeker",
+      "description": "Land on a VS Space 15 times",
+      "points": 10,
+      "event": "ach_challenge_seeker",
+      "icon": "swords:red"
+    },
+    {
+      "id": 15,
+      "title": "Risk-Taker",
+      "description": "Land on a Chance Time Space 15 times",
+      "points": 10,
+      "event": "ach_risk_taker",
+      "icon": "dice:purple"
+    },
+    {
+      "id": 16,
+      "title": "Bowser's BFF",
+      "description": "Land on a Bowser Space 15 times",
+      "points": 10,
+      "event": "ach_bowser_s_bff",
+      "icon": "skull:red"
+    },
+    {
+      "id": 17,
+      "title": "Rainmaker",
+      "description": "Land on the Koopa Bank 15 times",
+      "points": 10,
+      "event": "ach_rainmaker",
+      "icon": "coins:green"
+    },
+    {
+      "id": 18,
+      "title": "Generous Donor",
+      "description": "Deposit coins into the Koopa Bank 50 times",
+      "points": 25,
+      "event": "ach_generous_donor",
+      "icon": "gift:green"
+    },
+    {
+      "id": 19,
+      "title": "Star Thief",
+      "description": "Steal 1 Star from a rival during an adventure",
+      "points": 10,
+      "event": "ach_star_thief",
+      "icon": "star:purple"
+    },
+    {
+      "id": 20,
+      "title": "Celestial Swindler",
+      "description": "Steal 3 Stars from rivals during an adventure",
+      "points": 25,
+      "event": "ach_celestial_swindler",
+      "icon": "magic:purple"
+    },
+    {
+      "id": 21,
+      "title": "Coin Thief",
+      "description": "Steal 30 coins from rivals during an adventure",
+      "points": 10,
+      "event": "ach_coin_thief",
+      "icon": "key:orange"
+    },
+    {
+      "id": 22,
+      "title": "Persistent Pickpocket",
+      "description": "Steal 50 coins from rivals during an adventure",
+      "points": 25,
+      "event": "ach_persistent_pickpocket",
+      "icon": "secret:purple"
+    },
+    {
+      "id": 23,
+      "title": "Always Ready",
+      "description": "Use an item 8 times during an adventure",
+      "points": 10,
+      "event": "ach_always_ready",
+      "icon": "gift:blue"
+    },
+    {
+      "id": 24,
+      "title": "Doubles Champ",
+      "description": "Roll doubles when using the Double Dice",
+      "points": 5,
+      "event": "ach_doubles_champ",
+      "icon": "dice:gold"
+    },
+    {
+      "id": 25,
+      "title": "Treasure Hunter",
+      "description": "Use a special item",
+      "points": 5,
+      "event": "ach_treasure_hunter",
+      "icon": "key:gold"
+    },
+    {
+      "id": 26,
+      "title": "Treasured Friend",
+      "description": "Keep a Skeleton Key till the adventure ends",
+      "points": 10,
+      "event": "ach_treasured_friend",
+      "icon": "key:gray"
+    },
+    {
+      "id": 27,
+      "title": "Coin Finder",
+      "description": "Find coins in a hidden block",
+      "points": 5,
+      "event": "ach_coin_finder",
+      "icon": "coins:cyan"
+    },
+    {
+      "id": 28,
+      "title": "Starlit Destiny",
+      "description": "Find a Star in a hidden block",
+      "points": 25,
+      "event": "ach_starlit_destiny",
+      "icon": "star:cyan"
+    },
+    {
+      "id": 29,
+      "title": "Star Doubler",
+      "description": "Get 2 Stars in 1 turn",
+      "points": 25,
+      "event": "ach_star_doubler",
+      "icon": "sparkles:blue"
+    },
+    {
+      "id": 30,
+      "title": "Bargain Shopper",
+      "description": "Get a Star for half the usual price",
+      "points": 10,
+      "event": "ach_bargain_shopper",
+      "icon": "coins:pink"
+    },
+    {
+      "id": 31,
+      "title": "Empty Pockets",
+      "description": "Miss getting a Star due to a lack of coins",
+      "points": 5,
+      "event": "ach_empty_pockets",
+      "icon": "ghost:gray"
+    },
+    {
+      "id": 32,
+      "title": "Deadly Duelist",
+      "description": "Win a duel",
+      "points": 5,
+      "event": "ach_deadly_duelist",
+      "icon": "swords:orange"
+    },
+    {
+      "id": 33,
+      "title": "The One to Beat",
+      "description": "Be nominated to win during the homestretch",
+      "points": 5,
+      "event": "ach_the_one_to_beat",
+      "icon": "target:red"
+    },
+    {
+      "id": 34,
+      "title": "Conquered the King",
+      "description": "Win a Bowser Minigame",
+      "points": 5,
+      "event": "ach_conquered_the_king",
+      "icon": "crown:red"
+    },
+    {
+      "id": 35,
+      "title": "Bonus Hoarder",
+      "description": "Receive all the bonus Stars during an adventure",
+      "points": 50,
+      "event": "ach_bonus_hoarder",
+      "icon": "crown:gold"
+    },
+    {
+      "id": 36,
+      "title": "Greedy Gardener",
+      "description": "Plant a strawberry, and have it steal a Star",
+      "points": 25,
+      "event": "ach_greedy_gardener",
+      "icon": "leaf:pink"
+    },
+    {
+      "id": 37,
+      "title": "Space Fugitive",
+      "description": "Get chased by a runaway spaceship 3 times during an adventure",
+      "points": 25,
+      "event": "ach_space_fugitive",
+      "icon": "rocket:blue"
+    },
+    {
+      "id": 38,
+      "title": "Bountiful Harvest",
+      "description": "Take 3 or more fruit during an adventure",
+      "points": 10,
+      "event": "ach_bountiful_harvest",
+      "icon": "leaf:green"
+    },
+    {
+      "id": 39,
+      "title": "Cheep Chomp Trainer",
+      "description": "Switch Toadette and Bowser's places during an adventure",
+      "points": 10,
+      "event": "ach_cheep_chomp_trainer",
+      "icon": "leaf:orange"
+    },
+    {
+      "id": 40,
+      "title": "Bringer of Night",
+      "description": "Switch day to night at the Mystery Mansion",
+      "points": 5,
+      "event": "ach_bringer_of_night",
+      "icon": "moon:purple"
+    },
+    {
+      "id": 41,
+      "title": "Minigame Fan",
+      "description": "In one game, win in half of all minigames",
+      "points": 25,
+      "event": "ach_minigame_fan",
+      "icon": "controller:blue"
+    },
+    {
+      "id": 42,
+      "title": "Minigame Pro",
+      "description": "In one game, win in all minigames",
+      "points": 50,
+      "event": "ach_minigame_pro",
+      "icon": "trophy:gold"
+    },
+    {
+      "id": 43,
+      "title": "Team Player",
+      "description": "In Tag Match, win without letting your opponents get a win",
+      "points": 10,
+      "event": "ach_team_player",
+      "icon": "together:green"
+    },
+    {
+      "id": 44,
+      "title": "Continuous Winner",
+      "description": "In Trio Challenge, clear selected stage",
+      "points": 5,
+      "event": "ach_continuous_winner",
+      "icon": "flag:green"
+    },
+    {
+      "id": 45,
+      "title": "Peak Performer",
+      "description": "In Trio Challenge, clear selected stage with an S rank",
+      "points": 25,
+      "event": "ach_peak_performer",
+      "icon": "medal:gold"
+    },
+    {
+      "id": 46,
+      "title": "Coin-Collecting Champ",
+      "description": "In Coin Battle, win and collect 50 or more coins during a playthrough",
+      "points": 10,
+      "event": "ach_coin_collecting_champ",
+      "icon": "coins:blue"
+    },
+    {
+      "id": 47,
+      "title": "Puzzle Party Boss",
+      "description": "In Sports & Puzzles, get 600 points in Mario's Puzzle Party",
+      "points": 50,
+      "event": "ach_puzzle_party_boss",
+      "icon": "puzzle:red"
+    },
+    {
+      "id": 48,
+      "title": "Block Star Boss",
+      "description": "In Sports & Puzzles, reach level 99 in Block Star",
+      "points": 50,
+      "event": "ach_block_star_boss",
+      "icon": "puzzle:blue"
+    },
+    {
+      "id": 49,
+      "title": "Stick and Spin Boss",
+      "description": "In Sports & Puzzles, reach level 99 in Stick and Spin",
+      "points": 50,
+      "event": "ach_stick_and_spin_boss",
+      "icon": "puzzle:purple"
+    },
+    {
+      "id": 50,
+      "title": "Super Star",
+      "description": "Play Mario Party mode 50 times",
+      "points": 50,
+      "event": "ach_super_star",
+      "icon": "star:pink"
+    },
+    {
+      "id": 51,
+      "title": "Coin Master",
+      "description": "Collect a total of 1,000 coins",
+      "points": 50,
+      "event": "ach_coin_master",
+      "icon": "trophy:orange"
+    },
+    {
+      "id": 52,
+      "title": "Minigame Master",
+      "description": "Win a total of 100 minigames",
+      "points": 50,
+      "event": "ach_minigame_master",
+      "icon": "controller:gold"
+    },
+    {
+      "id": 53,
+      "title": "S-Rank Legend",
+      "description": "Earn a skill grade of S in a minigame",
+      "points": 50,
+      "event": "ach_s_rank_legend",
+      "icon": "award:gold"
+    },
+    {
+      "id": 54,
+      "title": "A-Rank Master",
+      "description": "Earn a skill grade of A in a minigame",
+      "points": 25,
+      "event": "ach_a_rank_master",
+      "icon": "medal:orange"
+    },
+    {
+      "id": 55,
+      "title": "10-Streak Champion",
+      "description": "In Survival, win 10 times in a row",
+      "points": 50,
+      "event": "ach_10_streak_champion",
+      "icon": "flame:red"
+    },
+    {
+      "id": 56,
+      "title": "5-Streak Master",
+      "description": "In Survival, win 5 times in a row",
+      "points": 25,
+      "event": "ach_5_streak_master",
+      "icon": "flame:orange"
+    },
+    {
+      "id": 57,
+      "title": "Good Learner",
+      "description": "In Daily Challenge, get 3 Stars in a single pack",
+      "points": 5,
+      "event": "ach_good_learner",
+      "icon": "done:green"
+    },
+    {
+      "id": 58,
+      "title": "Golden Touch",
+      "description": "In Coin Battle, win and collect 100 or more coins during a playthrough",
+      "points": 50,
+      "event": "ach_golden_touch",
+      "icon": "gem:orange"
+    },
+    {
+      "id": 59,
+      "title": "Puzzle Party Pro",
+      "description": "In Sports & Puzzles, get 300 points in Mario's Puzzle Party",
+      "points": 25,
+      "event": "ach_puzzle_party_pro",
+      "icon": "puzzle:orange"
+    },
+    {
+      "id": 60,
+      "title": "Block Star Pro",
+      "description": "In Sports & Puzzles, reach level 50 in Block Star",
+      "points": 25,
+      "event": "ach_block_star_pro",
+      "icon": "puzzle:cyan"
+    },
+    {
+      "id": 61,
+      "title": "Stick and Spin Pro",
+      "description": "In Sports & Puzzles, reach level 50 in Stick and Spin",
+      "points": 25,
+      "event": "ach_stick_and_spin_pro",
+      "icon": "puzzle:green"
+    }
+  ]
+}

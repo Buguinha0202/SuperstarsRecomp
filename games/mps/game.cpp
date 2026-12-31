@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -14,6 +15,7 @@
 #include "lobby_client.h"
 #include "nvn/nvn_ultrawide.h"
 #include "overlay/overlay.h"
+#include "recomp_achievements.h"
 
 namespace nx {
 
@@ -647,6 +649,12 @@ void sync_discord_presence() {
         nx::discord::set_party(nullptr, 0, 0);
         nx::discord::set_activity(details.c_str(), state.c_str());
     }
+    std::string presence = details;
+    if (!state.empty() && state != "SuperstarsRecomp (PC)") {
+        if (!presence.empty()) presence += " • ";
+        presence += state;
+    }
+    nx::achievements::set_presence(presence.c_str());
 }
 
 namespace game {
@@ -669,6 +677,16 @@ void after_init() {
         g_current_board.clear();
         g_in_board_match = false;
     }
+    static bool atexit_registered = false;
+    if (!atexit_registered) {
+        atexit_registered = true;
+        std::atexit(nx::achievements::shutdown);
+    }
+#ifdef NX_VERSION_STRING
+    nx::achievements::init("SuperstarsRecomp", NX_VERSION_STRING);
+#else
+    nx::achievements::init("SuperstarsRecomp", "0.0.0");
+#endif
     sync_discord_presence();
 }
 
@@ -687,6 +705,8 @@ void first_frame() {
 }
 
 void frame_presented(uint64_t now_ns, int /*present_interval*/) {
+    nx::achievements::frame();
+    nx::poll_mps_achievements();
     if (now_ns - g_last_rpc_sync_ns >= 2'000'000'000ull) {
         g_last_rpc_sync_ns = now_ns;
         sync_discord_presence();

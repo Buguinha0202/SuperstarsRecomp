@@ -83,6 +83,16 @@ foreach(shader astc_decode.comp hdr_present.vert hdr_present.frag framegen_flow.
     list(APPEND NX_SHADER_SOURCES "${out}")
 endforeach()
 
+# RecompAchievements (third_party/rl_achievements, Recomp Achievements License 1.1; rcheevos & cJSON MIT):
+# local IPC client for RecompLauncher achievements and rich presence.
+set(RL_ACH_RETROACHIEVEMENTS OFF CACHE BOOL "" FORCE)
+set(RL_ACH_SAMPLES OFF CACHE BOOL "" FORCE)
+set(RL_ACH_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/rl_achievements/sdk EXCLUDE_FROM_ALL)
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(rl_achievements PRIVATE -Wno-macro-redefined)
+endif()
+
 # Unit tests of runtime pieces that build without the game (docs/nvn/WINDOWS-PLAN.md, "Test plan"): ctest.
 option(NX_TESTS "Build the standalone unit tests" OFF)
 if(NX_TESTS AND NOT ANDROID)
@@ -120,6 +130,10 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(crash_diagnostics_test tests/crash_diagnostics_test.cpp)
     target_include_directories(crash_diagnostics_test PRIVATE runtime/src)
     add_test(NAME crash_diagnostics COMMAND crash_diagnostics_test)
+    add_executable(mps_achievements_test tests/mps_achievements_test.cpp)
+    target_include_directories(mps_achievements_test PRIVATE runtime/src)
+    target_link_libraries(mps_achievements_test PRIVATE rl_achievements)
+    add_test(NAME mps_achievements COMMAND mps_achievements_test)
     add_executable(connect_internet_guard_test tests/connect_internet_guard_test.cpp)
     target_include_directories(connect_internet_guard_test PRIVATE runtime/include runtime/src)
     add_test(NAME connect_internet_guard COMMAND connect_internet_guard_test)
@@ -304,6 +318,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/main.cpp
     runtime/src/crash_recovery.cpp
     runtime/src/discord_rpc.cpp
+    runtime/src/recomp_achievements.cpp
     runtime/src/loader.cpp
     runtime/src/memory.cpp
     runtime/src/kernel.cpp
@@ -463,7 +478,7 @@ if(ANDROID)
     # Our ANativeActivity_onCreate (platform_android.cpp) runs first, on the UI thread, then calls the glue's.
     set_source_files_properties("${GLUE}/android_native_app_glue.c" PROPERTIES
         COMPILE_DEFINITIONS "ANativeActivity_onCreate=glue_ANativeActivity_onCreate")
-    target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} android log aaudio)
+    target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} rl_achievements android log aaudio)
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden -fno-semantic-interposition -march=armv8.2-a+crypto)
     # The glue's ANativeActivity_onCreate must be exported. 16 KB page alignment: Android 15+ devices with 16 KB pages.
     target_link_options(${NX_GAME} PRIVATE -u ANativeActivity_onCreate -Wl,-z,max-page-size=16384)
@@ -506,7 +521,7 @@ elseif(APPLE)
     add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_mac.cpp runtime/src/platform_linux_input.cpp
                    runtime/src/memguard_mac.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src third_party/imgui "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
-    target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
+    target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} rl_achievements SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden)
     # The executable loads near 0x1_0000_0000, below the guest ranges (0x40_0000_0000 and up). The game runs on its
     # own thread with a 64 MiB stack (platform_mac.cpp), so the main thread's stack size does not matter.
@@ -553,7 +568,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_linux.cpp runtime/src/platform_linux_input.cpp
                    runtime/src/memguard_linux.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src third_party/imgui "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
-    target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
+    target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} rl_achievements SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden)
     # The executable is position dependent and loads at 0x40_0000, far below the guest ranges (0x40_0000_0000 and
     # up); shared libraries and the host heap are mapped top-down from near 0x7fff_ffff_ffff. The game runs on its
@@ -586,7 +601,7 @@ else()
     if(MINGW)
         # LLVM-MinGW ships the XAudio2 2.9 import library under its SDK name. Its plain "xinput" is XInput 1.3 (the
         # DirectX 2010 redistributable, missing on a clean Windows); 1.4 ships with Windows 8 and later.
-        target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} xinput1_4 xaudio2_9 advapi32 ole32 psapi shell32 uuid winhttp ws2_32 secur32 crypt32 bcrypt)
+        target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} rl_achievements xinput1_4 xaudio2_9 advapi32 ole32 psapi shell32 uuid winhttp ws2_32 secur32 crypt32 bcrypt)
         if(NX_GAME_LIBRARY)
             # The C++ runtime shared with the game code library (one copy: LongJmp is thrown here and caught there),
             # so libc++.dll and libunwind.dll go next to the program. The UCRT stays a system DLL.
@@ -605,7 +620,7 @@ else()
             target_link_options(${NX_GAME} PRIVATE -static)
         endif()
     else()
-        target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} xinput xaudio2 ole32 psapi winhttp ws2_32 secur32 crypt32 bcrypt)
+        target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} rl_achievements xinput xaudio2 ole32 psapi winhttp ws2_32 secur32 crypt32 bcrypt)
     endif()
     if(WIN32)
         target_link_libraries(${NX_GAME} PRIVATE SDL3::SDL3-static)
