@@ -366,7 +366,7 @@ def recomplauncher_json(version, repo, bundled_python):
              "choices": [{"label": "Off", "set": {"low_vram_profile": "0"}}, {"label": "On", "set": {"low_vram_profile": "1"}}],
              "defaults": {"low_vram_profile": "0"}},
         ],
-        "saves": ["{install}/data/user/save"],
+        "saves": ["{install}/data/user"],
         "folders": {"logs": [{"path": "{install}/data"}]},
         "exit_codes": {"0": "ok", "1": "SuperstarsRecomp stopped with an error: its log is data/nx.log"},
     }

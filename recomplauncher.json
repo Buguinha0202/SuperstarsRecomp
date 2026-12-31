@@ -546,7 +546,7 @@
     }
   ],
   "saves": [
-    "{install}/data/user/save"
+    "{install}/data/user"
   ],
   "folders": {
     "logs": [
