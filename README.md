@@ -57,7 +57,7 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
   - **Real-Time Dynamic Button Prompts (in-game, launcher, and F1 overlay):** Crisp vector/Nunito ExtraBold **Nintendo**, **Xbox**, **PlayStation** (with DualSense HD Rumble, `+`/`-`, `L3`/`R3`), and **Keyboard** glyphs that switch automatically on the fly as soon as you press a key or controller button.
   - **4-Player Local Multiplayer:** Interactive visual controller mapper in `F1 → Controls`, plug-and-play SDL3 gamepads, and **Keyboard as Player 1** + controllers starting at Player 2.
   - **Optional Built-In Launcher Updates:** Checks GitHub Releases in the background and shows a non-blocking update banner on the Play screen (never prevents playing offline or without updating).
-  - **Extras:** Editable Player Name (`F1 → Audio`), **Discord Rich Presence**, **Fast-Forward (60 FPS pacing, 2×/3×/4×, Hold/Toggle, HUD badge, auto-disabled in Online/LAN)**, 13+ menu languages, and live performance overlay.
+  - **Extras:** Editable Player Name (`F1 → Audio`), **Recomp Achievements & Rich Presence** (61 offline achievements for RecompLauncher), **Save Export / Import (`.zip`)** in the Profiles modal, **Discord Rich Presence**, **Fast-Forward (60 FPS pacing, 2×/3×/4×, Hold/Toggle, HUD badge, auto-disabled in Online/LAN)**, 13+ menu languages, and live performance overlay.
 - **Zero-Friction Setup (No `prod.keys` needed for extracted folders)**
   - Point directly to an already-extracted `exefs/` + `romfs/` folder (**no `prod.keys` required**), **or** select a `.nsp` / `.xci` package (unpacked locally via bundled `nstool` with automatic `prod.keys` detection).
   - Automatic extraction of official HD launcher artwork directly from your own RomFS.
