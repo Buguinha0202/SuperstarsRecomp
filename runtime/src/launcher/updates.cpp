@@ -86,7 +86,7 @@ const char* suffix() {
 #if defined(_WIN32)
     return "-Windows-x64.zip";
 #elif defined(__APPLE__)
-    return "-macOS-arm64.tar.gz";
+    return "-macOS-arm64.zip";
 #else
     return appimage() ? "-Linux-x64.AppImage" : "-Linux-x64.tar.gz";
 #endif

@@ -429,7 +429,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SuperstarsRecomp-v${{ steps.ver.outputs.version }}-macOS-arm64
-          path: build/dist/SuperstarsRecomp-v${{ steps.ver.outputs.version }}-macOS-arm64.tar.gz
+          path: build/dist/SuperstarsRecomp-v${{ steps.ver.outputs.version }}-macOS-arm64.zip
 
       - name: Attach macOS arm64 asset to GitHub Release
         if: github.ref_type == 'tag' || inputs.publish == true
@@ -440,11 +440,11 @@ jobs:
           set -euo pipefail
           TAG="${{ steps.ver.outputs.tag }}"
           VER="${{ steps.ver.outputs.version }}"
-          TARGZ="build/dist/SuperstarsRecomp-v${VER}-macOS-arm64.tar.gz"
+          ZIP="build/dist/SuperstarsRecomp-v${VER}-macOS-arm64.zip"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$TARGZ" --clobber
+            gh release upload "$TAG" "$ZIP" --clobber
           else
-            ARGS=(release create "$TAG" "$TARGZ" --title "SuperstarsRecomp v${VER}")
+            ARGS=(release create "$TAG" "$ZIP" --title "SuperstarsRecomp v${VER}")
             if [ "${{ steps.ver.outputs.prerelease }}" = "true" ]; then
               ARGS+=(--prerelease)
             fi

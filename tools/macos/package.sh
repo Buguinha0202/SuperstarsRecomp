@@ -1,6 +1,6 @@
 #!/bin/bash
 # tools/macos/package.sh: builds the portable SuperstarsRecomp macOS Apple Silicon (arm64) release:
-#   build/dist/SuperstarsRecomp-v<version>-macOS-arm64.tar.gz
+#   build/dist/SuperstarsRecomp-v<version>-macOS-arm64.zip (containing SuperstarsRecomp.app)
 #
 # Env vars:
 #   TRANSLATOR=<dir>     published osx-arm64 spirv_harness (dotnet publish ... -r osx-arm64 --self-contained)
@@ -16,7 +16,10 @@ OUTDIR="$PWD/build/dist"
 VERSION="${VERSION:-$(tr -d '\r\n' < VERSION)}"
 REPO="${REPO:-Buguinha0202/SuperstarsRecomp}"
 NAME="SuperstarsRecomp-v${VERSION}-macOS-arm64"
-STAGE="$OUTDIR/$NAME"
+APP="$OUTDIR/SuperstarsRecomp.app"
+MACOS="$APP/Contents/MacOS"
+RES="$APP/Contents/Resources"
+STAGE="$MACOS"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 : "${TRANSLATOR:?TRANSLATOR=<a published osx-arm64 spirv_harness directory>}"
 
@@ -34,10 +37,38 @@ if nm "$B/mps" 2>/dev/null | grep -q ' _\?main_[0-9a-f]\{8\}'; then
     exit 1
 fi
 
-# ---- 2. Stage portable release folder ----
-rm -rf "$STAGE"
+# ---- 2. Stage .app bundle ----
+rm -rf "$APP"
 mkdir -p "$STAGE/lib" "$STAGE/game-build/tools/fonts" "$STAGE/game-build/tools/maxwell" \
-    "$STAGE/game-build/recomp" "$STAGE/game-build/include/nx" "$STAGE/game-build/translator"
+    "$STAGE/game-build/recomp" "$STAGE/game-build/include/nx" "$STAGE/game-build/translator" \
+    "$RES"
+
+cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>SuperstarsRecomp</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.buguinha0202.superstarsrecomp</string>
+    <key>CFBundleName</key>
+    <string>SuperstarsRecomp</string>
+    <key>CFBundleDisplayName</key>
+    <string>SuperstarsRecomp</string>
+    <key>CFBundleVersion</key>
+    <string>${VERSION}</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+EOF
 
 cp "$B/mps" "$STAGE/mps"
 chmod 755 "$STAGE/mps"
@@ -98,7 +129,7 @@ KIT_ID="$("$PY_FOR_ID" -I -B "$STAGE/game-build/gamebuild.py" id)"
 printf '%s\n' "$KIT_ID" > "$STAGE/game-build/kit-id.txt"
 
 # Launcher script (sets local MoltenVK ICD and Vulkan loader path)
-cat > "$STAGE/SuperstarsRecomp.command" <<'EOF'
+cat > "$STAGE/SuperstarsRecomp" <<'EOF'
 #!/bin/bash
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 export VK_ICD_FILENAMES="$DIR/lib/MoltenVK_icd.json"
@@ -106,26 +137,26 @@ export VK_DRIVER_FILES="$DIR/lib/MoltenVK_icd.json"
 export DYLD_FALLBACK_LIBRARY_PATH="$DIR/lib:${DYLD_FALLBACK_LIBRARY_PATH:-}"
 exec "$DIR/mps" "$@"
 EOF
-chmod 755 "$STAGE/SuperstarsRecomp.command"
+chmod 755 "$STAGE/SuperstarsRecomp"
 
 printf 'repo=%s\n' "$REPO" > "$STAGE/update.ini"
 
-cat > "$STAGE/README-macOS.txt" <<EOF
+cat > "$RES/README-macOS.txt" <<EOF
 SuperstarsRecomp v${VERSION} — macOS Apple Silicon (arm64, Beta / Experimental)
 ==============================================================================
 
 First-time setup:
 1. Install Apple Command Line Tools (provides clang++ for compiling your game copy):
      xcode-select --install
-2. If macOS Gatekeeper blocks the downloaded archive, clear the quarantine attribute inside the extracted folder:
-     xattr -dr com.apple.quarantine .
-3. Double-click SuperstarsRecomp.command (or run ./SuperstarsRecomp.command in Terminal).
+2. If macOS Gatekeeper blocks the downloaded app, clear the quarantine attribute:
+     xattr -dr com.apple.quarantine SuperstarsRecomp.app
+3. Open SuperstarsRecomp.app (double-click, or launch via RecompLauncher).
 4. Pick your own Mario Party Superstars copy (.nsp/.xci + prod.keys, or extracted exefs/romfs).
 
 Notes:
 - This macOS build runs via MoltenVK and is currently marked Beta / Experimental.
-- Saves, settings, and compiled game libraries are stored in ./data (portable) or
-  ~/Library/Application Support/SuperstarsRecomp.
+- Saves, settings, and compiled game libraries are stored in ./data inside the app bundle (portable)
+  or ~/Library/Application Support/SuperstarsRecomp.
 - No Nintendo game files, keys, shaders, or copyrighted assets are included.
 EOF
 
@@ -134,7 +165,8 @@ while IFS= read -r -d '' f; do
     if file "$f" | grep -q 'Mach-O'; then
         codesign --force --sign - "$f" >/dev/null 2>&1 || true
     fi
-done < <(find "$STAGE" -type f \( -name '*.dylib' -o -name 'mps' -o -name 'mps_art_decode' -o -name 'nstool' -o -name 'spirv_harness' -o -name 'createdump' \) -print0)
+done < <(find "$APP" -type f \( -name '*.dylib' -o -name 'mps' -o -name 'mps_art_decode' -o -name 'nstool' -o -name 'spirv_harness' -o -name 'createdump' \) -print0)
+codesign --force --sign - "$APP" >/dev/null 2>&1 || true
 
 # Write mps-manifest.txt matching tools/pack_release.py format
 python3 - "$STAGE" "$VERSION" <<'PYEOF'
@@ -162,7 +194,7 @@ with open(os.path.join(folder, manifest), "w", encoding="utf-8", newline="\n") a
 print(f"{folder}: {len(lines) - 2} files, version {version}")
 PYEOF
 
-# Create portable .tar.gz archive
-rm -f "$OUTDIR/$NAME.tar.gz"
-tar -C "$OUTDIR" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"
-ls -la "$OUTDIR/$NAME.tar.gz"
+# Create .zip archive containing SuperstarsRecomp.app (preserves permissions & symlinks)
+rm -f "$OUTDIR/$NAME.zip"
+ditto -c -k --keepParent "$APP" "$OUTDIR/$NAME.zip"
+ls -la "$OUTDIR/$NAME.zip"
