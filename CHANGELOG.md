@@ -6,6 +6,7 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 ## [Unreleased]
 
 ### Fixed
+- **Linux AppImage data folder isolation & RomFS validation (`SR-709FB5`):** switched the Linux AppImage default data root for Mario Party Superstars to `~/.local/share/superstarsrecomp` (with safe fallback to legacy `~/.local/share/superwonders` only when it contains an MPS install and not SuperWonders) in `runtime/src/platform_linux.cpp`, and validated `System.nx.bea` in `resolve_romfs_root()` (`runtime/src/hle_fs.cpp`) so mismatched or incomplete RomFS folders fail cleanly instead of segfaulting on boot.
 - **Shader precompilation crash/hang in `run_parallel()` (`SR-D74778`, `SR-951326`, `SR-70D167`, `SR-0644F0`):** moved the work-stealing cursor `std::atomic<size_t> next` into `struct Count` in `runtime/src/nvn/nvn_pipeline_async.cpp` so worker threads no longer dereference a stack variable that went out of scope before `count.cv.wait()` under `-O2` (corrupting the waiting `std::unique_lock` mutex pointer in `ntdll.dll`).
 
 ## [0.8.0] - 2026-12-31

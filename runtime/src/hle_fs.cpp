@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string_view>
@@ -194,10 +195,18 @@ void QueryMountRomCacheSize(CPU& c) {
     c.x[0] = kOk;
 }
 
+static bool is_valid_romfs_dir(const fs::path& dir) {
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec) || ec) return false;
+    if (std::strcmp(nx::game::kInfo.id, "mps") == 0) {
+        return fs::is_regular_file(dir / "System.nx.bea", ec) && !ec;
+    }
+    return !fs::is_empty(dir, ec) && !ec;
+}
+
 static fs::path resolve_romfs_root() {
     const fs::path root = data_root();
     const fs::path bundled = root / "extract" / "romfs";
-    std::error_code ec;
 
     std::string ini_romfs;
     int ini_copy = 1;
@@ -215,14 +224,20 @@ static fs::path resolve_romfs_root() {
 
     if (!ini_romfs.empty() && !ini_copy) {
         const fs::path custom = plat::u8path(ini_romfs);
-        if (fs::is_directory(custom, ec) && !ec) return custom;
+        if (is_valid_romfs_dir(custom)) return custom;
+        log("fs: ignoring invalid RomFS path from launcher.ini: %s", ini_romfs.c_str());
     }
-    if (fs::is_directory(bundled, ec) && !ec && !fs::is_empty(bundled, ec)) {
+    if (is_valid_romfs_dir(bundled)) {
         return bundled;
     }
     if (!ini_romfs.empty()) {
         const fs::path custom = plat::u8path(ini_romfs);
-        if (fs::is_directory(custom, ec) && !ec) return custom;
+        if (is_valid_romfs_dir(custom)) return custom;
+        log("fs: ignoring invalid RomFS path from launcher.ini: %s", ini_romfs.c_str());
+    }
+    if (std::strcmp(nx::game::kInfo.id, "mps") == 0) {
+        nx::fatal("RomFS at %s is missing System.nx.bea (wrong game folder or incomplete extraction — please re-run Setup with your Mario Party Superstars copy)",
+                  plat::path_utf8(bundled).c_str());
     }
     return bundled;
 }

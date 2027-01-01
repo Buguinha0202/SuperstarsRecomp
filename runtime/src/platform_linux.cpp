@@ -291,6 +291,20 @@ std::string default_data_root() {
         if (image && *image && appdir && realpath(appdir, mount) && self.rfind(std::string(mount) + "/", 0) == 0) {
             const char *xdg = std::getenv("XDG_DATA_HOME"), *home = std::getenv("HOME");
             const std::string base = xdg && *xdg ? xdg : std::string(home && *home ? home : "/tmp") + "/.local/share";
+            if (std::strcmp(nx::game::kInfo.id, "mps") == 0) {
+                const std::string mps_dir = base + "/superstarsrecomp";
+                const std::string legacy_dir = base + "/superwonders";
+                std::error_code lec;
+                const bool mps_empty = !std::filesystem::exists(mps_dir, lec) ||
+                                       (std::filesystem::is_directory(mps_dir, lec) &&
+                                        std::filesystem::is_empty(mps_dir, lec));
+                const bool legacy_has_mps = std::filesystem::is_regular_file(legacy_dir + "/game/libmps_game.so", lec) ||
+                                            std::filesystem::is_regular_file(legacy_dir + "/extract/romfs/System.nx.bea", lec);
+                const bool legacy_has_sw = std::filesystem::is_regular_file(legacy_dir + "/game/libsw_game.so", lec) ||
+                                           std::filesystem::is_regular_file(legacy_dir + "/data_root.txt", lec);
+                if (mps_empty && legacy_has_mps && !legacy_has_sw) return legacy_dir;
+                return mps_dir;
+            }
             return base + "/superwonders";
         }
         const std::string dir = self.substr(0, self.rfind('/'));
