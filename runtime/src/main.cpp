@@ -13,6 +13,7 @@
 #include "crash_recovery.h"
 #include "discord_rpc.h"
 #include "nextendo_client.h"
+#include "openpak_client.h"
 #include "kernel.h"
 #if NX_GAME_LIBRARY
 #include "launcher/launcher.h"
@@ -166,6 +167,8 @@ void boot() {
                                          : "1573462667874537472";
     discord::init(default_discord_id);  // override via NX_DISCORD_APP_ID
     nextendo::init(plat::data_root());
+    openpak::init(plat::data_root());
+    std::atexit(openpak::shutdown);
     memory_init();
 #if NX_GAME_LIBRARY
     // The start screen, when the game isn't set up or with --config: after the guest memory is reserved (so nothing it
@@ -176,6 +179,7 @@ void boot() {
     }
 #endif
     nextendo::start_session_heartbeat();
+    openpak::start_session_heartbeat();
     kernel_init();
     const ModuleInfo* mods[4];
     size_t mod_count = 0;

@@ -6,6 +6,7 @@
 #include "profile_image.h"
 #include "hle_net.h"
 #include "nextendo_client.h"
+#include "openpak_client.h"
 
 #include <nx/runtime.h>
 
@@ -112,13 +113,14 @@ std::shared_ptr<Service> profile() {
 std::shared_ptr<Service> manager_for_application() {
     auto s = std::make_shared<Service>("IManagerForApplication");
     s->cmds[0] = [](IpcCtx& c) {  // CheckAvailability -> Result (0 when available)
-        const bool avail = net::online_enabled() && nextendo::current_pid() != 0;
-        log("acc: CheckAvailability -> %d (online=%d pid=%llu)", int(avail), int(net::online_enabled()),
-            (unsigned long long)nextendo::current_pid());
+        const uint64_t pid = openpak::is_active() ? openpak::current_pid() : nextendo::current_pid();
+        const bool avail = net::online_enabled() && pid != 0;
+        log("acc: CheckAvailability -> %d (online=%d openpak=%d pid=%llu)", int(avail), int(net::online_enabled()),
+            int(openpak::is_active()), (unsigned long long)pid);
         return avail ? 0u : ((124u << 9) | 200u);
     };
     s->cmds[1] = [](IpcCtx& c) {  // GetAccountId
-        const uint64_t pid = nextendo::current_pid();
+        const uint64_t pid = openpak::is_active() ? openpak::current_pid() : nextendo::current_pid();
         log("acc: GetAccountId -> %llu", (unsigned long long)pid);
         c.push<uint64_t>(pid ? pid : 0x1234ABCD5678EF90ull);
         return 0u;
@@ -137,7 +139,9 @@ std::shared_ptr<Service> manager_for_application() {
         ctx->cmds[2] = [](IpcCtx& ac) { ac.push<uint8_t>(1); return 0u; };   // HasDone = true
         ctx->cmds[3] = [](IpcCtx&) {                                           // GetResult
             if (!net::online_enabled()) return (124u << 9) | 200u;
-            const std::string tok = nextendo::get_baas_id_token("1.2.1");
+            const std::string tok = openpak::is_active()
+                ? openpak::get_baas_id_token(openpak::kMpsTitleId)
+                : nextendo::get_baas_id_token("1.2.1");
             log("acc: AsyncContext::GetResult -> tok_len=%zu", tok.size());
             return tok.empty() ? ((124u << 9) | 200u) : 0u;
         };
@@ -145,7 +149,9 @@ std::shared_ptr<Service> manager_for_application() {
         return 0u;
     };
     s->cmds[3] = [](IpcCtx& c) {  // LoadIdTokenCache(out buffer) -> u32 size
-        const std::string jwt = nextendo::get_baas_id_token("1.2.1");
+        const std::string jwt = openpak::is_active()
+            ? openpak::get_baas_id_token(openpak::kMpsTitleId)
+            : nextendo::get_baas_id_token("1.2.1");
         Buffer out = c.out_buf(0);
         const uint32_t n = (out.addr && !jwt.empty()) ? uint32_t(std::min<size_t>(out.size, jwt.size())) : 0u;
         if (n) std::memcpy(reinterpret_cast<void*>(out.addr), jwt.data(), n);

@@ -28,6 +28,7 @@ void ldn_ui_status(std::string& state, std::string& local_ip, uint16_t& port, in
 #include "overlay/overlay_ui.h"
 #include "crash_recovery.h"
 #include "nextendo_client.h"
+#include "openpak_client.h"
 #include "platform.h"
 #include "svc_am.h"
 #include "user_profiles.h"
@@ -2624,6 +2625,34 @@ void online_tab(MenuContext& c) {
     if (rows::action("Local IP (click to copy)", addr_val, "Your active IPv4 address. Click to copy.", true)) {
         ImGui::SetClipboardText(ldn_ip.c_str());
         ui::notify("IP copied to clipboard!");
+    }
+
+    rows::section("OpenPak Online (Cross-Play)");
+    const openpak::Status op_st = openpak::status();
+    bool op_on = op_st.enabled;
+    if (rows::toggle("OpenPak Online", &op_on, false,
+                     "Optional cross-play with CFW Switch and Harbor via OpenPak (uses native in-game Online Play; off by default).")) {
+        openpak::set_enabled(op_on);
+        if (op_on) openpak::start_session_heartbeat();
+        ui::notify(op_on ? "OpenPak Online enabled." : "OpenPak Online disabled (Relay / Local Lobby restored).");
+    }
+    std::string op_acc = op_st.login_in_progress
+        ? "Signing in (check browser)..."
+        : (op_st.signed_in
+               ? (!op_st.display_name.empty()
+                      ? (op_st.display_name + (op_st.handle.empty() ? "" : " (@" + op_st.handle + ")"))
+                      : (!op_st.handle.empty() ? ("@" + op_st.handle) : ("PID " + std::to_string(op_st.pid))))
+               : (op_st.last_error.empty() ? "Not signed in" : op_st.last_error));
+    if (rows::action(op_st.signed_in ? "Sign out of OpenPak" : "Sign in with OpenPak", op_acc.c_str(),
+                     "Sign in to your OpenPak account in your browser (OAuth 2.0 + PKCE).",
+                     !op_st.login_in_progress, op_st.signed_in)) {
+        if (op_st.signed_in) {
+            openpak::sign_out();
+            ui::notify("Signed out of OpenPak.");
+        } else {
+            openpak::begin_oauth_login();
+            ui::notify("Browser opened for OpenPak sign-in.");
+        }
     }
 
     rows::end();

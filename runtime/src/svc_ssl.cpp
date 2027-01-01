@@ -1,10 +1,12 @@
 // Horizon "ssl" IPC service backed by Windows Schannel (with ALPN h2 support for Nextendo NPLN).
 #include "ipc.h"
 #include "hle_net.h"
+#include "openpak_client.h"
 
 #include <nx/runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -59,6 +61,7 @@ struct SSL_METHOD;
 
 struct OpenSslApi {
     void* handle = nullptr;
+    void* crypto_handle = nullptr;
     const SSL_METHOD* (*TLS_client_method)() = nullptr;
     SSL_CTX* (*SSL_CTX_new)(const SSL_METHOD*) = nullptr;
     void (*SSL_CTX_free)(SSL_CTX*) = nullptr;
@@ -76,20 +79,43 @@ struct OpenSslApi {
     int (*SSL_pending)(const SSL*) = nullptr;
     int (*SSL_get_error)(const SSL*, int) = nullptr;
     void (*SSL_get0_alpn_selected)(const SSL*, const unsigned char**, unsigned int*) = nullptr;
+    void* (*SSL_get_peer_cert_chain)(const SSL*) = nullptr;
+    int (*OPENSSL_sk_num)(const void*) = nullptr;
+    void* (*OPENSSL_sk_value)(const void*, int) = nullptr;
+    int (*i2d_X509)(void*, unsigned char**) = nullptr;
+    void* (*X509_get_pubkey)(void*) = nullptr;
+    int (*X509_verify)(void*, void*) = nullptr;
+    void (*EVP_PKEY_free)(void*) = nullptr;
     bool ok = false;
+    bool pin_ok = false;
 };
 
 const OpenSslApi& openssl() {
     static const OpenSslApi api = []() {
         OpenSslApi a;
-        a.handle = dlopen("libssl.so.3", RTLD_NOW | RTLD_LOCAL);
-        if (!a.handle) a.handle = dlopen("libssl.so", RTLD_NOW | RTLD_LOCAL);
+#if defined(__APPLE__)
+        const char* ssl_libs[] = {"libssl.3.dylib", "libssl.1.1.dylib", "libssl.dylib"};
+        const char* crypto_libs[] = {"libcrypto.3.dylib", "libcrypto.1.1.dylib", "libcrypto.dylib"};
+#else
+        const char* ssl_libs[] = {"libssl.so.3", "libssl.so.1.1", "libssl.so"};
+        const char* crypto_libs[] = {"libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so"};
+#endif
+        for (const char* lib : ssl_libs) {
+            a.handle = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
+            if (a.handle) break;
+        }
         if (!a.handle) {
             log("ssl: dlopen(libssl) failed: %s", dlerror());
             return a;
         }
+        for (const char* lib : crypto_libs) {
+            a.crypto_handle = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
+            if (a.crypto_handle) break;
+        }
         auto load = [&](auto& fn, const char* name) {
-            fn = reinterpret_cast<std::decay_t<decltype(fn)>>(dlsym(a.handle, name));
+            void* sym = dlsym(a.handle, name);
+            if (!sym && a.crypto_handle) sym = dlsym(a.crypto_handle, name);
+            fn = reinterpret_cast<std::decay_t<decltype(fn)>>(sym);
             return fn != nullptr;
         };
         a.ok = load(a.TLS_client_method, "TLS_client_method") &&
@@ -109,6 +135,13 @@ const OpenSslApi& openssl() {
                load(a.SSL_pending, "SSL_pending") &&
                load(a.SSL_get_error, "SSL_get_error") &&
                load(a.SSL_get0_alpn_selected, "SSL_get0_alpn_selected");
+        a.pin_ok = load(a.SSL_get_peer_cert_chain, "SSL_get_peer_cert_chain") &&
+                   (load(a.OPENSSL_sk_num, "OPENSSL_sk_num") || load(a.OPENSSL_sk_num, "sk_num")) &&
+                   (load(a.OPENSSL_sk_value, "OPENSSL_sk_value") || load(a.OPENSSL_sk_value, "sk_value")) &&
+                   load(a.i2d_X509, "i2d_X509") &&
+                   load(a.X509_get_pubkey, "X509_get_pubkey") &&
+                   load(a.X509_verify, "X509_verify") &&
+                   load(a.EVP_PKEY_free, "EVP_PKEY_free");
         if (!a.ok) log("ssl: missing required OpenSSL symbols in libssl");
         return a;
     }();
@@ -297,6 +330,40 @@ struct SslConnectionState {
                 break;
             }
             if (st != SEC_I_CONTINUE_NEEDED) return kSslIoError;
+        }
+
+        if (openpak::is_active() && openpak::is_switch_host(sni)) {
+            PCCERT_CONTEXT leaf = nullptr;
+            bool pinned = false;
+            if (QueryContextAttributesW(&ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &leaf) == SEC_E_OK && leaf) {
+                PCCERT_CONTEXT cur = CertDuplicateCertificateContext(leaf);
+                for (int depth = 0; depth < 8 && cur; ++depth) {
+                    std::array<uint8_t, 32> spki{};
+                    if (openpak::extract_x509_spki_sha256(cur->pbCertEncoded, cur->cbCertEncoded, spki) &&
+                        openpak::verify_spki_sha256(spki)) {
+                        pinned = true;
+                        break;
+                    }
+                    DWORD check_flags = CERT_STORE_SIGNATURE_FLAG;
+                    PCCERT_CONTEXT issuer =
+                        CertGetIssuerCertificateFromStore(leaf->hCertStore, cur, nullptr, &check_flags);
+                    CertFreeCertificateContext(cur);
+                    if (!issuer || (check_flags & CERT_STORE_SIGNATURE_FLAG) != 0) {
+                        if (issuer) CertFreeCertificateContext(issuer);
+                        cur = nullptr;
+                        break;
+                    }
+                    cur = issuer;
+                }
+                if (cur) CertFreeCertificateContext(cur);
+                CertFreeCertificateContext(leaf);
+            }
+            if (!pinned) {
+                log("ssl: OpenPak SPKI pin check failed for %s", sni.c_str());
+                handshake_done = false;
+                cleanup();
+                return kSslIoError;
+            }
         }
 
         QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes);
@@ -518,6 +585,43 @@ struct SslConnectionState {
 
         const int rc = ossl.SSL_connect(ssl);
         if (rc == 1) {
+            if (openpak::is_active() && openpak::is_switch_host(sni)) {
+                bool pinned = false;
+                if (ossl.pin_ok) {
+                    void* chain = ossl.SSL_get_peer_cert_chain(ssl);
+                    const int ncerts = chain ? ossl.OPENSSL_sk_num(chain) : 0;
+                    void* prev_cert = nullptr;
+                    for (int i = 0; i < ncerts && i < 8; ++i) {
+                        void* cert = ossl.OPENSSL_sk_value(chain, i);
+                        if (!cert) break;
+                        if (prev_cert) {
+                            void* pkey = ossl.X509_get_pubkey(cert);
+                            const int sig_ok = pkey ? ossl.X509_verify(prev_cert, pkey) : 0;
+                            if (pkey) ossl.EVP_PKEY_free(pkey);
+                            if (sig_ok != 1) break;
+                        }
+                        const int der_len = ossl.i2d_X509(cert, nullptr);
+                        if (der_len > 0 && der_len <= 16384) {
+                            std::vector<uint8_t> der(static_cast<size_t>(der_len));
+                            unsigned char* p = der.data();
+                            if (ossl.i2d_X509(cert, &p) == der_len) {
+                                std::array<uint8_t, 32> spki{};
+                                if (openpak::extract_x509_spki_sha256(der.data(), der.size(), spki) &&
+                                    openpak::verify_spki_sha256(spki)) {
+                                    pinned = true;
+                                    break;
+                                }
+                            }
+                        }
+                        prev_cert = cert;
+                    }
+                }
+                if (!pinned) {
+                    log("ssl: OpenPak SPKI pin check failed for %s", sni.c_str());
+                    cleanup();
+                    return kSslIoError;
+                }
+            }
             handshake_done = true;
             const unsigned char* sel = nullptr;
             unsigned int sel_len = 0;

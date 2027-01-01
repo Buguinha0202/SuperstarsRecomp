@@ -137,6 +137,15 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(connect_internet_guard_test tests/connect_internet_guard_test.cpp)
     target_include_directories(connect_internet_guard_test PRIVATE runtime/include runtime/src)
     add_test(NAME connect_internet_guard COMMAND connect_internet_guard_test)
+    add_executable(openpak_client_test tests/openpak_client_test.cpp runtime/src/openpak_client.cpp)
+    target_include_directories(openpak_client_test PRIVATE runtime/src)
+    if(WIN32)
+        target_link_libraries(openpak_client_test PRIVATE winhttp ws2_32 bcrypt shell32)
+    else()
+        find_package(Threads REQUIRED)
+        target_link_libraries(openpak_client_test PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME openpak_client COMMAND openpak_client_test)
     add_executable(fast_forward_test tests/fast_forward_test.cpp)
     target_include_directories(fast_forward_test PRIVATE runtime/src)
     add_test(NAME fast_forward COMMAND fast_forward_test)
@@ -336,6 +345,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/svc_friends.cpp
     runtime/src/svc_ssl.cpp
     runtime/src/nextendo_client.cpp
+    runtime/src/openpak_client.cpp
     runtime/src/user_profiles.cpp
     runtime/src/profile_image.cpp
     runtime/src/hle_ro.cpp

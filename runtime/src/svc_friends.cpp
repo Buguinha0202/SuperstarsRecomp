@@ -3,6 +3,7 @@
 #include "kernel.h"
 #include "hle_net.h"
 #include "nextendo_client.h"
+#include "openpak_client.h"
 
 #include <nx/runtime.h>
 
@@ -32,11 +33,18 @@ std::shared_ptr<Service> make_friend_service() {
         Buffer out = c.out_buf(0);
         uint32_t written = 0;
         if (net::online_enabled() && out.addr && out.size >= sizeof(uint64_t)) {
-            auto friends = nextendo::get_friends();
             const uint32_t max_cnt = uint32_t(out.size / sizeof(uint64_t));
             auto* dst = reinterpret_cast<uint64_t*>(out.addr);
-            for (size_t i = offset; i < friends.size() && written < max_cnt; ++i) {
-                dst[written++] = friends[i].pid;
+            if (openpak::is_active()) {
+                auto friends = openpak::get_friends();
+                for (size_t i = offset; i < friends.size() && written < max_cnt; ++i) {
+                    dst[written++] = friends[i].pid;
+                }
+            } else {
+                auto friends = nextendo::get_friends();
+                for (size_t i = offset; i < friends.size() && written < max_cnt; ++i) {
+                    dst[written++] = friends[i].pid;
+                }
             }
         }
         log("friend: GetFriendListIds(off=%u) -> %u", offset, written);
@@ -50,33 +58,44 @@ std::shared_ptr<Service> make_friend_service() {
         constexpr size_t kFriendSize = 0x200;
         uint32_t written = 0;
         if (net::online_enabled() && out.addr && out.size >= kFriendSize) {
-            auto friends = nextendo::get_friends();
             const uint32_t max_cnt = uint32_t(out.size / kFriendSize);
             auto* base = reinterpret_cast<uint8_t*>(out.addr);
-            for (size_t i = offset; i < friends.size() && written < max_cnt; ++i) {
+            const auto write_entry = [&](uint64_t pid, const std::string& username, uint32_t presence_status,
+                                         bool same_app, uint64_t title_id) {
                 uint8_t* entry = base + written * kFriendSize;
                 std::memset(entry, 0, kFriendSize);
-                const auto& f = friends[i];
                 // +0x00: nn::account::Uid (non-zero)
-                std::memcpy(entry + 0x00, &f.pid, sizeof(uint64_t));
+                std::memcpy(entry + 0x00, &pid, sizeof(uint64_t));
                 const uint64_t uid_hi = 1;
                 std::memcpy(entry + 0x08, &uid_hi, sizeof(uint64_t));
                 // +0x10: NetworkServiceAccountId (pid)
-                std::memcpy(entry + 0x10, &f.pid, sizeof(uint64_t));
+                std::memcpy(entry + 0x10, &pid, sizeof(uint64_t));
                 // +0x18: Nickname (char[33])
-                const size_t nlen = std::min<size_t>(f.username.size(), 32);
-                std::memcpy(entry + 0x18, f.username.data(), nlen);
+                const size_t nlen = std::min<size_t>(username.size(), 32);
+                std::memcpy(entry + 0x18, username.data(), nlen);
                 // +0x40: FriendPresence (LastPlayedApplication at +0x00, LastUpdateTime at +0x10, Status at +0x18, SameApp at +0x1c)
-                const uint64_t title_id = 0x010015100B514000ULL;
                 std::memcpy(entry + 0x40, &title_id, sizeof(uint64_t));
                 std::memcpy(entry + 0x48, &title_id, sizeof(uint64_t));
                 const int64_t now_ts = std::time(nullptr);
                 std::memcpy(entry + 0x50, &now_ts, sizeof(int64_t));
-                std::memcpy(entry + 0x58, &f.presence_status, sizeof(uint32_t));
-                entry[0x5C] = f.same_app ? 1 : 0;
+                std::memcpy(entry + 0x58, &presence_status, sizeof(uint32_t));
+                entry[0x5C] = same_app ? 1 : 0;
                 // +0x128: IsValid
                 entry[0x128] = 1;
                 ++written;
+            };
+            if (openpak::is_active()) {
+                auto friends = openpak::get_friends();
+                for (size_t i = offset; i < friends.size() && written < max_cnt; ++i) {
+                    const auto& f = friends[i];
+                    write_entry(f.pid, f.username, f.presence_status, f.same_app, 0x01006FE013472000ULL);
+                }
+            } else {
+                auto friends = nextendo::get_friends();
+                for (size_t i = offset; i < friends.size() && written < max_cnt; ++i) {
+                    const auto& f = friends[i];
+                    write_entry(f.pid, f.username, f.presence_status, f.same_app, 0x010015100B514000ULL);
+                }
             }
         }
         log("friend: GetFriendList(off=%u) -> %u", offset, written);
