@@ -1,6 +1,6 @@
 <div align="center">
 
-# SuperstarsRecomp — Mario Party Superstars Recompiled (PC Port)
+# SuperstarsRecomp — Mario Party Superstars Recomp / Recompiled (PC Port)
 
 **A native PC (Windows, Linux / Steam Deck & macOS Apple Silicon Beta) static recompilation of *Mario Party Superstars* (Nintendo Switch)**
 
@@ -23,7 +23,7 @@
 
 ## Overview
 
-**SuperstarsRecomp** statically recompiles *Mario Party Superstars*' AArch64 Switch binaries (`main`, `subsdk0`, `subsdk1`, `sdk`, and every dynamic `.nro` board, menu, and minigame module) into native x86-64 C++ libraries, paired with a custom Vulkan NVN graphics backend, HLE Switch OS layer, built-in Online Lobby & LAN multiplayer, and an integrated HD launcher.
+**SuperstarsRecomp** (Mario Party Superstars Recomp) statically recompiles *Mario Party Superstars*' AArch64 Switch binaries (`main`, `subsdk0`, `subsdk1`, `sdk`, and every dynamic `.nro` board, menu, and minigame module) into native x86-64 C++ libraries, paired with a custom Vulkan NVN graphics backend, HLE Switch OS layer, built-in Online Lobby & LAN multiplayer, and an integrated HD launcher.
 
 No emulator, no JIT overhead — just native PC execution with crisp high-resolution visuals, rock-solid 60 FPS pacing, and one-click setup on **Windows**, **Linux**, and **Steam Deck**.
 
@@ -52,7 +52,7 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
 - **Linux, Steam Deck & macOS Apple Silicon (Beta) Support**
   - Official **AppImage** and portable **`.tar.gz`** releases with bundled SDL3.
   - Automatic **Steam Deck / Gamescope** `1280×800` fullscreen detection and dedicated **Steam Deck (800p)** preset.
-  - **macOS Apple Silicon (`arm64`, Beta / Experimental):** Portable MoltenVK bundle (`-macOS-arm64.tar.gz`); requires Xcode Command Line Tools (`xcode-select --install`) for one-time local game library compilation.
+  - **macOS Apple Silicon (`arm64`, Beta / Experimental):** Portable MoltenVK bundle (`-macOS-arm64.zip`); requires Xcode Command Line Tools (`xcode-select --install`) for one-time local game library compilation.
 - **Dynamic Controls & Quality-of-Life**
   - **Real-Time Dynamic Button Prompts (in-game, launcher, and F1 overlay):** Crisp vector/Nunito ExtraBold **Nintendo**, **Xbox**, **PlayStation** (with DualSense HD Rumble, `+`/`-`, `L3`/`R3`), and **Keyboard** glyphs that switch automatically on the fly as soon as you press a key or controller button.
   - **4-Player Local Multiplayer:** Interactive visual controller mapper in `F1 → Controls`, plug-and-play SDL3 gamepads, and **Keyboard as Player 1** + controllers starting at Player 2.
