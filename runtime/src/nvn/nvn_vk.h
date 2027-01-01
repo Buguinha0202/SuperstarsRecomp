@@ -241,6 +241,7 @@ Upload upload_alloc(uint64_t size, uint64_t align);
 // decoder), freed when the submit being recorded retires.
 Upload staging_alloc(uint64_t size);
 // nvn_pipeline_cache.cpp: the on-disk pipeline cache, and the cost of what the replay creates (logged per window).
+bool pipeline_cache_disabled();
 VkPipelineCache pipeline_cache();
 void pipeline_cache_save(bool force = false);
 void save_pipeline_keys(bool force = false);

@@ -74,10 +74,27 @@ void save_pipeline_cache(bool force) {
 
 }  // namespace
 
+bool pipeline_cache_disabled() {
+    static const bool disabled = [] {
+        if (const char* e = std::getenv("NX_PIPELINE_CACHE")) {
+            if (e[0] == '0') return true;
+            if (e[0] == '1') return false;
+        }
+        VkPhysicalDeviceProperties p{};
+        p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
+        if (p.vendorID == 0x8086 && (p.deviceID & 0xFF00u) == 0x1900u) {
+            log("nvn/vk: pipeline cache disabled by default on Intel Gen9 Skylake (#47; NX_PIPELINE_CACHE=1 overrides)");
+            return true;
+        }
+        return false;
+    }();
+    return disabled;
+}
+
 VkPipelineCache pipeline_cache() {
     if (g_tried) return g_cache;
     g_tried = true;
-    if (const char* e = std::getenv("NX_PIPELINE_CACHE"); e && e[0] == '0') return VK_NULL_HANDLE;
+    if (pipeline_cache_disabled()) return VK_NULL_HANDLE;
     VkPhysicalDeviceProperties p{};
     p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
     char name[64];

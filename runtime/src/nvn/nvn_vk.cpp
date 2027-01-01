@@ -413,7 +413,9 @@ bool init() {
     } fport;
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
-    const bool no_dyn_render = std::getenv("NX_NO_DYNAMIC_RENDERING") != nullptr;
+    const bool is_intel_gen9_skylake = (props.vendorID == 0x8086 && (props.deviceID & 0xFF00u) == 0x1900u);
+    const char* dyn_env = std::getenv("NX_NO_DYNAMIC_RENDERING");
+    const bool no_dyn_render = dyn_env ? (dyn_env[0] != '0') : is_intel_gen9_skylake;
     const bool has_vk13 = props.apiVersion >= VK_API_VERSION_1_3;
     const bool has_vk12 = props.apiVersion >= VK_API_VERSION_1_2;
     void** feat_next = &features.pNext;
@@ -678,7 +680,7 @@ bool init() {
             g_gpl = false;
             log("nvn/vk: dynamicRendering unavailable (Vulkan %u.%u%s): using VkRenderPass fallback",
                 VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
-                no_dyn_render ? ", NX_NO_DYNAMIC_RENDERING" : "");
+                no_dyn_render ? (dyn_env ? ", NX_NO_DYNAMIC_RENDERING" : ", Intel Gen9 Skylake") : "");
         }
 #ifdef VK_EXT_DEVICE_FAULT_EXTENSION_NAME
         p_vkGetDeviceFaultInfoEXT =

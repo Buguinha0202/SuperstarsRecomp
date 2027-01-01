@@ -90,6 +90,7 @@ bool open_pipeline_keys_path() {
 void load_pipeline_keys() {
     if (g_pipeline_keys_loaded) return;
     g_pipeline_keys_loaded = true;
+    if (pipeline_cache_disabled()) return;
     open_pipeline_keys_path();
     FILE* f = plat::fopen_utf8(g_pipeline_keys_path, "rb");
     if (!f) return;
@@ -476,6 +477,10 @@ void write_pipeline_keys(const std::string& path, const PipelineKeysHeader& h,
 }  // namespace
 
 void save_pipeline_keys(bool force) {
+    if (pipeline_cache_disabled()) {
+        if (force) wait_background_writes();
+        return;
+    }
     // The standalone launcher also initializes Vulkan. It can shut down before
     // the game loads its recorded keys; never replace the player's cache with
     // that launcher's empty in-memory list. Wait for any earlier async write.
