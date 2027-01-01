@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Fixed
+- **Shader precompilation crash/hang in `run_parallel()` (`SR-D74778`, `SR-951326`, `SR-70D167`, `SR-0644F0`):** moved the work-stealing cursor `std::atomic<size_t> next` into `struct Count` in `runtime/src/nvn/nvn_pipeline_async.cpp` so worker threads no longer dereference a stack variable that went out of scope before `count.cv.wait()` under `-O2` (corrupting the waiting `std::unique_lock` mutex pointer in `ntdll.dll`).
+
 ## [0.8.0] - 2026-12-31
 
 > *Note: `kGameLibAbi` bumped to `6`, so the launcher will automatically rebuild the game libraries on first launch.*

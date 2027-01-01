@@ -100,6 +100,7 @@ void run_parallel(std::vector<std::function<void()>>& jobs, const std::function<
         std::mutex lock;
         std::condition_variable cv;
         size_t left = 0;
+        std::atomic<size_t> next{0};
     } count;
     if (max_workers == 0) {
         count.left = jobs.size();
@@ -110,13 +111,12 @@ void run_parallel(std::vector<std::function<void()>>& jobs, const std::function<
                 if (--count.left == 0) count.cv.notify_all();
             });
     } else {
-        std::atomic<size_t> next{0};
         const size_t workers = std::min<size_t>(max_workers, jobs.size());
         count.left = workers;
         for (size_t w = 0; w < workers; w++)
-            pool().push([&count, &jobs, &next] {
+            pool().push([&count, &jobs] {
                 for (;;) {
-                    const size_t idx = next.fetch_add(1, std::memory_order_relaxed);
+                    const size_t idx = count.next.fetch_add(1, std::memory_order_relaxed);
                     if (idx >= jobs.size()) break;
                     jobs[idx]();
                 }

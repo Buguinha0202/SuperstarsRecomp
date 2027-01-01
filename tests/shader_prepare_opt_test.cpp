@@ -106,6 +106,7 @@ void run_parallel(Pool& pool, std::vector<std::function<void()>>& jobs,
         std::mutex lock;
         std::condition_variable cv;
         size_t left = 0;
+        std::atomic<size_t> next{0};
     } count;
     if (max_workers == 0) {
         count.left = jobs.size();
@@ -117,13 +118,12 @@ void run_parallel(Pool& pool, std::vector<std::function<void()>>& jobs,
             });
         }
     } else {
-        std::atomic<size_t> next{0};
         const size_t workers = std::min<size_t>(max_workers, jobs.size());
         count.left = workers;
         for (size_t w = 0; w < workers; w++) {
-            pool.push([&count, &jobs, &next] {
+            pool.push([&count, &jobs] {
                 for (;;) {
-                    const size_t idx = next.fetch_add(1, std::memory_order_relaxed);
+                    const size_t idx = count.next.fetch_add(1, std::memory_order_relaxed);
                     if (idx >= jobs.size()) break;
                     jobs[idx]();
                 }
@@ -254,11 +254,37 @@ void test_batch_spirv_and_module_cleanup() {
     std::printf("PASS: test_batch_spirv_and_module_cleanup\n");
 }
 
+void test_bounded_run_parallel_o2_stress() {
+    Pool pool(8);
+    constexpr size_t kJobs = 64;
+    constexpr int kBatches = 50;
+    for (unsigned cap : {4u, 6u}) {
+        std::atomic<int> ticks{0};
+        for (int b = 0; b < kBatches; b++) {
+            std::vector<std::atomic<int>> ran(kJobs);
+            for (auto& r : ran) r.store(0);
+            std::vector<std::function<void()>> jobs;
+            jobs.reserve(kJobs);
+            for (size_t i = 0; i < kJobs; i++) {
+                jobs.push_back([i, &ran] {
+                    std::this_thread::yield();
+                    ran[i].fetch_add(1, std::memory_order_relaxed);
+                });
+            }
+            run_parallel(pool, jobs, [&] { ticks.fetch_add(1, std::memory_order_relaxed); }, cap);
+            for (size_t i = 0; i < kJobs; i++) assert(ran[i].load() == 1);
+        }
+        std::printf("PASS: test_bounded_run_parallel_o2_stress (cap=%u, batches=%d, ticks=%d)\n",
+                    cap, kBatches, ticks.load());
+    }
+}
+
 }  // namespace
 
 int main() {
     test_gpl_dedup();
     test_bounded_run_parallel();
+    test_bounded_run_parallel_o2_stress();
     test_batch_spirv_and_module_cleanup();
     std::printf("ALL PASS\n");
     return 0;
