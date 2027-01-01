@@ -284,6 +284,7 @@ void gpu_checkpoint(VkCommandBuffer cb, const char* kind, const char* a, const c
     log("%s", msg);
     nx::flush_log(1000);
     crash_recovery::record_fatal(msg);
+    crash_recovery::spawn_crash_dialog_now();
     std::fprintf(stderr, "%s\n", msg);
     std::fflush(stderr);
     _exit(4);

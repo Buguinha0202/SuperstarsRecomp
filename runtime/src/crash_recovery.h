@@ -46,6 +46,11 @@ void on_boot();
 // Called on clean process exit (exit_process(0)) to remove session.lock.
 void on_clean_exit();
 
+// Pre-caches executable path so crash handlers can spawn --crash-dialog with zero heap allocations.
+void arm_crash_dialog_spawn();
+void spawn_crash_dialog_now();
+int run_crash_dialog_process();
+
 // Runtime metadata updates so crash/bug reports know GPU, driver, active minigame NRO, settings, and fatal reason.
 void set_gpu_name(const char* name);
 void set_gpu_info(const char* name, const char* driver);

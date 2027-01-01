@@ -1,6 +1,7 @@
 #include "crash_recovery.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -27,7 +28,11 @@
 #include <windows.h>
 #include <winhttp.h>
 #elif !defined(__ANDROID__)
+#include <SDL3/SDL.h>
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -54,6 +59,15 @@ std::string g_settings_summary;
 std::string g_active_nro;
 std::string g_fatal_msg;
 bool g_lock_armed = false;
+
+std::atomic<bool> g_crash_dialog_armed{false};
+std::atomic<bool> g_crash_dialog_spawned{false};
+#if defined(_WIN32)
+wchar_t g_self_exe_w[4096]{};
+wchar_t g_crash_cmdline_w[4200]{};
+#elif !defined(__ANDROID__)
+char g_self_exe[4096]{};
+#endif
 
 bool g_has_pending_crash = false;
 CrashReportInfo g_pending_crash;
@@ -434,6 +448,7 @@ bool http_post_json(const std::string&, const std::string&,
 #endif
 
 fs::path session_lock_path() { return plat::u8path(plat::data_root()) / "session.lock"; }
+fs::path last_crash_path() { return plat::u8path(plat::data_root()) / "last_crash.txt"; }
 fs::path reports_dir_path() { return plat::u8path(plat::data_root()) / "crash_reports"; }
 fs::path backups_dir_path() { return plat::u8path(plat::data_root()) / "save_backups"; }
 
@@ -758,6 +773,13 @@ CrashReportInfo build_and_save_report(bool is_crash, const std::string& version,
         std::fflush(f);
         std::fclose(f);
     }
+    if (is_crash) {
+        if (FILE* lf = plat::fopen_utf8(plat::path_utf8(last_crash_path()), "wb")) {
+            std::fwrite(info.report_text.data(), 1, info.report_text.size(), lf);
+            std::fflush(lf);
+            std::fclose(lf);
+        }
+    }
     prune_old_entries(rdir, is_crash ? "crash_" : "bug_", false, kMaxSavedReports);
 
     std::ostringstream hdr_md;
@@ -820,8 +842,8 @@ void on_boot() {
     if (had_lock || test_forced) {
         const LockData prev = had_lock ? read_session_lock(lock_path) : LockData{};
         if (had_lock) fs::remove(lock_path, ec);
-        fs::path log_prev = fs::path(root) / "nx.log.prev";
-        if (!fs::exists(log_prev, ec)) log_prev = fs::path(root) / "nx.log";
+        fs::path log_prev = plat::u8path(root) / "nx.log.prev";
+        if (!fs::exists(log_prev, ec)) log_prev = plat::u8path(root) / "nx.log";
         const std::vector<std::string> tail = read_log_tail(log_prev, 600);
         const std::string reason = test_forced && !had_lock
                                        ? "Simulated crash recovery test (NX_TEST_CRASH_MODAL=1)"
@@ -848,6 +870,149 @@ void on_boot() {
         g_lock_armed = true;
         write_session_lock_locked();
     }
+    arm_crash_dialog_spawn();
+}
+
+void arm_crash_dialog_spawn() {
+    const char* no_dlg = std::getenv("NX_NO_CRASH_DIALOG");
+    if (no_dlg && *no_dlg == '1') {
+        g_crash_dialog_armed.store(false, std::memory_order_release);
+        return;
+    }
+#if defined(_WIN32)
+    const DWORD len = GetModuleFileNameW(nullptr, g_self_exe_w, DWORD(sizeof(g_self_exe_w) / sizeof(g_self_exe_w[0])));
+    if (len > 0 && len < 4000) {
+        std::swprintf(g_crash_cmdline_w, sizeof(g_crash_cmdline_w) / sizeof(g_crash_cmdline_w[0]),
+                      L"\"%ls\" --crash-dialog", g_self_exe_w);
+        g_crash_dialog_armed.store(true, std::memory_order_release);
+    }
+#elif defined(__linux__) && !defined(__ANDROID__)
+    const ssize_t n = ::readlink("/proc/self/exe", g_self_exe, sizeof(g_self_exe) - 1);
+    if (n > 0) {
+        g_self_exe[n] = '\0';
+        g_crash_dialog_armed.store(true, std::memory_order_release);
+    }
+#elif defined(__APPLE__)
+    uint32_t sz = uint32_t(sizeof(g_self_exe));
+    if (_NSGetExecutablePath(g_self_exe, &sz) == 0 && g_self_exe[0] != '\0') {
+        g_crash_dialog_armed.store(true, std::memory_order_release);
+    }
+#endif
+}
+
+void spawn_crash_dialog_now() {
+    if (!g_crash_dialog_armed.load(std::memory_order_acquire)) return;
+    if (g_crash_dialog_spawned.exchange(true, std::memory_order_acq_rel)) return;
+#if defined(_WIN32)
+    wchar_t cmd[sizeof(g_crash_cmdline_w) / sizeof(g_crash_cmdline_w[0])];
+    for (size_t i = 0; i < sizeof(cmd) / sizeof(cmd[0]); ++i) {
+        cmd[i] = g_crash_cmdline_w[i];
+        if (cmd[i] == L'\0') break;
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(g_self_exe_w, cmd, nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#elif !defined(__ANDROID__)
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        char arg1[] = "--crash-dialog";
+        char* argv[] = {g_self_exe, arg1, nullptr};
+        ::execv(g_self_exe, argv);
+        ::_exit(127);
+    }
+#endif
+}
+
+int run_crash_dialog_process() {
+    const char* headless_env = std::getenv("NX_CRASH_DIALOG_HEADLESS");
+    const bool headless = headless_env && *headless_env == '1';
+    if (!headless) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    }
+
+    const std::string root = plat::data_root();
+    plat::make_dirs(root);
+
+    const fs::path lock_path = session_lock_path();
+    std::error_code ec;
+    const bool had_lock = fs::exists(lock_path, ec);
+    const LockData prev = had_lock ? read_session_lock(lock_path) : LockData{};
+    if (had_lock) {
+        fs::remove(lock_path, ec);
+        fs::remove(plat::u8path(plat::path_utf8(lock_path) + ".tmp"), ec);
+    }
+
+    fs::path log_file = plat::u8path(root) / "nx.log";
+    if (!fs::exists(log_file, ec)) log_file = plat::u8path(root) / "nx.log.prev";
+    const std::vector<std::string> tail = read_log_tail(log_file, 600);
+    const std::string reason = detect_reason(prev.fatal, tail);
+    const std::string settings = !prev.settings.empty() ? prev.settings : read_settings_summary_from_ini();
+    const CrashReportInfo report =
+        build_and_save_report(true, prev.version, prev.gpu, prev.driver, prev.nro, reason, settings, tail);
+
+    if (headless) return 0;
+
+    std::string body = "SuperstarsRecomp stopped unexpectedly.\n\n";
+    body += "Reason: " + report.reason + "\n\n";
+    body += "A sanitized crash report was saved to:\n";
+    body += "data/last_crash.txt\n\n";
+    body += "Would you like to send this sanitized report now so we can fix it?";
+
+#if defined(_WIN32)
+    auto to_wide = [](const std::string& s) -> std::wstring {
+        if (s.empty()) return {};
+        const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
+        if (n <= 0) return {};
+        std::wstring out(size_t(n), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), out.data(), n);
+        return out;
+    };
+    const int choice = MessageBoxW(nullptr, to_wide(body).c_str(), L"SuperstarsRecomp - Crash Report",
+                                   MB_YESNO | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+    if (choice == IDYES) {
+        std::string report_id, err;
+        if (submit_report_sync(report, "", report_id, err)) {
+            std::string ok_msg = "Thanks! Your crash report was sent.\n\nReport ID: " + report_id;
+            MessageBoxW(nullptr, to_wide(ok_msg).c_str(), L"SuperstarsRecomp - Crash Report",
+                        MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+        } else {
+            std::string fail_msg = "Could not send the crash report:\n" + err +
+                                   "\n\nThe sanitized report is saved at data/last_crash.txt.";
+            MessageBoxW(nullptr, to_wide(fail_msg).c_str(), L"SuperstarsRecomp - Crash Report",
+                        MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+        }
+    }
+#elif !defined(__ANDROID__)
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Don't Send"},
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Send Crash Report"},
+    };
+    SDL_MessageBoxData mb{};
+    mb.flags = SDL_MESSAGEBOX_ERROR;
+    mb.title = "SuperstarsRecomp - Crash Report";
+    mb.message = body.c_str();
+    mb.numbuttons = 2;
+    mb.buttons = buttons;
+    int button_id = 0;
+    if (SDL_ShowMessageBox(&mb, &button_id) && button_id == 1) {
+        std::string report_id, err;
+        if (submit_report_sync(report, "", report_id, err)) {
+            std::string ok_msg = "Thanks! Your crash report was sent.\n\nReport ID: " + report_id;
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "SuperstarsRecomp - Crash Report", ok_msg.c_str(),
+                                     nullptr);
+        } else {
+            std::string fail_msg = "Could not send the crash report:\n" + err +
+                                   "\n\nThe sanitized report is saved at data/last_crash.txt.";
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "SuperstarsRecomp - Crash Report", fail_msg.c_str(),
+                                     nullptr);
+        }
+    }
+#endif
+    return 0;
 }
 
 void on_clean_exit() {

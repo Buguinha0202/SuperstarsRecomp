@@ -761,6 +761,7 @@ void crash_handler(int sig, siginfo_t* info, void* uc) {
         nx::log("  x%-2d %016llx %016llx %016llx %016llx", k, (unsigned long long)c.x[k], (unsigned long long)c.x[k + 1],
                 (unsigned long long)c.x[k + 2], (unsigned long long)c.x[k + 3]);
     nx::backtrace(c);
+    nx::crash_recovery::spawn_crash_dialog_now();
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -779,6 +780,8 @@ int main(int argc, char** argv) {
     nx::plat::g_program_args.clear();
     for (int i = 1; i < argc; ++i)
         if (argv[i]) nx::plat::g_program_args.emplace_back(argv[i]);
+    for (const std::string& a : nx::plat::g_program_args)
+        if (a == "--crash-dialog") return nx::crash_recovery::run_crash_dialog_process();
 
     struct sigaction sa{};
     sa.sa_sigaction = crash_handler;

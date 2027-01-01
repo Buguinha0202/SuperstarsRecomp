@@ -568,6 +568,7 @@ void fatal(const char* fmt, ...) {
     log("FATAL: %s", buf);
     flush_log(1000);
     crash_recovery::record_fatal(buf);
+    crash_recovery::spawn_crash_dialog_now();
     plat::exit_process(1);
 }
 

@@ -614,6 +614,7 @@ void crash_handler(int sig, siginfo_t* info, void* uc) {
         nx::log("  x%-2d %016llx %016llx %016llx %016llx", k, (unsigned long long)c.x[k], (unsigned long long)c.x[k + 1],
                 (unsigned long long)c.x[k + 2], (unsigned long long)c.x[k + 3]);
     nx::backtrace(c);
+    nx::crash_recovery::spawn_crash_dialog_now();
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -633,6 +634,8 @@ int main() {
     // (launcher/update_appimage.c): reaching main means its libraries all loaded.
     for (const std::string& a : nx::plat::program_args())
         if (a == "--update-health") return 73;
+    for (const std::string& a : nx::plat::program_args())
+        if (a == "--crash-dialog") return nx::crash_recovery::run_crash_dialog_process();
     nx::plat::g_main_tid = pid_t(syscall(SYS_gettid));
 
     // The crash handler runs on its own stack: a guest stack overflow must still be reported.

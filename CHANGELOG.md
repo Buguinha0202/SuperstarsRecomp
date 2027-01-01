@@ -6,6 +6,7 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 ## [Unreleased]
 
 ### Added
+- **Immediate crash report dialog & persistent `last_crash.txt`:** spawns a lightweight out-of-process `--crash-dialog` prompt right after a crash/fatal/GPU hang (allowing 1-click report submission even if the player does not reopen the game) and keeps the latest sanitized crash report at `data/last_crash.txt` so clean sessions do not overwrite it before reporting via RecompLauncher.
 - **Auto-hide mouse cursor in `F1 → Video` (`#53`, thanks `@maddy562`):** hides the mouse cursor after 2 seconds of inactivity during gameplay while staying visible in menus and overlays (Windows, Linux, and macOS; 14 languages).
 
 ### Fixed

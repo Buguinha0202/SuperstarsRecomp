@@ -2766,6 +2766,7 @@ LONG WINAPI crash_handler(EXCEPTION_POINTERS* e) {
         dump_guest(*fcpu, true);
     }
     dump_guest(nx::current_cpu(), true);
+    nx::crash_recovery::spawn_crash_dialog_now();
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -2783,6 +2784,8 @@ LONG WINAPI throw_tracer(EXCEPTION_POINTERS* e) {
 }
 
 int main() {
+    for (const std::string& a : nx::plat::program_args())
+        if (a == "--crash-dialog") return nx::crash_recovery::run_crash_dialog_process();
     nx::plat::make_dirs(nx::plat::data_root());
     nx::plat::load_pc_settings();
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine (memguard_win.cpp)
