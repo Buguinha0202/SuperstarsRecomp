@@ -47,7 +47,7 @@ struct Settings {
     char lobby_server[96] = "";
     char private_ip[64] = "127.0.0.1";       // 0 Auto, 1 Nintendo, 2 Xbox, 3 PlayStation (applies after a restart)
     bool lobby_force_relay = false;
-    bool muted = false, mute_in_background = false, pause_in_background = false, ignore_pad_in_background = false, fullscreen = false, always_on_top = false;
+    bool muted = false, mute_in_background = false, pause_in_background = false, ignore_pad_in_background = false, fullscreen = false, always_on_top = false, auto_hide_cursor = true;
     bool metrics_enabled = false, low_vram_profile = false, shader_precompile = false;
     bool discord_rpc = true;
     bool metric_fps = true, metric_one_percent_low = true, metric_game_speed = true, metric_frametime_graph = true;

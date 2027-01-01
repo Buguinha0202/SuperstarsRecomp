@@ -58,6 +58,7 @@ bool load_settings(const std::string& path, Settings& s) {
         else if (std::sscanf(l, "ignore_pad_in_background=%d", &v) == 1) s.ignore_pad_in_background = v != 0;
         else if (std::sscanf(l, "fullscreen=%d", &v) == 1) s.fullscreen = v != 0;
         else if (std::sscanf(l, "always_on_top=%d", &v) == 1) s.always_on_top = v != 0;
+        else if (std::sscanf(l, "auto_hide_cursor=%d", &v) == 1) s.auto_hide_cursor = v != 0;
         else if (std::sscanf(l, "language=%d", &v) == 1) s.language = std::clamp(v, 0, 13);
         else if (std::sscanf(l, "theme=%d", &v) == 1) s.theme = std::clamp(v, 0, 4);
         else if (std::sscanf(l, "game_language=%d", &v) == 1) s.game_language = std::clamp(v, 0, 17);
@@ -166,7 +167,7 @@ void save_settings(const std::string& path, const Settings& s) {
       << "\ninternal_resolution=" << s.internal_resolution << "\nmuted=" << s.muted
       << "\nmute_in_background=" << s.mute_in_background << "\npause_in_background=" << s.pause_in_background
       << "\nignore_pad_in_background=" << s.ignore_pad_in_background << "\nfullscreen=" << s.fullscreen
-      << "\nalways_on_top=" << s.always_on_top << "\nlanguage=" << s.language << "\ntheme=" << s.theme << "\ngame_language=" << s.game_language
+      << "\nalways_on_top=" << s.always_on_top << "\nauto_hide_cursor=" << s.auto_hide_cursor << "\nlanguage=" << s.language << "\ntheme=" << s.theme << "\ngame_language=" << s.game_language
       << "\ngame_language_version=2"
       << "\nmemory_limit_gb=" << s.memory_limit_gb << "\nlow_vram_profile=" << s.low_vram_profile
       << "\nshader_precompile=" << s.shader_precompile

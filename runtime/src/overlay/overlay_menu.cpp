@@ -1265,6 +1265,31 @@ void video(MenuContext& c, const Labels& l) {
     if (rows::toggle(l.fullscreen, &s.fullscreen, kDefaults.fullscreen, translated_desc(desc::fullscreen, lang))) settings_changed(true);
     if (!c.host.can_always_on_top) rows::disable_next();
     if (rows::toggle(l.topmost, &s.always_on_top, kDefaults.always_on_top, translated_desc(desc::topmost, lang))) settings_changed(true);
+    static constexpr const char* kAutoHideCursorLabel[14] = {
+        "Auto-hide mouse cursor", "Nascondi cursore automaticamente", "Mauszeiger automatisch ausblenden",
+        "Masquer le curseur automatiquement", "Ocultar cursor automáticamente", "마우스 커서 자동 숨기기",
+        "マウスカーソルを自動で隠す", "إخفاء مؤشر الماوس تلقائياً", "Автоскрытие курсора мыши",
+        "Fare imlecini otomatik gizle", "Muiscursor automatisch verbergen", "自动隐藏鼠标指针",
+        "自動隱藏滑鼠游標", "Ocultar cursor do mouse automaticamente",
+    };
+    static constexpr const char* kAutoHideCursorDesc[14] = {
+        "Hide the mouse cursor after 2 seconds of inactivity during gameplay. Always visible in menus.",
+        "Nasconde il cursore dopo 2 secondi di inattività durante il gioco. Sempre visibile nei menu.",
+        "Blendet den Mauszeiger nach 2 Sekunden Inaktivität im Spiel aus. In Menüs immer sichtbar.",
+        "Masque le curseur après 2 secondes d'inactivité en jeu. Toujours visible dans les menus.",
+        "Oculta el cursor tras 2 segundos de inactividad al jugar. Siempre visible en los menús.",
+        "플레이 중 2초 동안 움직이지 않으면 마우스 커서를 숨깁니다. 메뉴에서는 항상 표시됩니다.",
+        "プレイ中に2秒間操作がないとマウスカーソルを隠します。メニューでは常に表示されます。",
+        "إخفاء مؤشر الماوس بعد ثانيتين من عدم النشاط أثناء اللعب. يظهر دائماً في القوائم.",
+        "Скрывать курсор мыши после 2 секунд бездействия в игре. В меню всегда виден.",
+        "Oynarken 2 saniye hareketsiz kalınca fare imlecini gizler. Menülerde her zaman görünür.",
+        "Verbergt de muiscursor na 2 seconden inactiviteit tijdens het spelen. Altijd zichtbaar in menu's.",
+        "游玩时鼠标静止 2 秒后自动隐藏指针。菜单中始终显示。",
+        "遊玩時滑鼠靜止 2 秒後自動隱藏游標。選單中始終顯示。",
+        "Oculta o cursor do mouse após 2 segundos de inatividade durante o jogo. Sempre visível nos menus.",
+    };
+    if (rows::toggle(kAutoHideCursorLabel[lang], &s.auto_hide_cursor, kDefaults.auto_hide_cursor, kAutoHideCursorDesc[lang]))
+        settings_changed(true);
     rows::section(kCommon[lang][1]);
     // Graphics Presets (Low / Steam Deck / Medium / High / RTX Quality / Ultra / Custom): 1-click quality profiles.
     {
@@ -1441,7 +1466,7 @@ void video(MenuContext& c, const Labels& l) {
         if (rows::action(rlabel, "", kExtraUiText[lang].reset_tab_desc)) {
             s.width = kDefaults.width, s.height = kDefaults.height, s.aspect_ratio = kDefaults.aspect_ratio;
             s.internal_resolution = kDefaults.internal_resolution, s.fullscreen = kDefaults.fullscreen;
-            s.always_on_top = kDefaults.always_on_top, s.upscaler = kDefaults.upscaler;
+            s.always_on_top = kDefaults.always_on_top, s.auto_hide_cursor = kDefaults.auto_hide_cursor, s.upscaler = kDefaults.upscaler;
             s.fsr_sharpness = kDefaults.fsr_sharpness, s.antialiasing = kDefaults.antialiasing;
             s.anisotropy = kDefaults.anisotropy, s.texture_lod_bias = kDefaults.texture_lod_bias,
             s.shadow_scale = kDefaults.shadow_scale, s.low_vram_profile = kDefaults.low_vram_profile,

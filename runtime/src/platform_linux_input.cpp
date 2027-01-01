@@ -412,6 +412,40 @@ void reload_player_settings() {
     log("platform: settings reloaded (%s)", path.c_str());
 }
 
+constexpr Uint64 kCursorHideDelayMs = 2000;
+Uint64 g_last_mouse_activity_ms = 0;
+bool g_cursor_hidden = false;
+bool g_overlay_wanted_mouse = false;
+
+void update_cursor_visibility() {
+    if (!g_window) return;
+    bool auto_hide = true;
+    {
+        std::lock_guard lk(g_settings_lock);
+        auto_hide = g_settings.auto_hide_cursor;
+    }
+    const bool wants_mouse = overlay::wants_mouse();
+    const Uint64 now = SDL_GetTicks();
+    if (g_last_mouse_activity_ms == 0) g_last_mouse_activity_ms = now;
+    if (wants_mouse || g_overlay_wanted_mouse) g_last_mouse_activity_ms = now;
+    g_overlay_wanted_mouse = wants_mouse;
+    const bool focused = g_window_focused.load(std::memory_order_relaxed);
+    const bool hide = auto_hide && focused && !wants_mouse && (now - g_last_mouse_activity_ms >= kCursorHideDelayMs);
+    if (hide != g_cursor_hidden) {
+        g_cursor_hidden = hide;
+        if (hide) SDL_HideCursor();
+        else SDL_ShowCursor();
+    }
+}
+
+void on_mouse_activity() {
+    g_last_mouse_activity_ms = SDL_GetTicks();
+    if (g_cursor_hidden) {
+        g_cursor_hidden = false;
+        SDL_ShowCursor();
+    }
+}
+
 void run_posted() {
     std::deque<std::function<void()>> posted;
     {
@@ -419,6 +453,7 @@ void run_posted() {
         posted.swap(g_posted);
     }
     for (auto& fn : posted) fn();
+    update_cursor_visibility();
 }
 
 bool handle_event(const SDL_Event& e) {
@@ -456,6 +491,7 @@ bool handle_event(const SDL_Event& e) {
             return true;
         }
         case SDL_EVENT_MOUSE_MOTION:
+            on_mouse_activity();
             if (overlay::wants_mouse() && g_window) {
                 float d = SDL_GetWindowPixelDensity(g_window);
                 overlay::mouse_move(e.motion.x * d, e.motion.y * d);
@@ -463,12 +499,14 @@ bool handle_event(const SDL_Event& e) {
             return true;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) on_mouse_activity();
             if (overlay::wants_mouse()) {
                 int b = e.button.button == SDL_BUTTON_LEFT ? 0 : e.button.button == SDL_BUTTON_RIGHT ? 1 : 2;
                 overlay::mouse_button(b, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
             }
             return true;
         case SDL_EVENT_MOUSE_WHEEL:
+            on_mouse_activity();
             if (overlay::wants_mouse()) overlay::mouse_wheel(e.wheel.y);
             return true;
         default:

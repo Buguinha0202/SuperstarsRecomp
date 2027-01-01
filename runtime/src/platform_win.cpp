@@ -677,7 +677,7 @@ static overlay::Settings to_overlay(const PcMenuState& s) {
     std::snprintf(o.lobby_server, sizeof o.lobby_server, "%s", s.lobby_server);
     std::snprintf(o.private_ip, sizeof o.private_ip, "%s", s.private_ip[0] ? s.private_ip : "127.0.0.1");
     o.lobby_force_relay = s.lobby_force_relay;
-    o.always_on_top = s.always_on_top, o.metrics_enabled = s.metrics_enabled, o.low_vram_profile = s.low_vram_profile, o.shader_precompile = s.shader_precompile, o.discord_rpc = s.discord_rpc;
+    o.always_on_top = s.always_on_top, o.auto_hide_cursor = s.auto_hide_cursor, o.metrics_enabled = s.metrics_enabled, o.low_vram_profile = s.low_vram_profile, o.shader_precompile = s.shader_precompile, o.discord_rpc = s.discord_rpc;
     o.metric_fps = s.metric_fps, o.metric_one_percent_low = s.metric_one_percent_low;
     o.metric_game_speed = s.metric_game_speed, o.metric_frametime_graph = s.metric_frametime_graph;
     o.overlay_position = s.overlay_position, o.controller_custom_mask = s.controller_custom_mask;
@@ -715,7 +715,7 @@ static PcMenuState from_overlay(const overlay::Settings& o) {
     std::snprintf(s.lobby_server, sizeof s.lobby_server, "%s", o.lobby_server);
     std::snprintf(s.private_ip, sizeof s.private_ip, "%s", o.private_ip[0] ? o.private_ip : "127.0.0.1");
     s.lobby_force_relay = o.lobby_force_relay;
-    s.always_on_top = o.always_on_top, s.metrics_enabled = o.metrics_enabled, s.low_vram_profile = o.low_vram_profile, s.shader_precompile = o.shader_precompile, s.discord_rpc = o.discord_rpc;
+    s.always_on_top = o.always_on_top, s.auto_hide_cursor = o.auto_hide_cursor, s.metrics_enabled = o.metrics_enabled, s.low_vram_profile = o.low_vram_profile, s.shader_precompile = o.shader_precompile, s.discord_rpc = o.discord_rpc;
     s.metric_fps = o.metric_fps, s.metric_one_percent_low = o.metric_one_percent_low;
     s.metric_game_speed = o.metric_game_speed, s.metric_frametime_graph = o.metric_frametime_graph;
     s.overlay_position = o.overlay_position, s.controller_custom_mask = o.controller_custom_mask;
@@ -838,7 +838,7 @@ static void save_pc_settings() {
          << "\ninternal_resolution=" << g_pc_settings.internal_resolution << "\nmuted=" << g_pc_settings.muted
          << "\nmute_in_background=" << g_pc_settings.mute_in_background << "\npause_in_background=" << g_pc_settings.pause_in_background
          << "\nignore_pad_in_background=" << g_pc_settings.ignore_pad_in_background << "\nfullscreen=" << g_pc_settings.fullscreen
-         << "\nalways_on_top=" << g_pc_settings.always_on_top << "\nlanguage=" << g_pc_settings.language
+         << "\nalways_on_top=" << g_pc_settings.always_on_top << "\nauto_hide_cursor=" << g_pc_settings.auto_hide_cursor << "\nlanguage=" << g_pc_settings.language
          << "\ntheme=" << g_pc_settings.theme
          << "\ngame_language=" << g_pc_settings.game_language
          << "\ngame_language_version=2"
@@ -956,6 +956,7 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
             state.ignore_pad_in_background = value != 0;
         else if (std::sscanf(line.c_str(), "fullscreen=%d", &value) == 1) state.fullscreen = value != 0;
         else if (std::sscanf(line.c_str(), "always_on_top=%d", &value) == 1) state.always_on_top = value != 0;
+        else if (std::sscanf(line.c_str(), "auto_hide_cursor=%d", &value) == 1) state.auto_hide_cursor = value != 0;
         else if (std::sscanf(line.c_str(), "language=%d", &value) == 1) state.language = std::clamp(value, 0, 13);
         else if (std::sscanf(line.c_str(), "theme=%d", &value) == 1) state.theme = std::clamp(value, 0, 4);
         else if (std::sscanf(line.c_str(), "game_language=%d", &value) == 1)
@@ -1186,6 +1187,49 @@ static std::atomic<bool> g_shader_progress_visible{false};
 static void toggle_fullscreen(HWND h);
 
 static constexpr UINT kMsgResizeClient = WM_APP + 21;
+static constexpr UINT_PTR kCursorHideTimerId = 42;
+static constexpr DWORD kCursorHideDelayMs = 2000;
+static DWORD g_last_mouse_activity_ms = 0;
+static LONG g_last_mouse_x = LONG_MIN, g_last_mouse_y = LONG_MIN;
+static bool g_cursor_hidden = false;
+static bool g_overlay_wanted_mouse = false;
+
+static void apply_cursor_now(HWND h, bool hidden) {
+    if (!h) return;
+    POINT screen_pt{};
+    if (!GetCursorPos(&screen_pt)) return;
+    if (WindowFromPoint(screen_pt) != h) return;
+    POINT client_pt = screen_pt;
+    ScreenToClient(h, &client_pt);
+    RECT rc{};
+    GetClientRect(h, &rc);
+    if (PtInRect(&rc, client_pt)) {
+        SetCursor(hidden ? nullptr : LoadCursor(nullptr, IDC_ARROW));
+    }
+}
+
+static void update_cursor_visibility(HWND h) {
+    const bool wants_mouse = (overlay::enabled() && overlay::wants_mouse()) || pc_menu_open();
+    const DWORD now = GetTickCount();
+    if (g_last_mouse_activity_ms == 0) g_last_mouse_activity_ms = now;
+    if (wants_mouse || g_overlay_wanted_mouse) g_last_mouse_activity_ms = now;
+    g_overlay_wanted_mouse = wants_mouse;
+    const bool focused = g_window_focused.load(std::memory_order_relaxed);
+    const bool hide = g_pc_settings.auto_hide_cursor && focused && !wants_mouse &&
+                      (now - g_last_mouse_activity_ms >= kCursorHideDelayMs);
+    if (hide != g_cursor_hidden) {
+        g_cursor_hidden = hide;
+        apply_cursor_now(h, hide);
+    }
+}
+
+static void note_mouse_activity(HWND h) {
+    g_last_mouse_activity_ms = GetTickCount();
+    if (g_cursor_hidden) {
+        g_cursor_hidden = false;
+        apply_cursor_now(h, false);
+    }
+}
 
 static void resize_window_client(HWND h, int width, int height) {
     if (!h || g_fullscreen) return;
@@ -1415,6 +1459,7 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     if (topmost_changed && g_window)
         SetWindowPos(g_window, g_pc_settings.always_on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (g_window) update_cursor_visibility(g_window);
     set_game_volume();
     nx::set_audio_output(g_pc_settings.audio_mode, g_pc_settings.stereo_separation);
     if (persist) save_pc_settings();
@@ -1449,6 +1494,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         std::unique_ptr<OverlayApply> a(reinterpret_cast<OverlayApply*>(l));
         apply_pc_menu(a->state, a->persist);
         return 0;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        const LONG x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
+        if (x != g_last_mouse_x || y != g_last_mouse_y) {
+            g_last_mouse_x = x, g_last_mouse_y = y;
+            note_mouse_activity(h);
+        }
+    } else if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_MOUSEWHEEL) {
+        note_mouse_activity(h);
     }
     // The launcher is shown as an overlay screen while the F1 settings menu is closed. Mouse input still belongs
     // to that screen; checking is_open() here dropped every click until the in-game menu had been opened.
@@ -1494,13 +1548,28 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         }
     }
     switch (msg) {
+        case WM_TIMER:
+            if (w == kCursorHideTimerId) {
+                update_cursor_visibility(h);
+                return 0;
+            }
+            break;
+        case WM_SETCURSOR:
+            if (LOWORD(l) == HTCLIENT && g_cursor_hidden && g_pc_settings.auto_hide_cursor &&
+                !(overlay::enabled() && overlay::wants_mouse()) && !pc_menu_open()) {
+                SetCursor(nullptr);
+                return TRUE;
+            }
+            break;
         case WM_ACTIVATEAPP:
             g_window_focused.store(w != FALSE, std::memory_order_relaxed);
             set_game_volume();
+            update_cursor_visibility(h);
             break;
         case WM_ACTIVATE:
             g_window_focused.store(LOWORD(w) != WA_INACTIVE, std::memory_order_relaxed);
             set_game_volume();
+            update_cursor_visibility(h);
             break;
         case kMsgResizeClient:
             resize_window_client(h, int(w), int(l));
@@ -1658,6 +1727,8 @@ static void window_thread(std::atomic<bool>* ready) {
     }
     metrics_init(g_window);
     apply_metrics_settings(g_pc_settings);
+    g_last_mouse_activity_ms = GetTickCount();
+    SetTimer(g_window, kCursorHideTimerId, 250, nullptr);
     if (!headless()) SetForegroundWindow(g_window);
     *ready = true;
     MSG m;
