@@ -5,6 +5,9 @@ Whenever a fix or feature is verified locally, add 1 bullet under `## [Unrelease
 
 ## [Unreleased]
 
+### Added
+- **Auto-hide mouse cursor in `F1 → Video` (`#53`, thanks `@maddy562`):** hides the mouse cursor after 2 seconds of inactivity during gameplay while staying visible in menus and overlays (Windows, Linux, and macOS; 14 languages).
+
 ### Fixed
 - **Intel HD Graphics 520 / Skylake Gen9 startup & cache crash (`#47`):** automatically disabled Vulkan `dynamicRendering` (falling back to `VkRenderPass`) and disk pipeline cache/keys (`pipelines_*.bin` / `pipeline_keys_*.bin`) on Intel Gen9 Skylake GPUs (`0x19xx`, overridable with `NX_NO_DYNAMIC_RENDERING=0` / `NX_PIPELINE_CACHE=1`), and made `pipeline_keys` respect `NX_PIPELINE_CACHE=0` on all GPUs.
 - **Linux AppImage data folder isolation & RomFS validation (`SR-709FB5`):** switched the Linux AppImage default data root for Mario Party Superstars to `~/.local/share/superstarsrecomp` (with safe fallback to legacy `~/.local/share/superwonders` only when it contains an MPS install and not SuperWonders) in `runtime/src/platform_linux.cpp`, and validated `System.nx.bea` in `resolve_romfs_root()` (`runtime/src/hle_fs.cpp`) so mismatched or incomplete RomFS folders fail cleanly instead of segfaulting on boot.
