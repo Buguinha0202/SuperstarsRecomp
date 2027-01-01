@@ -1005,6 +1005,7 @@ CrashReportInfo create_bug_report(const std::string& settings_summary) {
         nro = g_active_nro;
         cached_settings = g_settings_summary;
     }
+    nx::flush_log(2000);
     const fs::path log_path = plat::u8path(plat::data_root()) / "nx.log";
     const std::vector<std::string> tail = read_log_tail(log_path, 600);
     const std::string reason = nro.empty() ? "In-game bug report" : ("Issue in " + nro);

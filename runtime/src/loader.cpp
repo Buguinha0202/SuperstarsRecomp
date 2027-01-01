@@ -19,6 +19,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "async_log.h"
 #include "crash_diagnostics.h"
 #include "crash_recovery.h"
 #include "frametrace.h"
@@ -37,8 +38,9 @@ std::atomic<uint64_t> g_frame{0};
 
 namespace {
 
-std::mutex g_log_lock;
+std::once_flag g_log_init_once;
 FILE* g_log_file = nullptr;
+AsyncLogger* g_async_log = nullptr;
 
 std::vector<LoadedModule> g_modules;
 std::unordered_map<std::string, uint64_t> g_exports;
@@ -484,14 +486,8 @@ void init_mps_connect_internet_guard() {
 
 // ---- logging --------------------------------------------------------------------------------------------------
 
-void log(const char* fmt, ...) {
-    char buf[2048];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    std::lock_guard lk(g_log_lock);
-    if (!g_log_file) {
+void init_log_file_once() {
+    std::call_once(g_log_init_once, [] {
         const char* path = std::getenv("NX_LOG");
 #if defined(__ANDROID__)
         std::string def = plat::data_root() + "/nx.log";  // next to the data, readable from the phone
@@ -522,22 +518,55 @@ void log(const char* fmt, ...) {
             std::filesystem::rename(log_p, prev_p, ec);
         }
         g_log_file = plat::fopen_utf8(file, "w");
-    }
-    plat::log_line(buf);
+        // Immortal heap allocation so detached background threads calling nx::log() during exit cannot hit static-destruction UAF.
+        g_async_log = new AsyncLogger(
+            [](const std::string& line) {
+                plat::log_line(line.c_str());
+                if (g_log_file) {
+                    std::fwrite(line.data(), 1, line.size(), g_log_file);
+                    std::fputc('\n', g_log_file);
+                }
+            },
+            [] {
+                if (g_log_file) std::fflush(g_log_file);
+            },
+            [] {
+                plat::set_thread_name("nx log");
+                plat::set_thread_low_priority();
+            });
+        if (const char* e = std::getenv("NX_LOG_SYNC"); e && e[0] != '0') g_async_log->set_sync_mode(true);
+        std::atexit([] { nx::flush_log(1000); });
+    });
+}
+
+void log(const char* fmt, ...) {
+    char buf[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    init_log_file_once();
     ft::add(ft::kLogLines);  // the frame trace's log position (frametrace.h)
-    if (g_log_file) {
-        std::fprintf(g_log_file, "%s\n", buf);
-        std::fflush(g_log_file);
-    }
+    g_async_log->push(std::string(buf));
+}
+
+void flush_log(uint32_t timeout_ms) {
+    if (g_async_log) g_async_log->flush(timeout_ms);
+}
+
+void log_begin_crash() {
+    if (g_async_log) g_async_log->enter_crash_mode();
 }
 
 void fatal(const char* fmt, ...) {
+    log_begin_crash();
     char buf[2048];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     log("FATAL: %s", buf);
+    flush_log(1000);
     crash_recovery::record_fatal(buf);
     plat::exit_process(1);
 }

@@ -13,6 +13,8 @@ namespace nx {
 // ---- logging --------------------------------------------------------------------------------------------------
 
 void log(const char* fmt, ...);
+void flush_log(uint32_t timeout_ms = 2000);
+void log_begin_crash();
 [[noreturn]] void fatal(const char* fmt, ...);
 extern bool g_trace;  // verbose tracing (NX_TRACE=1)
 

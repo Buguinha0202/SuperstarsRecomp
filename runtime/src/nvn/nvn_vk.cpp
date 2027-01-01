@@ -282,6 +282,7 @@ void gpu_checkpoint(VkCommandBuffer cb, const char* kind, const char* a, const c
                   g_batch_open ? 1u : 0u, g_batch_submits, frame_descriptor_sets_used(),
                   double(frame_upload_used()) / 1e6, diag.c_str());
     log("%s", msg);
+    nx::flush_log(1000);
     crash_recovery::record_fatal(msg);
     std::fprintf(stderr, "%s\n", msg);
     std::fflush(stderr);

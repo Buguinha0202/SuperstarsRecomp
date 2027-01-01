@@ -330,7 +330,8 @@ void retire_buffer(VkBuffer buffer, VkDeviceMemory memory);
 // nvn_debug.cpp: NX_DUMP_FRAMES, the presented texture read back (recorded into the present's command buffer, written
 // after its fence).
 uint32_t frame_dump_every();
-bool frame_dump_due(uint64_t presents);  // NX_DUMP_FRAMES, or a dump_frames file in the data folder
+void request_frame_dump(uint64_t count, uint64_t every);
+bool frame_dump_due(uint64_t presents);  // NX_DUMP_FRAMES, or a dump_frames file polled by watchdog
 bool frame_dump_record(VkCommandBuffer cb, GpuImage& img);
 void frame_dump_write(const GpuImage& img, uint64_t frame);
 void request_screenshot();

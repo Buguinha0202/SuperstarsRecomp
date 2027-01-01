@@ -308,6 +308,7 @@ void exit_thread() { ExitThread(0); }
 void exit_process(int code) {
     if (code == 0) nx::crash_recovery::on_clean_exit();
     nx::nvn::flush_pipeline_cache();
+    nx::flush_log(1000);
     std::fflush(stderr);  // log_line buffers redirected stderr to avoid periodic render-thread stalls.
     ExitProcess(UINT(code));
 }
@@ -2754,6 +2755,7 @@ void host_backtrace(const CONTEXT& at) {
 }
 
 LONG WINAPI crash_handler(EXCEPTION_POINTERS* e) {
+    nx::log_begin_crash();
     auto* r = e->ExceptionRecord;
     uint64_t info = r->NumberParameters > 1 ? r->ExceptionInformation[1] : 0;
     nx::log("CRASH: exception %08lx at %s (tools/symbolize.py for the exe), data address %llx", r->ExceptionCode,
@@ -2799,6 +2801,7 @@ int main() {
         nx::fatal("host exception: %s", e.what());
     }
     nx::crash_recovery::on_clean_exit();
+    nx::flush_log(1000);
     return 0;
 }
 

@@ -187,6 +187,7 @@ void exit_thread() { pthread_exit(nullptr); }
 void exit_process(int code) {
     if (code == 0) nx::crash_recovery::on_clean_exit();
     nx::nvn::flush_pipeline_cache();
+    nx::flush_log(1000);
     _exit(code);
 }
 
@@ -588,6 +589,7 @@ namespace {
 
 void crash_handler(int sig, siginfo_t* info, void* uc) {
     if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // write_watch.cpp
+    nx::log_begin_crash();
     const auto& m = static_cast<ucontext_t*>(uc)->uc_mcontext;
     Dl_info d{};
     uint64_t pc = uint64_t(m.gregs[REG_RIP]);

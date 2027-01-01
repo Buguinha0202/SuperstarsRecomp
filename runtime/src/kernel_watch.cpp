@@ -20,6 +20,10 @@
 
 namespace nx {
 
+namespace nvn {
+void request_frame_dump(uint64_t count, uint64_t every);  // nvn_debug.cpp
+}
+
 using namespace kstate;
 
 static uint32_t load32(uint64_t a) { return __atomic_load_n(reinterpret_cast<uint32_t*>(a), __ATOMIC_SEQ_CST); }
@@ -117,6 +121,14 @@ static void watchdog(void*) {
             log("profile: sampling %zu threads for %d s", tids.size(), seconds);
             bool ok = plat::profile(tids.data(), lrs.data(), tids.size(), seconds, plat::data_root() + "/profile.txt");
             log("profile: %s", ok ? "written to profile.txt" : "not available on this platform");
+        }
+        req = plat::data_root() + "/dump_frames";
+        if (FILE* f = plat::fopen_utf8(req, "rb")) {
+            unsigned long long n = 40, e = 2;
+            const int got = std::fscanf(f, "%llu %llu", &n, &e);
+            std::fclose(f);
+            std::remove(req.c_str());
+            nvn::request_frame_dump(got >= 1 && n ? n : 40, got >= 2 && e ? e : 2);
         }
         uint64_t f = g_frame, now = plat::monotonic_ns();
         if (f != last || plat::window_minimized()) {

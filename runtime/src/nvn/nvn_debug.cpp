@@ -237,27 +237,32 @@ uint32_t frame_dump_every() {
     return n;
 }
 
+namespace {
+std::atomic<uint64_t> g_dump_req_count{0};
+std::atomic<uint64_t> g_dump_req_every{2};
+std::atomic<bool> g_dump_req_pending{false};
+}  // namespace
+
+void request_frame_dump(uint64_t count, uint64_t every) {
+    g_dump_req_count.store(count ? count : 40, std::memory_order_relaxed);
+    g_dump_req_every.store(every ? every : 2, std::memory_order_relaxed);
+    g_dump_req_pending.store(true, std::memory_order_release);
+}
+
 // NX_DUMP_FRAMES, or on demand while playing: a file named dump_frames in the data folder (optionally holding
-// "<count> [<every>]", default 40 frames, every 2nd) dumps the next presented frames, then is deleted. The game runs
-// at full speed until then, for glitches that only show in a long session (DEBUG-2 #77). Checked once a second.
+// "<count> [<every>]", default 40 frames, every 2nd) is polled by the watchdog thread and handed over via atomics
+// so gpu_present never touches the filesystem.
 bool frame_dump_due(uint64_t presents) {
     if (const char* shot = play::take_shot()) {  // NX_PLAY_SHOTS (play.cpp)
         log("play: shot %s in frames/%05llu.ppm", shot, (unsigned long long)presents);
         return true;
     }
-    static uint64_t left = 0, every = 2, next_check = 0;
-    if (presents >= next_check) {
-        next_check = presents + 60;
-        std::string path = plat::data_root() + "/dump_frames";
-        if (FILE* f = plat::fopen_utf8(path, "rb")) {
-            unsigned long long n = 40, e = 2;
-            int got = std::fscanf(f, "%llu %llu", &n, &e);
-            std::fclose(f);
-            std::remove(path.c_str());
-            left = got >= 1 && n ? n : 40, every = got >= 2 && e ? e : 2;
-            log("dump_frames: the next %llu frames, every %llu (from present %llu)", (unsigned long long)left,
-                (unsigned long long)every, (unsigned long long)presents);
-        }
+    static uint64_t left = 0, every = 2;
+    if (g_dump_req_pending.exchange(false, std::memory_order_acq_rel)) {
+        left = g_dump_req_count.load(std::memory_order_relaxed);
+        every = std::max<uint64_t>(1, g_dump_req_every.load(std::memory_order_relaxed));
+        log("dump_frames: the next %llu frames, every %llu (from present %llu)", (unsigned long long)left,
+            (unsigned long long)every, (unsigned long long)presents);
     }
     if (left && presents % every == 0) return left--, true;
     return frame_dump_every() && presents % frame_dump_every() == 0;
