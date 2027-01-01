@@ -61,6 +61,7 @@ struct PcMenuState {
     bool ignore_pad_in_background = false;
     bool fullscreen = false;
     bool always_on_top = false;
+    bool auto_hide_cursor = true;
     bool metrics_enabled = false;
     bool low_vram_profile = false;  // ASTC textures use BC3 instead of expanded RGBA8 where ASTC is unavailable
     bool shader_precompile = false; // Optional full shader catalog precompilation on launch (off by default)
