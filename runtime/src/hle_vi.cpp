@@ -16,8 +16,8 @@ namespace nx {
 
 namespace {
 
-constexpr uint64_t kFakeDisplay = kKernelBase - 0x1000;  // opaque pointers, never dereferenced by the game
-constexpr uint64_t kFakeLayer = kKernelBase - 0x2000;
+constexpr uint64_t kFakeDisplay = 0x7FFFF000ull;  // opaque pointers, never dereferenced by the game
+constexpr uint64_t kFakeLayer = 0x7FFFE000ull;
 
 void ok(CPU& c) { c.x[0] = 0; }
 

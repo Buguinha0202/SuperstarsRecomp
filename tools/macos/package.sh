@@ -112,7 +112,11 @@ for exe in spirv_harness createdump; do
 done
 
 # Optional nstool for direct .nsp/.xci unpacking
-if [ -n "${NSTOOL:-}" ] && [ -f "$NSTOOL" ]; then
+if [ -n "${NSTOOL:-}" ]; then
+    if [ ! -f "$NSTOOL" ]; then
+        echo "error: NSTOOL='$NSTOOL' does not exist" >&2
+        exit 1
+    fi
     cp -L "$NSTOOL" "$STAGE/game-build/tools/nstool"
     chmod 755 "$STAGE/game-build/tools/nstool"
 fi
@@ -167,6 +171,10 @@ while IFS= read -r -d '' f; do
     fi
 done < <(find "$APP" -type f \( -name '*.dylib' -o -name 'mps' -o -name 'mps_art_decode' -o -name 'nstool' -o -name 'spirv_harness' -o -name 'createdump' \) -print0)
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+if [ -n "${NSTOOL:-}" ]; then
+    test -x "$STAGE/game-build/tools/nstool"
+    codesign --verify "$STAGE/game-build/tools/nstool"
+fi
 
 # Write mps-manifest.txt matching tools/pack_release.py format
 python3 - "$STAGE" "$VERSION" <<'PYEOF'

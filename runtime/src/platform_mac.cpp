@@ -8,6 +8,8 @@
 // Data: NX_DATA_ROOT, portable <exe_dir>/data (when <exe_dir>/game-build exists), or
 // ~/Library/Application Support/SuperstarsRecomp. Settings: <data root>/pc-settings.ini and NX_<KEY> env vars.
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <mach-o/dyld.h>
 #include <mach/thread_switch.h>
 #include <pthread.h>
@@ -140,15 +142,55 @@ using linux_host::g_window;
 
 // ---- memory ---------------------------------------------------------------------------------------------------
 
-// No MAP_FIXED_NOREPLACE on Darwin: ask for the address as a hint and give it back if the kernel chose another.
+// Use Mach VM_FLAGS_FIXED without VM_FLAGS_OVERWRITE (true MAP_FIXED_NOREPLACE semantics on Darwin).
+// Keep set_maximum = FALSE so plat::commit()'s mprotect(..., PROT_READ | PROT_WRITE) succeeds later.
 bool reserve(uint64_t addr, uint64_t size) {
-    void* p = mmap(reinterpret_cast<void*>(addr), size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) return false;
-    if (uint64_t(p) != addr) {
-        munmap(p, size);
+    mach_vm_address_t target = static_cast<mach_vm_address_t>(addr);
+    const kern_return_t kr = mach_vm_allocate(mach_task_self(), &target, static_cast<mach_vm_size_t>(size),
+                                              VM_FLAGS_FIXED);
+    if (kr != KERN_SUCCESS) return false;
+    if (static_cast<uint64_t>(target) != addr) {
+        mach_vm_deallocate(mach_task_self(), target, static_cast<mach_vm_size_t>(size));
+        return false;
+    }
+    if (mach_vm_protect(mach_task_self(), target, static_cast<mach_vm_size_t>(size), FALSE, VM_PROT_NONE) !=
+        KERN_SUCCESS) {
+        mach_vm_deallocate(mach_task_self(), target, static_cast<mach_vm_size_t>(size));
         return false;
     }
     return true;
+}
+
+// Reserve one contiguous aligned block anywhere macOS ASLR permits (Issue #52).
+uint64_t reserve_anywhere(uint64_t size, uint64_t align) {
+    const uint64_t page = static_cast<uint64_t>(getpagesize());
+    if (align < page) align = page;
+    if ((align & (align - 1)) != 0) align = 0x200000ull;
+
+    const mach_vm_size_t total = static_cast<mach_vm_size_t>(size + align);
+    mach_vm_address_t raw = 0;
+    const kern_return_t kr = mach_vm_allocate(mach_task_self(), &raw, total, VM_FLAGS_ANYWHERE);
+    if (kr != KERN_SUCCESS) {
+        log("memory: mach_vm_allocate(%#llx, ANYWHERE) failed: %d", (unsigned long long)total, int(kr));
+        return 0;
+    }
+
+    const uint64_t raw_addr = static_cast<uint64_t>(raw);
+    const uint64_t aligned = (raw_addr + align - 1) & ~(align - 1);
+    const uint64_t lead = aligned - raw_addr;
+    const uint64_t tail = (raw_addr + static_cast<uint64_t>(total)) - (aligned + size);
+    if (lead) mach_vm_deallocate(mach_task_self(), raw, static_cast<mach_vm_size_t>(lead));
+    if (tail)
+        mach_vm_deallocate(mach_task_self(), static_cast<mach_vm_address_t>(aligned + size),
+                           static_cast<mach_vm_size_t>(tail));
+
+    if (mach_vm_protect(mach_task_self(), static_cast<mach_vm_address_t>(aligned),
+                        static_cast<mach_vm_size_t>(size), FALSE, VM_PROT_NONE) != KERN_SUCCESS) {
+        mach_vm_deallocate(mach_task_self(), static_cast<mach_vm_address_t>(aligned),
+                           static_cast<mach_vm_size_t>(size));
+        return 0;
+    }
+    return aligned;
 }
 
 bool commit(uint64_t addr, uint64_t size) {

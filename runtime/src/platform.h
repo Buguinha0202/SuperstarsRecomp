@@ -16,6 +16,9 @@ namespace nx::plat {
 
 // ---- memory: fixed-address reservations (guest pointers are host pointers) ----
 bool reserve(uint64_t addr, uint64_t size);  // exactly at addr, no access
+#if defined(__APPLE__)
+uint64_t reserve_anywhere(uint64_t size, uint64_t align = 0x200000ull);  // contiguous dynamic block, no access
+#endif
 bool commit(uint64_t addr, uint64_t size);   // read/write
 void decommit(uint64_t addr, uint64_t size);
 bool set_heap_size(uint64_t base, uint64_t old_size, uint64_t new_size);

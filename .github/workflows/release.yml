@@ -390,13 +390,26 @@ jobs:
             "https://codeberg.org/Software_arch/Ryubing/archive/${RYUBING_REV}.tar.gz"
           tar -xzf /tmp/deps/ryubing.tar.gz -C private/third_party/ryubing --strip-components=1
 
-          if git clone --recursive --depth 1 --branch "${NSTOOL_TAG}" https://github.com/jakcron/nstool.git /tmp/deps/nstool-src; then
-            make -C /tmp/deps/nstool-src -j"$(sysctl -n hw.ncpu)" || echo "warning: nstool build failed; continuing without bundled nstool"
-            if [ -f /tmp/deps/nstool-src/nstool ]; then
-              cp /tmp/deps/nstool-src/nstool /tmp/deps/nstool
+          if curl -fsSL --retry 3 -o /tmp/deps/nstool.zip \
+            "https://github.com/jakcron/nstool/releases/download/${NSTOOL_TAG}/nstool-${NSTOOL_TAG}-macos_arm64.zip"; then
+            mkdir -p /tmp/deps/nstool-zip
+            unzip -q /tmp/deps/nstool.zip -d /tmp/deps/nstool-zip
+            NSTOOL_BIN="$(find /tmp/deps/nstool-zip -type f -name nstool | head -n 1)"
+            if [ -n "$NSTOOL_BIN" ] && [ -f "$NSTOOL_BIN" ]; then
+              cp "$NSTOOL_BIN" /tmp/deps/nstool
               chmod +x /tmp/deps/nstool
             fi
           fi
+          if [ ! -f /tmp/deps/nstool ]; then
+            git clone --recursive --depth 1 --branch "${NSTOOL_TAG}" https://github.com/jakcron/nstool.git /tmp/deps/nstool-src
+            make -C /tmp/deps/nstool-src deps -j"$(sysctl -n hw.ncpu)"
+            make -C /tmp/deps/nstool-src -j"$(sysctl -n hw.ncpu)"
+            cp /tmp/deps/nstool-src/bin/nstool /tmp/deps/nstool
+            chmod +x /tmp/deps/nstool
+          fi
+          test -f /tmp/deps/nstool
+          chmod +x /tmp/deps/nstool
+          file /tmp/deps/nstool | grep -q 'Mach-O.*arm64'
 
           curl -fsSL --retry 3 -o /tmp/deps/python.tar.gz \
             "https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/${PBS_PY}"

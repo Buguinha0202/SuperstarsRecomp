@@ -1,10 +1,12 @@
 // Guest address space on the host: fixed reserved ranges, commit on demand, and a Horizon-style memory map
 // for svcQueryMemory.
+#include <algorithm>
 #include <map>
 #include <mutex>
 
 #include <nx/runtime.h>
 
+#include "memory_layout.h"
 #include "platform.h"
 
 namespace nx {
@@ -25,18 +27,41 @@ void reserve(uint64_t addr, uint64_t size, const char* what) {
 
 void memory_init() {
     reserve(kModuleBase, 0x20000000, "modules");
+#if defined(__APPLE__)
+    const uint64_t total = macos_dynamic_total_size(kHeapMax, kAliasSize, kStackSize, kKernelSize, kThunkSize);
+    g_mem_base = plat::reserve_anywhere(total);
+    if (!g_mem_base)
+        fatal("cannot reserve macOS guest memory block (+%llx): VM_FLAGS_ANYWHERE failed", (unsigned long long)total);
+    const MacDynamicLayout layout = compute_macos_dynamic_layout(
+        g_mem_base, kAddressSpaceBase, 0x7FF8000000ull, kHeapMax, kAliasSize, kStackSize, kKernelSize, kThunkSize);
+    kHeapBase = layout.heap_base;
+    kAliasBase = layout.alias_base;
+    kStackBase = layout.stack_base;
+    kKernelBase = layout.kernel_base;
+    kThunkBase = layout.thunk_base;
+    kAddressSpaceSize = layout.address_space_size;
+    g_kernel_next = kKernelBase;
+    log("memory: macOS dynamic block at %#llx (+%#llx): heap=%#llx alias=%#llx stack=%#llx kernel=%#llx thunks=%#llx as_size=%#llx",
+        (unsigned long long)g_mem_base, (unsigned long long)total, (unsigned long long)kHeapBase,
+        (unsigned long long)kAliasBase, (unsigned long long)kStackBase, (unsigned long long)kKernelBase,
+        (unsigned long long)kThunkBase, (unsigned long long)kAddressSpaceSize);
+#else
     reserve(kHeapBase, kHeapMax, "heap");
     reserve(kAliasBase, kAliasSize, "alias");
     reserve(kStackBase, kStackSize, "stack");
     reserve(kKernelBase, kKernelSize, "kernel");
     reserve(kThunkBase, kThunkSize, "thunks");
+    g_kernel_next = kKernelBase;
+#endif
     // Only the alias and stack regions are free for the guest to pick addresses in (nn::os maps shared memory,
     // transfer memory and thread stacks at random free addresses); everything else is reported inaccessible.
     uint64_t end = kAddressSpaceBase + kAddressSpaceSize;
-    vm_set(kAddressSpaceBase, kAliasBase - kAddressSpaceBase, kMemInaccessible, 0);
+    if (kAliasBase > kAddressSpaceBase)
+        vm_set(kAddressSpaceBase, kAliasBase - kAddressSpaceBase, kMemInaccessible, 0);
     if (kAliasBase + kAliasSize < kStackBase)  // Android: the alias sits below the modules (runtime.h)
         vm_set(kAliasBase + kAliasSize, kStackBase - (kAliasBase + kAliasSize), kMemInaccessible, 0);
-    vm_set(kStackBase + kStackSize, end - (kStackBase + kStackSize), kMemInaccessible, 0);
+    if (end > kStackBase + kStackSize)
+        vm_set(kStackBase + kStackSize, end - (kStackBase + kStackSize), kMemInaccessible, 0);
 }
 
 bool commit(uint64_t addr, uint64_t size) {
